@@ -18,6 +18,7 @@
 // offer) do, so dead trades stay dead.
 
 import { newId } from './db.js';
+import { bumpVersion } from './staleness.js';
 import { summarizeSchedule, includedUsers } from './scheduler.js';
 import { needsConfirmation, scheduleEligibility, TRADE_POLICY } from './eligibility.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
@@ -65,6 +66,13 @@ function notify(db: Db, userId: string, message: string, tradeId: string) {
     read: false,
     createdAt: new Date().toISOString(),
   });
+}
+
+// A change to a trade or election is a change on its schedule: bump the
+// schedule's version, so a Rebuild pre-filled before it is refused as stale.
+function touchSchedule(db: Db, scheduleId: string) {
+  const schedule = db.schedules.find((s) => s.id === scheduleId);
+  if (schedule) bumpVersion(schedule);
 }
 
 function refreshSchedule(db: Db, schedule: Schedule) {
@@ -188,6 +196,7 @@ export function swapPartners(db: Db, scheduleId: string, userId: string, offered
 function expire(db: Db, trade: Trade, reason: string) {
   trade.status = 'expired';
   trade.resolvedAt = new Date().toISOString();
+  touchSchedule(db, trade.scheduleId);
   notify(db, trade.fromUserId, `Your trade for ${slotLabel(db, trade.offered)} expired: ${reason}`, trade.id);
 }
 
@@ -275,6 +284,7 @@ export function createTrade(
   }
 
   db.trades.push(trade);
+  touchSchedule(db, trade.scheduleId);
   return ok(trade);
 }
 
@@ -307,6 +317,7 @@ export function respondToOpenTrade(
 
   trade.responses = trade.responses.filter((r) => r.userId !== actor.id);
   trade.responses.push({ userId: actor.id, date, shiftTypeId, at: new Date().toISOString() });
+  touchSchedule(db, trade.scheduleId);
   notify(db, trade.fromUserId, `${actor.name} offered their ${slotLabel(db, slot)} for your ${slotLabel(db, trade.offered)}.`, trade.id);
   return ok(trade);
 }
@@ -314,7 +325,9 @@ export function respondToOpenTrade(
 export function withdrawResponse(db: Db, { actor }: CommandContext, { tradeId }: { tradeId: string }): TradeOutcome {
   const trade = db.trades.find((t) => t.id === tradeId);
   if (!trade) return tradeNotFound();
-  trade.responses = trade.responses.filter((r) => r.userId !== actor.id);
+  const kept = trade.responses.filter((r) => r.userId !== actor.id);
+  if (kept.length !== trade.responses.length) touchSchedule(db, trade.scheduleId);
+  trade.responses = kept;
   return ok(trade);
 }
 
@@ -341,6 +354,7 @@ export function acceptOpenResponse(
   if (!theirAssign || !isFuture(resp.date, today)) {
     // Drop the stale offer, and keep it dropped.
     trade.responses = trade.responses.filter((r) => r.userId !== responseUserId);
+    touchSchedule(db, trade.scheduleId);
     return refuse('conflict', `${userName(db, resp.userId)}'s offered shift is no longer valid.`, { persist: true });
   }
 
@@ -351,6 +365,7 @@ export function acceptOpenResponse(
 
   trade.status = 'completed';
   trade.resolvedAt = new Date().toISOString();
+  touchSchedule(db, trade.scheduleId);
   notify(db, resp.userId, `${actor.name} accepted your offer — you now work ${slotLabel(db, trade.offered)} and they took your ${slotLabel(db, resp)}.`, trade.id);
   for (const r of trade.responses) {
     if (r.userId !== responseUserId)
@@ -384,6 +399,7 @@ export function acceptDirect(
 
   trade.status = 'completed';
   trade.resolvedAt = new Date().toISOString();
+  touchSchedule(db, trade.scheduleId);
   notify(db, trade.fromUserId, `${actor.name} accepted your swap — you now work ${slotLabel(db, trade.requested!)} and they took your ${slotLabel(db, trade.offered)}.`, trade.id);
   return ok(trade);
 }
@@ -406,6 +422,7 @@ export function rejectDirect(db: Db, { actor }: CommandContext, { tradeId }: { t
   if (actor.id !== trade.toUserId) return refuse('forbidden', 'This proposal was sent to someone else.');
   trade.status = 'rejected';
   trade.resolvedAt = new Date().toISOString();
+  touchSchedule(db, trade.scheduleId);
   notify(db, trade.fromUserId, `${actor.name} declined your swap proposal for ${slotLabel(db, trade.offered)}.`, trade.id);
   return ok(trade);
 }
@@ -456,6 +473,7 @@ export function claimGiveaway(
   trade.claimedBy = claimer.id;
   trade.status = 'completed';
   trade.resolvedAt = new Date().toISOString();
+  touchSchedule(db, trade.scheduleId);
   notify(db, trade.fromUserId, `${claimer.name} picked up your ${slotLabel(db, trade.offered)}. Enjoy the day off!`, trade.id);
   return ok(trade);
 }
@@ -467,6 +485,7 @@ export function cancelTrade(db: Db, { actor }: CommandContext, { tradeId }: { tr
   if (actor.id !== trade.fromUserId) return refuse('forbidden', 'Only the trade owner can cancel it.');
   trade.status = 'cancelled';
   trade.resolvedAt = new Date().toISOString();
+  touchSchedule(db, trade.scheduleId);
   const audience = new Set([
     ...(trade.toUserId ? [trade.toUserId] : []),
     ...trade.responses.map((r) => r.userId),
@@ -522,6 +541,7 @@ export function setExtraElection(
   }
   schedule.extraElections ??= {};
   schedule.extraElections[user.id] = next;
+  bumpVersion(schedule);
   return ok(next);
 }
 

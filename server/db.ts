@@ -133,6 +133,8 @@ export function normalizeDb(loaded: Db): Db {
     s.personValues ??= Object.fromEntries(
       loaded.users.filter((u) => !s.userIds || s.userIds.includes(u.id)).map((u) => [u.id, usualValues(u)])
     );
+    // Versions (#86): a schedule from before them is at the initial version.
+    s.version ??= 1;
     // Contractor shifts: none before they existed; a blank label is none.
     s.contractorShifts = (s.contractorShifts ?? []).map((c) => ({ ...c, label: c.label?.trim() || null }));
     const legacy: LegacySchedule = s;

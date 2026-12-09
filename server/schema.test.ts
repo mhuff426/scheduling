@@ -3,7 +3,7 @@
 // (migrateToVacationYears) writes, and the weight-to-standby mapping the
 // shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { includedShiftTypeRows, legacySettlementRows, schedulePersonValueRows, standbyFromWeight } from './schema.js';
+import { includedShiftTypeRows, legacySettlementRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
 import { extraDays, personOnSchedule, shortfall, vacationYearOf } from '../shared/settlement.js';
 import type { PersonValues, User } from '../shared/types.js';
 
@@ -115,6 +115,16 @@ import type { PersonValues, User } from '../shared/types.js';
     );
   }
   assert.deepStrictEqual(schedulePersonValueRows([], users), [], 'no schedules');
+}
+
+// ---- schedule versions (#86): a schedule row from before the version column
+// (or with the column's default) is at the initial version, 1; a stored
+// version is kept
+{
+  assert.strictEqual(scheduleVersionFromRow({}), 1, 'no column yet');
+  assert.strictEqual(scheduleVersionFromRow({ version: null }), 1);
+  assert.strictEqual(scheduleVersionFromRow({ version: 1 }), 1);
+  assert.strictEqual(scheduleVersionFromRow({ version: 7 }), 7);
 }
 
 console.log('All schema tests passed.');

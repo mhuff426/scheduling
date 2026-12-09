@@ -1,6 +1,6 @@
 // Smoke test: tsx server/schedules.test.ts
 import assert from 'assert';
-import { buildSchedule, deleteSchedule, reassignShift } from './schedules.js';
+import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
 import { summarizeSchedule } from './scheduler.js';
 import { extraDays, shortfall, yearBalance } from '../shared/settlement.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
@@ -181,7 +181,7 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
   const cursor = db.meta.rotationCursor;
   assert.strictEqual(
     refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db))),
-    'invalid: A schedule for this block already exists — delete it first to regenerate.'
+    'invalid: A schedule for this block already exists — use Rebuild to redo it.'
   );
   assert.strictEqual(db.schedules.length, 1);
   assert.strictEqual(db.meta.rotationCursor, cursor, 'cursor untouched');
@@ -512,6 +512,28 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   assert.strictEqual(refusalOf(reassign(db, { to: OPEN })), 'invalid: Pick who takes the open shift.');
   assert.strictEqual(refusalOf(reassign(db, { date: '2099-01-20' })), 'not_found: Open shift not found.');
   assert.strictEqual(refusalOf(reassign(db, { from: person('cy') })), 'not_found: Assignment not found.');
+  assert.strictEqual(db.schedules[0].version ?? 1, 1, 'a refused reassign leaves the version');
+}
+
+// Every reassign bumps the schedule's version, contractor moves included (a
+// Rebuild pre-filled before it is then refused as stale).
+{
+  const db = reassignDb();
+  const version = () => db.schedules[0].version ?? 1;
+  value(reassign(db, {}));
+  assert.strictEqual(version(), 2, 'open → person');
+  value(reassign(db, { from: person('bea'), to: person('cy') }));
+  assert.strictEqual(version(), 3, 'person → person');
+  value(reassign(db, { from: person('cy'), to: OPEN }));
+  assert.strictEqual(version(), 4, 'person → open');
+  value(reassign(db, { from: OPEN, to: contractor('Dana') }));
+  assert.strictEqual(version(), 5, 'open → contractor');
+  value(reassign(db, { from: contractor('Dana'), to: person('cy') }));
+  assert.strictEqual(version(), 6, 'contractor → person');
+  value(reassign(db, { from: person('cy'), to: contractor() }));
+  assert.strictEqual(version(), 7, 'person → contractor');
+  value(reassign(db, { from: contractor(), to: OPEN }));
+  assert.strictEqual(version(), 8, 'contractor → open');
 }
 
 // A shift type the schedule leaves out can't be reassigned onto.
@@ -637,6 +659,143 @@ const openWarningOn = (s: Schedule, date: string) => s.warnings!.some((w) => w.s
   assert.deepStrictEqual(db.schedules, []);
 }
 
+// ---- rebuild ----
+// Block 1 (2050-01-15..28) hasn't started as of TODAY; block 0 (2050-01-01..14) has.
+type RebuildInput = Parameters<typeof rebuildSchedule>[2];
+const fullRebuild = (db: Db, schedule: Schedule, extra: Partial<RebuildInput> = {}): RebuildInput => ({
+  id: schedule.id,
+  version: schedule.version,
+  acknowledgedDiscards: false,
+  shiftTypeIds: db.shiftTypes.map((s) => s.id),
+  people: db.users.map((u) => ({ userId: u.id })),
+  ...extra,
+});
+const built = (db: Db, blockIndex = 1) => value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { blockIndex })));
+
+// Refused: not an admin, no such schedule, a block that has started.
+{
+  const db = mkDb();
+  const upcoming = built(db);
+  const started = built(db, 0);
+  const before = structuredClone(db);
+  assert.strictEqual(refusalOf(rebuildSchedule(db, as(db, 'a'), fullRebuild(db, upcoming))), 'forbidden: Admin access required.');
+  assert.strictEqual(refusalOf(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming, { id: 'nope' }))),
+    'not_found: Schedule not found.');
+  const startedMsg = "invalid: This schedule's block has started — it can't be rebuilt.";
+  assert.strictEqual(refusalOf(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, started))), startedMsg);
+  // A block starting today has started; one starting tomorrow hasn't.
+  assert.strictEqual(refusalOf(rebuildSchedule(db, as(db, 'admin', '2050-01-15'), fullRebuild(db, upcoming))), startedMsg);
+  assert.strictEqual(refusalOf(rebuildSchedule(structuredClone(db), as(db, 'admin', '2050-01-14'), fullRebuild(db, upcoming))), 'ok');
+  assert.deepStrictEqual(db, before, 'nothing changed');
+}
+
+// Refused: a version other than the schedule's (it changed since the modal
+// pre-filled), and anything Build refuses.
+{
+  const db = mkDb();
+  const upcoming = built(db);
+  assert.strictEqual(upcoming.version, 1, 'a new build starts at version 1');
+  const before = structuredClone(db);
+  const rebuild = (extra: Partial<RebuildInput>) => refusalOf(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming, extra)));
+  assert.strictEqual(rebuild({ version: 2 }), 'stale: This schedule changed since you started rebuilding — review and run again');
+  assert.strictEqual(rebuild({ version: undefined }), 'stale: This schedule changed since you started rebuilding — review and run again');
+  assert.strictEqual(rebuild({ shiftTypeIds: [] }), 'invalid: Include at least one shift type.');
+  assert.strictEqual(rebuild({ shiftTypeIds: ['gone'] }), 'invalid: A shift type in this schedule no longer exists.');
+  assert.strictEqual(rebuild({ people: [] }), 'invalid: Include at least one person in the block.');
+  assert.strictEqual(rebuild({ people: [{ userId: 'ghost' }] }), 'invalid: A person in this schedule no longer exists.');
+  assert.strictEqual(rebuild({ people: [{ userId: 'a', requiredShifts: -1 }] }),
+    'invalid: Required shifts and shift maximum must be whole numbers of 0 or more, or blank.');
+  assert.strictEqual(rebuild({ contractorShifts: [{ date: '2050-01-02', shiftTypeId: 'day' }] }),
+    'invalid: A contractor shift on 2050-01-02 is outside the block.', "the schedule's own block");
+  assert.strictEqual(rebuild({ contractorShifts: [{ date: '2050-01-16', shiftTypeId: 'day' }, { date: '2050-01-16', shiftTypeId: 'day' }] }),
+    'invalid: Day on 2050-01-16 has more contractor shifts than seats (1).');
+  assert.deepStrictEqual(db, before, 'nothing changed');
+}
+
+// A schedule with trades, an extra-day election and a giveaway charge: a
+// rebuild discards them, so it needs the admin's acknowledgement.
+function withHistory(db: Db, schedule: Schedule) {
+  const trade = (id: string, scheduleId: string) => ({
+    id, scheduleId, type: 'open' as const, status: 'open' as const, fromUserId: 'a', offered: { date: '2050-01-20', shiftTypeId: 'day' },
+    toUserId: null, requested: null, responses: [], claimedBy: null, createdAt: '2050-01-02T00:00:00Z', resolvedAt: null,
+  });
+  db.trades.push(trade('t1', schedule.id), trade('t2', schedule.id), trade('t-other', 'elsewhere'));
+  schedule.extraElections = { a: { vacationByYear: { 2050: 1 }, incentive: 0 }, b: { vacationByYear: {}, incentive: 0 } };
+  schedule.vacationCharges = [
+    { userId: 'b', date: '2050-01-21', cause: 'giveaway' },
+    { userId: 'b', date: '2050-01-22', cause: 'shortfall' },
+  ];
+}
+
+// Refused without the acknowledgement when anything would be discarded.
+{
+  const db = mkDb();
+  const upcoming = built(db);
+  withHistory(db, upcoming);
+  const before = structuredClone(db);
+  const o = rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming));
+  assert.strictEqual(reasonOf(o), 'unconfirmed');
+  assert.deepStrictEqual(db, before, 'nothing changed');
+  // With nothing to discard, no acknowledgement is needed.
+  const clean = mkDb();
+  const plain = built(clean);
+  value(rebuildSchedule(clean, as(clean, 'admin'), fullRebuild(clean, plain)));
+}
+
+// Success: the block's schedule is replaced, its trades, elections and
+// charges are gone, and the new schedule reflects the new inputs.
+{
+  const nightOnly: ShiftType = { ...day, id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00' };
+  const db = mkDb({ shiftTypes: [day, nightOnly] });
+  const other = built(db, 2);
+  const upcoming = built(db);
+  withHistory(db, upcoming);
+  const schedule = value(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming, {
+    acknowledgedDiscards: true,
+    shiftTypeIds: ['night'],
+    people: [{ userId: 'b', requiredShifts: 3, shiftMaximum: 5 }],
+    contractorShifts: [{ date: '2050-01-16', shiftTypeId: 'night', label: 'Dana' }],
+  })));
+  assert.strictEqual(db.schedules.length, 2, 'replaced, not added');
+  assert.strictEqual(db.schedules.find((s) => s.startDate === '2050-01-15'), schedule, "the block's schedule is the new one");
+  assert.strictEqual(schedule.id, upcoming.id, 'it keeps the id');
+  assert.strictEqual(schedule.endDate, '2050-01-28', 'the same block');
+  assert.strictEqual(schedule.version, 2, 'one version on, so a modal opened before it is stale');
+  assert.deepStrictEqual(db.trades.map((t) => t.id), ['t-other'], "its trades are gone; others' stay");
+  assert.deepStrictEqual(schedule.extraElections, {}, 'elections gone');
+  assert.ok(!schedule.vacationCharges!.some((c) => c.cause === 'giveaway'), 'giveaway charge gone');
+  assert.deepStrictEqual(schedule.shiftTypeIds, ['night']);
+  assert.deepStrictEqual(schedule.userIds, ['b']);
+  assert.deepStrictEqual(schedule.personValues, { b: { requiredShifts: 3, shiftMaximum: 5 } });
+  assert.deepStrictEqual(schedule.contractorShifts, [{ date: '2050-01-16', shiftTypeId: 'night', label: 'Dana' }]);
+  assert.ok(schedule.assignments.every((x) => x.userId === 'b' && x.shiftTypeId === 'night'));
+  assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'b').length, 5, "Ben stops at the new maximum");
+  assert.strictEqual(schedule.assignments.length + schedule.unfilled.length, 13, 'every Night but the contracted one');
+  assert.deepStrictEqual(db.schedules.find((s) => s.id === other.id), other, 'other schedules untouched');
+  // A second rebuild from the old version is stale.
+  assert.strictEqual(reasonOf(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming))), 'stale');
+}
+
+// The old schedule doesn't shape the new one: its extra-day election (a
+// vacation day elected into 2050) is gone before the generator works out
+// what Ann can afford, so the rebuild matches building the block afresh.
+{
+  const db = mkDb({
+    users: [admin, mkUser('a', 'Ann', { requiredShifts: 14, vacationDays: 0 }), mkUser('b', 'Ben')],
+    timeOff: [{ id: 't1', userId: 'a', date: '2050-01-20', type: 'vacation' }],
+  });
+  const upcoming = built(db);
+  upcoming.extraElections = { a: { vacationByYear: { 2050: 1 }, incentive: 0 } };
+  const fresh = mkDb({ users: db.users, timeOff: db.timeOff });
+  const freshBuild = built(fresh);
+  db.meta.rotationCursor = 0;
+  const rebuilt = value(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming, { acknowledgedDiscards: true })));
+  const annOn = (s: Schedule) => s.assignments.filter((x) => x.userId === 'a').map((x) => x.date);
+  assert.deepStrictEqual(annOn(rebuilt), annOn(freshBuild));
+  // Had the old election still counted, her balance of 1 would keep her off the 20th.
+  assert.ok(annOn(rebuilt).includes('2050-01-20'), 'with no balance, her must-off day gives way');
+}
+
 // ---- through the route adapter: the confirmation contract's wire body, and a
 // refusal leaves the data unchanged ----
 {
@@ -660,6 +819,20 @@ const openWarningOn = (s: Schedule, date: string) => s.warnings!.some((w) => w.s
     body: { error: atMax, code: 'eligibility_warnings', warnings: [{ kind: 'shift maximum', message: atMax }] },
   });
   assert.deepStrictEqual(s.db, before, 'unchanged');
+
+  // A stale Rebuild comes back with the wire code the modal reads to keep
+  // its entries; nothing is saved.
+  const fresh = mkDb();
+  const upcoming = built(fresh);
+  const { s: s2, mutate: mutate2 } = store(fresh);
+  const kept = structuredClone(fresh);
+  const stale = await runCommand(mutate2, 'admin', TODAY, (d, ctx) =>
+    rebuildSchedule(d, ctx, fullRebuild(d, upcoming, { version: 0 })));
+  assert.deepStrictEqual(stale, {
+    status: 409,
+    body: { error: 'This schedule changed since you started rebuilding — review and run again', code: 'version_conflict' },
+  });
+  assert.deepStrictEqual(s2.db, kept, 'unchanged');
 }
 
 console.log('All schedule tests passed.');

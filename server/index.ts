@@ -20,7 +20,7 @@ import { createPerson, editPerson, removePerson, createRole, renameRole, deleteR
 import { project, tradeSeenBy, type ReadRequest, type Refusal } from './projection.js';
 import { can, capabilitiesOf, type Capability } from './capabilities.js';
 import type { Db, Trade, User } from '../shared/types.js';
-import { buildSchedule, deleteSchedule, reassignShift } from './schedules.js';
+import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
 import { todayYmd } from '../shared/blocks.js';
 import {
   passwordProblem, verifyPassword, ensureCredentialRows, getCredential,
@@ -379,6 +379,9 @@ app.delete('/api/holidays/:id', handle((req, res) =>
 // ---- schedules ----
 app.post('/api/schedules', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => buildSchedule(db, ctx, req.body))));
+
+app.post('/api/schedules/:id/rebuild', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => rebuildSchedule(db, ctx, { ...req.body, id: req.params.id }))));
 
 app.post('/api/schedules/:id/reassign', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => reassignShift(db, ctx, { ...req.body, id: req.params.id }))));
