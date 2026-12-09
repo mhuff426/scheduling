@@ -234,12 +234,16 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   await required('Cy').fill('4');
   await expect(row('Cy')).toContainText('changed (usual: none)');
 
-  // An unchecked row's fields are disabled.
+  // An unchecked row is muted as a whole (name, dot, away chips, fields) and
+  // its fields are disabled.
   await check(page, 'Admin').uncheck();
   await expect(required('Admin')).toBeDisabled();
   await expect(max('Admin')).toBeDisabled();
+  await expect(row('Admin')).toHaveCSS('opacity', '0.55');
+  await expect(row('Bea')).toHaveCSS('opacity', '1');
   await check(page, 'Admin').check();
   await expect(required('Admin')).toBeEnabled();
+  await expect(row('Admin')).toHaveCSS('opacity', '1');
 
   // The confirmation highlights the changed values.
   await button(page, 'Next').click();
@@ -532,17 +536,24 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   await expect(run).toBeEnabled();
 
   // Meanwhile Admin offers a shift of theirs on the schedule: Run is refused
-  // as stale, and the modal keeps everything entered.
+  // as stale, the modal says the schedule changed and what Run now discards,
+  // and keeps everything entered (the notice stays while the admin reviews).
   const posted = await request.post('/api/trades', {
     data: { scheduleId: 'sch-up', type: 'open', offered: { date: plus(20), shiftTypeId: 's-day' } },
   });
   expect(posted.ok()).toBeTruthy();
   await run.click();
   await expect(dialog.getByRole('alert')).toHaveText('This schedule changed since you started rebuilding — review and run again');
+  const staleNotice = dialog.getByTestId('rebuild-stale');
+  await expect(staleNotice).toHaveText(
+    'Someone changed this schedule while you were rebuilding. Run now discards 2 trades, 1 extra-day election and 0 giveaway vacation charges. ' +
+    'Review your entries and the schedule, then run again.'
+  );
   await expect(discards).toContainText('2 trades');
   await expect(dialog.getByRole('checkbox', { name: 'I understand' })).not.toBeChecked();
   await dialog.getByRole('button', { name: 'Back', exact: true }).click();
   await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(staleNotice).toBeVisible();
   await expect(dialog.getByRole('spinbutton', { name: 'Max for Bea' })).toHaveValue('5');
   await next();
   await next();
