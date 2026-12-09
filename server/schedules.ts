@@ -12,7 +12,12 @@ import { includedShiftTypes } from '../shared/slots.js';
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome } from './outcome.js';
 import { blockRange, currentBlockIndex } from '../shared/blocks.js';
-import type { BuildPerson, BuildScheduleRequest, Db, Schedule } from '../shared/types.js';
+import { usualValues } from '../shared/settlement.js';
+import type { BuildPerson, BuildScheduleRequest, Db, PersonValues, Schedule } from '../shared/types.js';
+
+// A required shifts or shift maximum value: a whole number ≥ 0, or none.
+const isCountOrNone = (v: unknown): v is number | null =>
+  v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
 
 // How many blocks the selectable window offers: the current one and the next 4.
 const SELECTABLE_BLOCKS = 5;
@@ -55,14 +60,28 @@ export function buildSchedule(db: Db, { actor, today }: CommandContext, input: B
     !!p && typeof p === 'object' && db.users.some((u) => u.id === (p as BuildPerson).userId);
   if (!people.every(isPerson)) return refuse('invalid', 'A person in this schedule no longer exists.');
   const userIds = [...new Set(people.map((p) => p.userId))];
+  // Each person's required shifts and shift maximum for this schedule, from
+  // their usual values when left out. A listed-twice person keeps the first.
+  const personValues: Record<string, PersonValues> = {};
+  for (const p of people) {
+    if (personValues[p.userId]) continue;
+    const usual = usualValues(db.users.find((u) => u.id === p.userId)!);
+    const requiredShifts = p.requiredShifts === undefined ? usual.requiredShifts : p.requiredShifts;
+    const shiftMaximum = p.shiftMaximum === undefined ? usual.shiftMaximum : p.shiftMaximum;
+    if (!isCountOrNone(requiredShifts) || !isCountOrNone(shiftMaximum))
+      return refuse('invalid', 'Required shifts and shift maximum must be whole numbers of 0 or more, or blank.');
+    // A maximum of 0 is no maximum (as in the roster), so store it as none.
+    personValues[p.userId] = { requiredShifts, shiftMaximum: shiftMaximum || null };
+  }
 
-  const { nextRotationCursor, ...result } = generateSchedule(db, { startDate, endDate, userIds, shiftTypeIds });
+  const { nextRotationCursor, ...result } = generateSchedule(db, { startDate, endDate, userIds, shiftTypeIds, personValues });
   const schedule: Schedule = {
     id: newId('sch'),
     startDate,
     endDate,
     userIds,
     shiftTypeIds,
+    personValues,
     createdAt: new Date().toISOString(),
     extraElections: {},
     ...result,

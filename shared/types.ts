@@ -158,6 +158,12 @@ export interface ScheduleDraft {
   // has no shifts in it. Absent only on data predating the field, read as
   // every shift type (see includedShiftTypes).
   shiftTypeIds?: string[];
+  // Each included person's required shifts and shift maximum for this
+  // schedule (ADR 0006), keyed by user id: the generator and settlement read
+  // only these, never the person's usual values. Absent only on data
+  // predating the field, read as the person's own values (see
+  // personOnSchedule); loading and the migration fill it in.
+  personValues?: Record<string, PersonValues>;
   assignments: Assignment[];
   unfilled: Slot[];
   counts?: Record<string, number>;
@@ -167,9 +173,19 @@ export interface ScheduleDraft {
   preferenceStats?: PreferenceStats;
 }
 
+// A person's required shifts and shift maximum on one schedule: each a whole
+// number ≥ 0, or null for none (no requirement / no maximum). A maximum of 0
+// also means no maximum, as in the roster.
+export interface PersonValues {
+  requiredShifts: number | null;
+  shiftMaximum: number | null;
+}
+
 // What the build-schedule modal sends on Run (POST /api/schedules): the
-// block, the included shift types and the included people.
-export interface BuildPerson {
+// block, the included shift types and the included people with their
+// required shifts and shift maximum for this schedule (left out: the
+// person's usual values).
+export interface BuildPerson extends Partial<PersonValues> {
   userId: string;
 }
 export interface BuildScheduleRequest {

@@ -298,6 +298,11 @@ function settledFixture(): Db {
       'u-co': { vacationByYear: { '2026': 2 }, incentive: 0 },
     },
     preferenceStats: { asks: { 'u-emp': 1, 'u-co': 3 }, median: 2 },
+    personValues: {
+      'u-admin': { requiredShifts: null, shiftMaximum: null },
+      'u-emp': { requiredShifts: 2, shiftMaximum: null },
+      'u-co': { requiredShifts: 3, shiftMaximum: 4 },
+    },
   }];
   return db;
 }
@@ -324,6 +329,7 @@ function settledFixture(): Db {
   const [s] = r.state.schedules;
   assert.deepStrictEqual(s.vacationCharges, [{ userId: 'u-emp', date: '2027-01-01', cause: 'shortfall' }]);
   assert.deepStrictEqual(s.extraElections, { 'u-emp': { vacationByYear: { '2027': 1 }, incentive: 1 } });
+  assert.deepStrictEqual(s.personValues, { 'u-emp': { requiredShifts: 2, shiftMaximum: null } }, 'only their own required shifts and maximum');
 }
 
 // ---- an employee's schedules carry no warnings, counts or preference stats ----
