@@ -178,6 +178,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       const schedTypes: unknown[][] = [];
       const assignments: unknown[][] = [];
       const unfilled: unknown[][] = [];
+      const contractors: unknown[][] = [];
       const counts: unknown[][] = [];
       const warnings: unknown[][] = [];
       const vacCharges: unknown[][] = [];
@@ -193,6 +194,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         (s.shiftTypeIds || []).forEach((tid, j) => schedTypes.push([s.id, tid, j]));
         (s.assignments || []).forEach((a, j) => assignments.push([s.id, a.date, a.shiftTypeId, a.userId, j]));
         (s.unfilled || []).forEach((u, j) => unfilled.push([s.id, u.date, u.shiftTypeId, j]));
+        (s.contractorShifts || []).forEach((c, j) => contractors.push([s.id, c.date, c.shiftTypeId, c.label ?? null, j]));
         for (const [uid, n] of Object.entries(s.counts || {})) counts.push([s.id, uid, n]);
         (s.warnings || []).forEach((w, j) => warnings.push([s.id, w, j]));
         (s.vacationCharges || []).forEach((c, j) => vacCharges.push([s.id, c.userId, c.date, c.cause, j]));
@@ -208,6 +210,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         { table: 'schedule_shift_types', columns: ['schedule_id', 'shift_type_id', 'position'], rows: schedTypes },
         { table: 'assignments', columns: ['schedule_id', 'date', 'shift_type_id', 'user_id', 'position'], rows: assignments },
         { table: 'schedule_unfilled', columns: ['schedule_id', 'date', 'shift_type_id', 'position'], rows: unfilled },
+        { table: 'schedule_contractor_shifts', columns: ['schedule_id', 'date', 'shift_type_id', 'label', 'position'], rows: contractors },
         { table: 'schedule_counts', columns: ['schedule_id', 'user_id', 'shift_count'], rows: counts },
         { table: 'schedule_warnings', columns: ['schedule_id', 'message', 'position'], rows: warnings },
         { table: 'schedule_vacation_charges', columns: ['schedule_id', 'user_id', 'date', 'cause', 'position'], rows: vacCharges },
@@ -325,7 +328,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     userRows, userRoleRows, roleRows, shiftTypeRows, allowedRoleRows, timeOffRows,
     awayRows, holidayRows, scheduleRows, schedUserRows, assignmentRows, unfilledRows,
     countRows, warningRows, vacChargeRows, electionRows, electionVacationRows, prefAskRows,
-    tradeRows, responseRows, notificationRows, schedTypeRows,
+    tradeRows, responseRows, notificationRows, schedTypeRows, contractorRows,
   ] = await Promise.all([
     all(conn, 'users'), all(conn, 'user_roles'), all(conn, 'roles'),
     all(conn, 'shift_types'), all(conn, 'shift_type_allowed_roles'), all(conn, 'time_off'),
@@ -338,6 +341,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     all(conn, 'schedule_preference_asks', '`schedule_id`, `user_id`'),
     all(conn, 'trades'), all(conn, 'trade_responses'), all(conn, 'notifications'),
     all(conn, 'schedule_shift_types'),
+    all(conn, 'schedule_contractor_shifts', '`schedule_id`, `position`'),
   ]);
 
   const s = settingsRows[0];
@@ -415,6 +419,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
   const typesBySched = groupBy(schedTypeRows, 'schedule_id');
   const assignsBySched = groupBy(assignmentRows, 'schedule_id');
   const unfilledBySched = groupBy(unfilledRows, 'schedule_id');
+  const contractorsBySched = groupBy(contractorRows, 'schedule_id');
   const countsBySched = groupBy(countRows, 'schedule_id');
   const warningsBySched = groupBy(warningRows, 'schedule_id');
   const chargesBySched = groupBy(vacChargeRows, 'schedule_id');
@@ -437,6 +442,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     ])),
     assignments: (assignsBySched.get(r.id) || []).map((a) => ({ userId: a.user_id, date: a.date, shiftTypeId: a.shift_type_id })),
     unfilled: (unfilledBySched.get(r.id) || []).map((u) => ({ date: u.date, shiftTypeId: u.shift_type_id })),
+    contractorShifts: (contractorsBySched.get(r.id) || []).map((c) => ({ date: c.date, shiftTypeId: c.shift_type_id, label: c.label ?? null })),
     counts: recordOf(countsBySched.get(r.id) || [], (x) => x.shift_count),
     warnings: (warningsBySched.get(r.id) || []).map((w) => w.message),
     createdAt: r.created_at,

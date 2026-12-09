@@ -8,12 +8,13 @@
 
 import { newId } from './db.js';
 import { generateSchedule, summarizeSchedule } from './scheduler.js';
-import { includedShiftTypes } from '../shared/slots.js';
+import { includedShiftTypes, scheduleSlots } from '../shared/slots.js';
+import { holidayDatesInRange } from '../shared/holidays.js';
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome } from './outcome.js';
 import { blockRange, currentBlockIndex } from '../shared/blocks.js';
 import { usualValues } from '../shared/settlement.js';
-import type { BuildPerson, BuildScheduleRequest, Db, PersonValues, Schedule } from '../shared/types.js';
+import type { BuildPerson, BuildScheduleRequest, ContractorShift, Db, PersonValues, Schedule } from '../shared/types.js';
 
 // A required shifts or shift maximum value: a whole number ≥ 0, or none.
 const isCountOrNone = (v: unknown): v is number | null =>
@@ -29,8 +30,9 @@ export type BuildInput = { [K in keyof BuildScheduleRequest]: unknown };
 /**
  * Builds the schedule for schedule block `blockIndex`, which must be in the
  * selectable window and not already have a schedule, with the included shift
- * types and people (each listed at least once, all existing). Moves the
- * rotation cursor forward.
+ * types and people (each listed at least once, all existing), and the
+ * contractor shifts (see parseContractorShifts), whose seats the generator
+ * leaves alone. Moves the rotation cursor forward.
  */
 export function buildSchedule(db: Db, { actor, today }: CommandContext, input: BuildInput): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
@@ -73,8 +75,11 @@ export function buildSchedule(db: Db, { actor, today }: CommandContext, input: B
     // A maximum of 0 is no maximum (as in the roster), so store it as none.
     personValues[p.userId] = { requiredShifts, shiftMaximum: shiftMaximum || null };
   }
+  const contractorShifts = parseContractorShifts(db, { startDate, endDate, shiftTypeIds }, input.contractorShifts);
+  if (typeof contractorShifts === 'string') return refuse('invalid', contractorShifts);
 
-  const { nextRotationCursor, ...result } = generateSchedule(db, { startDate, endDate, userIds, shiftTypeIds, personValues });
+  const { nextRotationCursor, ...result } =
+    generateSchedule(db, { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts });
   const schedule: Schedule = {
     id: newId('sch'),
     startDate,
@@ -84,11 +89,60 @@ export function buildSchedule(db: Db, { actor, today }: CommandContext, input: B
     personValues,
     createdAt: new Date().toISOString(),
     extraElections: {},
+    contractorShifts,
     ...result,
   };
   db.schedules.push(schedule);
   db.meta.rotationCursor = nextRotationCursor;
   return ok(schedule);
+}
+
+// The longest contractor name kept.
+const MAX_CONTRACTOR_LABEL = 80;
+
+/**
+ * Checks the contractor shifts asked for on a schedule over `range` with
+ * these included shift types: each on an included shift type, on a date in
+ * the range that isn't a closed holiday, and no shift with more contractor
+ * shifts than seats. Returns them with blank labels as none, or why not.
+ */
+export function parseContractorShifts(
+  db: Db, range: { startDate: string; endDate: string; shiftTypeIds: string[] }, input: unknown
+): ContractorShift[] | string {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) return 'Contractor shifts must be a list.';
+  const { startDate, endDate, shiftTypeIds } = range;
+  const closed = new Set(
+    holidayDatesInRange((db.holidays || []).filter((h) => !h.workable), startDate, endDate).map((o) => o.date)
+  );
+  const keyOf = (s: { date: string; shiftTypeId: string }) => `${s.date}|${s.shiftTypeId}`;
+  const seats = new Map<string, number>();
+  for (const slot of scheduleSlots(db, range)) seats.set(keyOf(slot), (seats.get(keyOf(slot)) ?? 0) + 1);
+  const taken = new Map<string, number>();
+  const out: ContractorShift[] = [];
+  for (const c of input) {
+    const { date, shiftTypeId, label } = (c ?? {}) as Record<string, unknown>;
+    if (typeof date !== 'string' || typeof shiftTypeId !== 'string')
+      return 'A contractor shift needs a date and a shift type.';
+    if (label !== undefined && label !== null && typeof label !== 'string')
+      return "A contractor's name must be text.";
+    const name = typeof label === 'string' ? label.trim() : '';
+    if (name.length > MAX_CONTRACTOR_LABEL)
+      return `A contractor's name can be at most ${MAX_CONTRACTOR_LABEL} characters.`;
+    const st = db.shiftTypes.find((s) => s.id === shiftTypeId);
+    if (!st || !shiftTypeIds.includes(shiftTypeId))
+      return `A contractor shift on ${date} is on a shift type this schedule leaves out.`;
+    if (date < startDate || date > endDate) return `A contractor shift on ${date} is outside the block.`;
+    if (closed.has(date)) return `A contractor shift on ${date} falls on a closed holiday.`;
+    const key = keyOf({ date, shiftTypeId });
+    const n = (taken.get(key) ?? 0) + 1;
+    const max = seats.get(key) ?? 0;
+    if (n > max)
+      return `${st.name} on ${date} has more contractor shifts than seats (${max}).`;
+    taken.set(key, n);
+    out.push({ date, shiftTypeId, label: name || null });
+  }
+  return out;
 }
 
 export interface ReassignInput {

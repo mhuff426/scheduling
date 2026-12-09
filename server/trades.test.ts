@@ -655,6 +655,43 @@ for (const vacationDays of [10, 0]) {
   );
 }
 
+// ---- contractor shifts never appear in trade options, swap partners or trades ----
+// Ann holds the 7th's Day; Ben holds the 15th's Day; contractors hold the
+// Evening and Night on the 9th and the Day on the 20th. No employee holds
+// those seats, so nobody may offer, ask for, swap or claim them.
+{
+  const db = mkDb([mkUser('a', 'Ann'), mkUser('b', 'Ben')], [A('a', '2099-01-07', 'day'), A('b', '2099-01-15', 'day')]);
+  db.schedules[0].contractorShifts = [
+    { date: '2099-01-09', shiftTypeId: 'eve', label: 'Dana' },
+    { date: '2099-01-09', shiftTypeId: 'night', label: null },
+    { date: '2099-01-20', shiftTypeId: 'day', label: 'Eli' },
+  ];
+  const contracted = (s: { date: string; shiftTypeId: string }) =>
+    db.schedules[0].contractorShifts!.some((c) => c.date === s.date && c.shiftTypeId === s.shiftTypeId);
+
+  const open = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: { date: '2099-01-07', shiftTypeId: 'day' } }));
+  assert.deepStrictEqual(
+    tradeOptions(db, 'sch1', 'b', TODAY).respond[open.id],
+    [{ date: '2099-01-15', shiftTypeId: 'day', warnings: [] }],
+    "Ben's only swap option is his own shift"
+  );
+  const partners = swapPartners(db, 'sch1', 'a', { date: '2099-01-07', shiftTypeId: 'day' }, TODAY);
+  assert.deepStrictEqual(partners.map((p) => p.userId), ['b'], 'only employees are swap partners');
+  assert.ok(!partners.some((p) => p.shifts.some(contracted)), 'no contractor shift is swappable');
+
+  for (const type of ['open', 'giveaway'] as const) {
+    const o = createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type, offered: { date: '2099-01-20', shiftTypeId: 'day' } });
+    assert.ok(msg(o).includes('currently yours'), `a contractor shift can't be offered (${type}): ${msg(o)}`);
+  }
+  const ask = createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct', offered: { date: '2099-01-07', shiftTypeId: 'day' },
+    toUserId: 'b', requested: { date: '2099-01-20', shiftTypeId: 'day' },
+  });
+  assert.strictEqual(reasonOf(ask), 'invalid', "a contractor shift can't be asked for");
+  assert.strictEqual(db.trades.length, 1, 'only the open swap was posted');
+  assert.strictEqual(db.schedules[0].contractorShifts!.length, 3, 'contractor shifts untouched');
+}
+
 // ===== swaps on your own must-off day: each person warned at their own step =====
 
 const mustOff = (id: string, userId: string, date: string): TimeOff => ({ id, userId, date, type: 'vacation' });

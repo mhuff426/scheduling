@@ -20,7 +20,7 @@
 
 import { addDaysLocal } from '../shared/blocks.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
-import { includedShiftTypes, scheduleSlots } from '../shared/slots.js';
+import { includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
 import {
   isCountingShiftType, personOnSchedule, shiftMaximum, requiredShifts, shortfall, vacationCharged,
   vacationYearOf, vacationYearsOf, yearBalance, shortfallCharges,
@@ -319,7 +319,7 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
   for (const slot of schedule.unfilled) {
     const st = db.shiftTypes.find((s) => s.id === slot.shiftTypeId);
     warnings.push(
-      `Open shift: ${st ? st.name : slot.shiftTypeId} on ${slot.date} — no one available. Consider outside help or reassigning.`
+      `Open shift: ${st ? st.name : slot.shiftTypeId} on ${slot.date} — no one available. Consider a contractor shift or reassigning.`
     );
   }
   const shiftDates = new Set(scheduleSlots(db, schedule).map((s) => s.date));
@@ -412,9 +412,9 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
 // person (ADR 0006); left out, everyone's usual values are used.
 export function generateSchedule(
   db: Db,
-  { startDate, endDate, userIds, shiftTypeIds, personValues }: {
+  { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts = [] }: {
     startDate: string; endDate: string; userIds?: string[]; shiftTypeIds?: string[];
-    personValues?: Record<string, PersonValues>;
+    personValues?: Record<string, PersonValues>; contractorShifts?: Slot[];
   }
 ) {
   // Each person as this schedule sees them: required shifts and shift maximum
@@ -423,7 +423,8 @@ export function generateSchedule(
   const employees = includedUsers(db, { userIds }).map((u) => personOnSchedule({ personValues }, u));
   const shiftById = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
   const shiftTypes = includedShiftTypes(db, { shiftTypeIds });
-  const slots = scheduleSlots(db, { startDate, endDate, shiftTypeIds });
+  // Contractor shifts are left alone: the generator fills only the other seats.
+  const slots = withoutContractorShifts(scheduleSlots(db, { startDate, endDate, shiftTypeIds }), contractorShifts);
 
   // Slots are processed one day at a time; the order *within* each day is
   // decided per-day, by run urgency, just before that day is filled (see the
