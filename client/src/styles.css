@@ -219,6 +219,9 @@ select, input {
 .chip.editable { cursor: pointer; }
 .chip.editable:hover { filter: brightness(0.92); }
 .chip-edit { width: 100%; font-size: var(--fs-chip); padding: 2px 4px; }
+.chip-edit.contractor-name { display: flex; flex-wrap: wrap; gap: 2px; padding: 0; }
+.contractor-name input { flex: 1 1 100%; min-width: 0; font-size: var(--fs-chip); padding: 1px 4px; }
+.contractor-name .btn { flex: 1 1 auto; }
 
 .legend { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 12px; font-size: var(--fs-body); align-items: center; }
 .legend-item { display: inline-flex; align-items: center; gap: 6px; }
