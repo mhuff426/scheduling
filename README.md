@@ -57,7 +57,9 @@ A shift type can be marked **Standby** (Admin → Shift Types) for backup duty: 
 scheduled like any other shift — allowed roles, away time, one shift per day, rest rules, must-off
 days and the consecutive-night limit all apply — but don't count toward required shifts or the
 shift maximum. The generator keeps people who still need counting shifts off standby slots and
-rotates standby duty by who has held it least. New shift types are counting by default.
+rotates standby duty by who has held it least. New shift types are counting by default. Once any
+saved schedule has a person on a shift of that type, its standby setting can't change, so past
+schedules keep their meaning; make a new shift type instead (ADR 0005).
 A rotation record persists
 across schedules so tie-breaks don't always favor the same people.
 

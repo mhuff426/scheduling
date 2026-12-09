@@ -4,7 +4,7 @@ import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, upcomingBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
 import RoleMultiSelect from './RoleMultiSelect';
 import { safeBg } from '../contrast';
-import { yearBalance, isShiftTypeScheduled, standbyLockedReason } from '../../../shared/settlement.js';
+import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { versionOf, settingsVersion } from '../versions';
 import type { AppState, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
@@ -52,7 +52,7 @@ function ShiftTypes({ db, act }: Props) {
       // "blank = no grouping" meaning.
       minRun: (s.minRun ?? 0) > 1 ? s.minRun : '',
       maxRun: s.maxRun ?? '',
-      standby: s.standby === true,
+      standby: s.standby,
       allowedRoles: s.allowedRoles ?? [],
     });
   };
@@ -61,7 +61,7 @@ function ShiftTypes({ db, act }: Props) {
   // Standby is locked once the shift type being edited is scheduled (ADR
   // 0005): the reason, or null when it can change.
   const editing = editingId ? db.shiftTypes.find((s) => s.id === editingId) : undefined;
-  const standbyLocked = editing && isShiftTypeScheduled(db, editing.id) ? standbyLockedReason(editing) : null;
+  const standbyLocked = editing ? standbyLock(db, editing) : null;
 
   const submit = async (e: any) => {
     e.preventDefault();

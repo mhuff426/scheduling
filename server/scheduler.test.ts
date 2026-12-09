@@ -417,29 +417,29 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ===== standby shift types =====
 
-// ---- standby shifts don't count toward minimums (but are still assigned)
+// ---- standby shifts don't count toward required shifts (but are still assigned)
 {
   const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
   const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [work, standby]);
-  allMin(db, 2); // both have a floor of 2 counting shifts (old global minShifts: 2)
+  allMin(db, 2); // both have 2 required shifts (old global minShifts: 2)
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
   assert.strictEqual(r.assignments.length, 8, 'standby slots are still filled');
   assert.strictEqual(r.counts['a'], 2, `counts exclude standby: ${JSON.stringify(r.counts)}`);
   assert.strictEqual(r.counts['b'], 2, `counts exclude standby: ${JSON.stringify(r.counts)}`);
-  assert.ok(!r.warnings.some((w) => w.includes('minimum')), 'minimums met by counting shifts only');
+  assert.ok(!r.warnings.some((w) => w.includes('minimum')), 'required shifts met by counting shifts only');
 }
 
-// ---- standby shifts don't eat the maximum
+// ---- standby shifts don't count toward the shift maximum
 {
   const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
   const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
   const db = mkDb([mkUser('a', 'A', { maxShiftsOverride: 1 }), mkUser('b', 'B', { maxShiftsOverride: 1 })], [work, standby]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
   const standbyAssigned = r.assignments.filter((a) => a.shiftTypeId === 'sb').length;
-  assert.strictEqual(standbyAssigned, 4, 'all standby slots fill despite max 1');
+  assert.strictEqual(standbyAssigned, 4, 'all standby slots fill despite a shift maximum of 1');
   const workAssigned = r.assignments.filter((a) => a.shiftTypeId === 'wk').length;
-  assert.strictEqual(workAssigned, 2, 'counting shifts capped at 1 each: 2 of 4 work slots fill');
+  assert.strictEqual(workAssigned, 2, 'counting shifts stop at the shift maximum of 1 each: 2 of 4 work slots fill');
   assert.strictEqual(r.unfilled.length, 2, 'the other 2 work slots go open');
 }
 

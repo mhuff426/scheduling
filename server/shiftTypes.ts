@@ -3,7 +3,7 @@
 import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { staleRefusal, bumpVersion } from './staleness.js';
-import { isShiftTypeScheduled, standbyLockedReason } from '../shared/settlement.js';
+import { standbyLock } from '../shared/settlement.js';
 import type { Db, ShiftType } from '../shared/types.js';
 
 const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
@@ -64,8 +64,8 @@ export function editShiftType(
   if (error) return refuse('invalid', error);
   // Standby is locked once the type is scheduled (ADR 0005); every other
   // field stays editable.
-  if (fields!.standby !== (st.standby === true) && isShiftTypeScheduled(db, st.id))
-    return refuse('conflict', standbyLockedReason(st));
+  const locked = fields!.standby !== st.standby ? standbyLock(db, st) : null;
+  if (locked) return refuse('conflict', locked);
   // Mutate in place so existing schedules keep referencing the same id.
   Object.assign(st, fields!);
   bumpVersion(st);

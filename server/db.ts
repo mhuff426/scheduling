@@ -13,10 +13,9 @@
 // and the unit tests import its pure helpers and must load with no database
 // configured or running.
 import type { Pool, PoolConnection } from 'mysql2/promise';
-import type { Db, RoleTag, Schedule, ShiftType, User } from '../shared/types.js';
+import type { Db, RoleTag, Schedule, User } from '../shared/types.js';
 import { getDbConfig } from './config.js';
 import { migrateLegacySettlement, type LegacySettlement } from '../shared/settlement.js';
-import { standbyFromWeight } from './schema.js';
 
 // A schedule as it may be loaded from data saved before per-day vacation
 // years (#37): its settlement possibly still in the legacy shape.
@@ -118,10 +117,7 @@ export function normalizeDb(loaded: Db): Db {
   for (const st of loaded.shiftTypes) {
     st.allowedRoles ??= [];
     st.version ??= 1;
-    // Standby replaces the legacy fairness weight: only weight 0 was standby.
-    const legacy = st as ShiftType & { weight?: number | null };
-    st.standby ??= standbyFromWeight(legacy.weight);
-    delete legacy.weight;
+    st.standby ??= false;
   }
   for (const a of loaded.awayTime) a.version ??= 1;
   // Per-day vacation years: legacy per-schedule charge counts become dated
