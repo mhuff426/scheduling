@@ -7,7 +7,8 @@
 // refusal rolls it back.
 
 import { newId } from './db.js';
-import { generateSchedule, includedShiftTypes, summarizeSchedule } from './scheduler.js';
+import { generateSchedule, summarizeSchedule } from './scheduler.js';
+import { includedShiftTypes } from '../shared/slots.js';
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome } from './outcome.js';
 import { blockRange, currentBlockIndex } from '../shared/blocks.js';

@@ -20,6 +20,7 @@
 
 import { addDaysLocal } from '../shared/blocks.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
+import { includedShiftTypes, scheduleSlots } from '../shared/slots.js';
 import {
   isCountingShiftType, shiftMaximum, requiredShifts, shortfall, vacationCharged,
   vacationYearOf, vacationYearsOf, yearBalance, shortfallCharges,
@@ -87,9 +88,6 @@ function* eachDate(startDate: string, endDate: string): Generator<string> {
   }
 }
 
-function dayOfWeek(date: string) {
-  return new Date(date + 'T00:00:00').getDay();
-}
 
 const prevDay = (date: string) => addDaysLocal(date, -1);
 const nextDay = (date: string) => addDaysLocal(date, 1);
@@ -129,48 +127,6 @@ export function recoveryNeed(streakLen: number) {
   if (streakLen >= 5) return 2;
   if (streakLen >= 2) return 1;
   return 0;
-}
-
-export function buildSlots(shiftTypes: ShiftType[], startDate: string, endDate: string): Slot[] {
-  const slots: Slot[] = [];
-  for (const date of eachDate(startDate, endDate)) {
-    for (const st of shiftTypes) {
-      const due =
-        st.frequency === 'daily' ||
-        (st.frequency === 'weekly' && dayOfWeek(date) === Number(st.dayOfWeek));
-      if (!due) continue;
-      const headcount = Math.max(1, Number(st.staffRequired) || 1);
-      for (let i = 0; i < headcount; i++) {
-        slots.push({ date, shiftTypeId: st.id });
-      }
-    }
-  }
-  return slots;
-}
-
-// A schedule's included shift types, in shift-type definition order (data
-// predating the field includes every shift type).
-export function includedShiftTypes(
-  db: Pick<Db, 'shiftTypes'>, schedule: { shiftTypeIds?: string[] | null }
-): ShiftType[] {
-  const ids = schedule.shiftTypeIds;
-  if (!Array.isArray(ids)) return db.shiftTypes;
-  return db.shiftTypes.filter((s) => ids.includes(s.id));
-}
-
-// The slots a schedule over this range has: every due shift of its included
-// shift types, except on non-workable holidays (the org is closed: no shifts
-// that day). Holidays recur, so each rule resolves to concrete dates within
-// the range.
-export function scheduleSlots(
-  db: Pick<Db, 'shiftTypes' | 'holidays'>,
-  schedule: { startDate: string; endDate: string; shiftTypeIds?: string[] | null }
-): Slot[] {
-  const { startDate, endDate } = schedule;
-  const closedHolidays = new Set(
-    holidayDatesInRange((db.holidays || []).filter((h) => !h.workable), startDate, endDate).map((o) => o.date)
-  );
-  return buildSlots(includedShiftTypes(db, schedule), startDate, endDate).filter((s) => !closedHolidays.has(s.date));
 }
 
 // Users the admin marked as schedulable for this block (older schedules
