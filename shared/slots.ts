@@ -46,14 +46,53 @@ export function scheduleSlots(
   schedule: { startDate: string; endDate: string; shiftTypeIds?: string[] | null }
 ): Slot[] {
   const { startDate, endDate } = schedule;
-  const closedHolidays = new Set(
+  const closed = closedHolidayDates(db, startDate, endDate);
+  return buildSlots(includedShiftTypes(db, schedule), startDate, endDate).filter((s) => !closed.has(s.date));
+}
+
+// The dates in the range that fall on a non-workable holiday.
+export function closedHolidayDates(db: Pick<Db, 'holidays'>, startDate: string, endDate: string): Set<string> {
+  return new Set(
     holidayDatesInRange((db.holidays || []).filter((h) => !h.workable), startDate, endDate).map((o) => o.date)
   );
-  return buildSlots(includedShiftTypes(db, schedule), startDate, endDate).filter((s) => !closedHolidays.has(s.date));
+}
+
+// Which shift a seat belongs to: its date and shift type. Seats with the
+// same key are interchangeable (one per person a shift needs).
+export const seatKey = (s: Slot) => `${s.date}|${s.shiftTypeId}`;
+
+// Why a contractor shift doesn't fit a seat: its day is a closed holiday, or
+// its shift has no seat left (`seats`: how many it has that day; none on a
+// day it isn't due, or for a shift type the schedule leaves out).
+export type SeatMiss = { closed: true } | { closed: false; seats: number };
+
+/**
+ * Whether contractor shifts fit a schedule's seats, one at a time: the
+ * returned `fit(c)` takes a free seat of c's shift on c's date and returns
+ * null, or says why there is none (SeatMiss). The one place this rule lives:
+ * the Build and Rebuild commands and a Rebuild's pre-fill go through it.
+ */
+export function contractorSeats(
+  db: Pick<Db, 'shiftTypes' | 'holidays'>,
+  schedule: { startDate: string; endDate: string; shiftTypeIds?: string[] | null }
+): (c: Slot) => SeatMiss | null {
+  const closed = closedHolidayDates(db, schedule.startDate, schedule.endDate);
+  const seats = new Map<string, number>();
+  for (const slot of scheduleSlots(db, schedule)) seats.set(seatKey(slot), (seats.get(seatKey(slot)) ?? 0) + 1);
+  const taken = new Map<string, number>();
+  return (c) => {
+    if (closed.has(c.date)) return { closed: true };
+    const key = seatKey(c);
+    const n = taken.get(key) ?? 0;
+    const max = seats.get(key) ?? 0;
+    if (n >= max) return { closed: false, seats: max };
+    taken.set(key, n + 1);
+    return null;
+  };
 }
 
 // A schedule's contractor shifts (data predating the field has none).
-export const contractorShiftsOf = (schedule: { contractorShifts?: ContractorShift[] | null }): ContractorShift[] =>
+export const contractorShiftsOf = <C extends Slot = ContractorShift>(schedule: { contractorShifts?: C[] | null }): C[] =>
   schedule.contractorShifts ?? [];
 
 // What a contractor shift shows: the contractor's name, or "Contractor".
@@ -63,12 +102,9 @@ export const contractorLabel = (c: { label?: string | null }) => c.label?.trim()
 // date and shift type removed per contractor shift.
 export function withoutContractorShifts(slots: Slot[], contractorShifts: Slot[]): Slot[] {
   const taken = new Map<string, number>();
-  for (const c of contractorShifts) {
-    const key = `${c.date}|${c.shiftTypeId}`;
-    taken.set(key, (taken.get(key) ?? 0) + 1);
-  }
+  for (const c of contractorShifts) taken.set(seatKey(c), (taken.get(seatKey(c)) ?? 0) + 1);
   return slots.filter((s) => {
-    const key = `${s.date}|${s.shiftTypeId}`;
+    const key = seatKey(s);
     const n = taken.get(key) ?? 0;
     if (n === 0) return true;
     taken.set(key, n - 1);

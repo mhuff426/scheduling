@@ -20,13 +20,13 @@
 
 import { addDaysLocal } from '../shared/blocks.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
-import { includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
+import { contractorShiftsOf, includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
 import {
   isCountingShiftType, personOnSchedule, shiftMaximum, requiredShifts, shortfall, vacationCharged,
   vacationYearOf, vacationYearsOf, yearBalance, shortfallCharges,
 } from '../shared/settlement.js';
 import type {
-  Assignment, Db, PersonValues, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User, VacationCharge,
+  Assignment, ContractorShift, Db, PersonValues, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User, VacationCharge,
 } from '../shared/types.js';
 import {
   checkEligibility, dbDayFacts, GENERATOR_POLICY, indexedHeldShifts, isAway, isOvernight, isSchedulableDay,
@@ -322,7 +322,11 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
       `Open shift: ${st ? st.name : slot.shiftTypeId} on ${slot.date} — no one available. Consider a contractor shift or reassigning.`
     );
   }
-  const shiftDates = new Set(scheduleSlots(db, schedule).map((s) => s.date));
+  // Days with a seat an employee could take: as the generator sees them,
+  // without the seats contractor shifts hold (a fully contracted day has none).
+  const shiftDates = new Set(
+    withoutContractorShifts(scheduleSlots(db, schedule), contractorShiftsOf(schedule)).map((s) => s.date)
+  );
   for (const u of includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p))) {
     // A shift ceiling below someone's minimum lowers their minimum — the cap
     // is a hard rule, so don't warn about a floor they aren't allowed to reach.
@@ -414,7 +418,7 @@ export function generateSchedule(
   db: Db,
   { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts = [] }: {
     startDate: string; endDate: string; userIds?: string[]; shiftTypeIds?: string[];
-    personValues?: Record<string, PersonValues>; contractorShifts?: Slot[];
+    personValues?: Record<string, PersonValues>; contractorShifts?: ContractorShift[];
   }
 ) {
   // Each person as this schedule sees them: required shifts and shift maximum
@@ -1037,7 +1041,7 @@ export function generateSchedule(
   }
 
   const draft: ScheduleDraft = {
-    startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id), shiftTypeIds, personValues,
+    startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id), shiftTypeIds, personValues, contractorShifts,
     assignments, unfilled, vacationCharges,
   };
   const { counts: finalCounts, warnings } = summarizeSchedule(db, draft);

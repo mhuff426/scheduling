@@ -4,8 +4,8 @@
 // with that reason. The server re-validates everything on Run.
 
 import type { Block } from '../../shared/blocks.js';
-import { usualValues } from '../../shared/settlement.js';
-import { contractorShiftsOf, scheduleSlots } from '../../shared/slots.js';
+import { countFromText, keptMaximum, schedulePersonValues, usualValues } from '../../shared/settlement.js';
+import { contractorSeats, contractorShiftsOf, scheduleSlots } from '../../shared/slots.js';
 import type {
   AppState, BuildScheduleRequest, PersonValues, RebuildScheduleRequest, Schedule, ShiftType, Slot, User,
 } from '../../shared/types.js';
@@ -25,12 +25,8 @@ const FIELD_KEY: Record<ValueField, keyof PersonValues> = { required: 'requiredS
 const asText = (n: number | null) => (n === null ? '' : String(n));
 
 // A typed value: none ('' after trimming), a whole number ≥ 0, or undefined
-// when it is neither.
-export function parseValue(text: string): number | null | undefined {
-  const t = text.trim();
-  if (t === '') return null;
-  return /^\d+$/.test(t) ? Number(t) : undefined;
-}
+// when it is neither (the shared rule, as the server checks it).
+export const parseValue = countFromText;
 
 // A person's row as a new build starts it: included, with their usual values.
 export function personDraft(user: User, values: PersonValues = usualValues(user)): PersonDraft {
@@ -41,7 +37,7 @@ export function personDraft(user: User, values: PersonValues = usualValues(user)
 // (a Max of 0 is no maximum, the same as blank), else undefined.
 export function changedFrom(user: User, row: PersonDraft, field: ValueField): number | null | undefined {
   const usual = usualValues(user)[FIELD_KEY[field]];
-  const norm = (v: number | null | undefined) => (field === 'max' && v === 0 ? null : v);
+  const norm = (v: number | null | undefined) => (field === 'max' && v !== undefined ? keptMaximum(v) : v);
   const typed = parseValue(row[field]);
   return norm(typed) === norm(usual) ? undefined : usual;
 }
@@ -54,8 +50,18 @@ export interface ContractorDraft extends Slot {
   label: string;
 }
 
+// A block's dates.
+export interface DateRange {
+  startDate: string;
+  endDate: string;
+}
+
 export interface BuildDraft {
-  blockIndex: number | null;
+  blockIndex: number | null; // a Build's block, in the selectable window
+  // A Rebuild's block: the schedule's own dates, fixed (a rebuild always
+  // replaces the schedule it started from). Not a block of the cadence, so it
+  // has no index; blockIndex stays null.
+  fixedBlock?: DateRange;
   shiftTypeIds: string[]; // the included shift types
   people: Record<string, PersonDraft>; // keyed by user id, one row per person
   contractorShifts: ContractorDraft[];
@@ -85,10 +91,10 @@ export function newDraft(db: Pick<AppState, 'schedules' | 'shiftTypes' | 'users'
   };
 }
 
-// A rebuild's block: the schedule's own dates (fixed: a rebuild always
-// replaces the schedule it started from). Not an index into the cadence.
-export const rebuildBlock = (schedule: Schedule): Block =>
-  ({ index: -1, startDate: schedule.startDate, endDate: schedule.endDate });
+// The draft's block: a Rebuild's fixed one, or the picked block of the
+// window; undefined while none is picked.
+export const draftBlock = (draft: BuildDraft, blocks: Block[]): DateRange | undefined =>
+  draft.fixedBlock ?? blocks.find((b) => b.index === draft.blockIndex);
 
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
@@ -109,17 +115,13 @@ export function rebuildDraft(
       ? personDraft(u, schedule.personValues?.[u.id])
       : { ...personDraft(u), included: false },
   ]));
-  const block = rebuildBlock(schedule);
-  const base: BuildDraft = { blockIndex: block.index, shiftTypeIds, people, contractorShifts: [] };
-  // Keep each contractor shift that still has a free seat of its own.
-  const seats = seatsByDate(base, db, block);
-  const contractorShifts: ContractorDraft[] = [];
-  for (const c of contractorShiftsOf(schedule)) {
-    const shift = seats.get(c.date)?.find((d) => d.shiftType.id === c.shiftTypeId);
-    if (!shift || shift.contractors.length >= shift.seats) continue;
-    shift.contractors.push(contractorShifts.length);
-    contractorShifts.push({ date: c.date, shiftTypeId: c.shiftTypeId, label: c.label ?? '' });
-  }
+  const fixedBlock = { startDate: schedule.startDate, endDate: schedule.endDate };
+  // Keep each contractor shift that still fits a seat of its own (the rule
+  // the server checks on Run).
+  const fit = contractorSeats(db, { ...fixedBlock, shiftTypeIds });
+  const contractorShifts: ContractorDraft[] = contractorShiftsOf(schedule)
+    .filter((c) => fit(c) === null)
+    .map((c) => ({ date: c.date, shiftTypeId: c.shiftTypeId, label: c.label ?? '' }));
   const goneTypes = included.filter((id) => !db.shiftTypes.some((s) => s.id === id)).length;
   const gonePeople = schedule.userIds.filter((id) => !db.users.some((u) => u.id === id)).length;
   const goneContractors = contractorShiftsOf(schedule).length - contractorShifts.length;
@@ -128,7 +130,7 @@ export function rebuildDraft(
     ...(gonePeople ? [`${plural(gonePeople, 'removed person', 'removed people')} left out`] : []),
     ...(goneContractors ? [`${removedNotice(goneContractors)} (no seat left for them)`] : []),
   ];
-  return { draft: { ...base, contractorShifts }, notices };
+  return { draft: { blockIndex: null, fixedBlock, shiftTypeIds, people, contractorShifts }, notices };
 }
 
 // A change in step 1 and how many contractor shifts it removed.
@@ -169,7 +171,7 @@ export interface DayShift {
 // The block's seats by date, for the included shift types (closed holidays
 // have none), in shift-type order.
 export function seatsByDate(
-  draft: BuildDraft, db: Pick<AppState, 'shiftTypes' | 'holidays'>, block: Block
+  draft: BuildDraft, db: Pick<AppState, 'shiftTypes' | 'holidays'>, block: DateRange
 ): Map<string, DayShift[]> {
   const byDate = new Map<string, DayShift[]>();
   const slots = scheduleSlots(db, { startDate: block.startDate, endDate: block.endDate, shiftTypeIds: draft.shiftTypeIds });
@@ -205,7 +207,7 @@ export const includedUserIds = (draft: BuildDraft) =>
 // Why the admin can't move on from `step` yet, or null when they can.
 export function stepProblem(step: StepId, draft: BuildDraft, db: Pick<AppState, 'shiftTypes'>): string | null {
   if (step === 'block') {
-    if (draft.blockIndex === null) return 'Pick a schedule block.';
+    if (!draft.fixedBlock && draft.blockIndex === null) return 'Pick a schedule block.';
     if (db.shiftTypes.length === 0) return 'Add a shift type first.';
     if (draft.shiftTypeIds.length === 0) return 'Check at least one shift type.';
   }
@@ -222,10 +224,10 @@ export function stepProblem(step: StepId, draft: BuildDraft, db: Pick<AppState, 
 // A Rebuild's Run request: the draft's choices, the version it pre-filled
 // from, and whether the admin ticked "I understand".
 export function rebuildRequest(
-  draft: BuildDraft, db: Pick<AppState, 'shiftTypes' | 'users'>, version: number, acknowledgedDiscards: boolean
+  draft: BuildDraft, db: Pick<AppState, 'shiftTypes' | 'users'>, expectedVersion: number, acknowledgedDiscards: boolean
 ): RebuildScheduleRequest {
   const { blockIndex: _, ...choices } = buildRequest(draft, db);
-  return { ...choices, version, acknowledgedDiscards };
+  return { ...choices, expectedVersion, acknowledgedDiscards };
 }
 
 // The Run request for a draft whose steps all pass.
@@ -236,8 +238,9 @@ export function buildRequest(draft: BuildDraft, db: Pick<AppState, 'shiftTypes' 
     shiftTypeIds: db.shiftTypes.filter((s) => draft.shiftTypeIds.includes(s.id)).map((s) => s.id),
     people: db.users.filter((u) => draft.people[u.id]?.included).map((u) => ({
       userId: u.id,
-      requiredShifts: parseValue(draft.people[u.id].required) ?? null,
-      shiftMaximum: parseValue(draft.people[u.id].max) ?? null,
+      // Valid once the people step passes; the server refuses anything else.
+      ...(schedulePersonValues(parseValue(draft.people[u.id].required), parseValue(draft.people[u.id].max))
+        ?? { requiredShifts: null, shiftMaximum: null }),
     })),
     contractorShifts: [...draft.contractorShifts]
       .sort((a, b) => a.date.localeCompare(b.date))

@@ -114,7 +114,7 @@ const valid = { name: '  Night  ', startTime: '22:00', endTime: '06:00' };
 // ---- standby is locked once the shift type is scheduled (ADR 0005) ----
 const backup = (): ShiftType => ({ ...day(), id: 'backup', name: 'Backup', standby: true });
 const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule['unfilled'] = []): Schedule => ({
-  id: 'sch-1', startDate: '2026-06-01', endDate: '2026-06-07', userIds: ['emp'], createdAt: '2026-05-01T00:00:00Z',
+  id: 'sch-1', startDate: '2026-06-01', endDate: '2026-06-07', userIds: ['emp'], createdAt: '2026-05-01T00:00:00Z', version: 1,
   assignments, unfilled,
 });
 {

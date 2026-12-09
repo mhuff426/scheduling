@@ -90,6 +90,11 @@ export function currentBlockIndex(cadence: Cadence, today: string): number {
   return 0;
 }
 
+// The selectable window: the blocks a schedule can be built or rebuilt for,
+// the current one and the next 4. Shared, so the server's checks and the
+// Admin tab agree.
+export const selectableBlocks = (cadence: Cadence, today: string): Block[] => upcomingBlocks(cadence, today, 5);
+
 // The current block plus the next (count-1) blocks.
 export function upcomingBlocks(cadence: Cadence, today: string, count = 5): Block[] {
   const start = currentBlockIndex(cadence, today);

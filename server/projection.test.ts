@@ -277,7 +277,7 @@ function settledFixture(): Db {
   db.users[1].requiredShifts = 2;
   db.shiftTypes = [{ id: 'st-day', name: 'Day' } as any];
   db.schedules = [{
-    id: 'sch-1', createdAt: '2026-11-01T00:00:00Z',
+    id: 'sch-1', createdAt: '2026-11-01T00:00:00Z', version: 1,
     startDate: '2026-12-28', endDate: '2027-01-03',
     userIds: ['u-admin', 'u-emp', 'u-co'],
     assignments: [

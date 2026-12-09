@@ -16,7 +16,7 @@
 // - `read` -> `is_read`, awayTime `start`/`end` -> `start_date`/`end_date`
 //   (reserved words); all identifiers backtick-quoted.
 import type { Pool, PoolConnection } from 'mysql2/promise';
-import { electedVacationInYear, electedYears, migrateLegacySettlement } from '../shared/settlement.js';
+import { electedVacationInYear, electedYears, keptMaximum, migrateLegacySettlement } from '../shared/settlement.js';
 
 const TABLE_SUFFIX = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
 
@@ -477,7 +477,7 @@ export function schedulePersonValueRows(
   const byId = new Map(users.map((u) => [u.id, u]));
   return scheduleUsers.map(({ schedule_id, user_id }) => {
     const u = byId.get(user_id);
-    return [u?.required_shifts ?? null, u?.max_shifts_override || null, schedule_id, user_id];
+    return [u?.required_shifts ?? null, keptMaximum(u?.max_shifts_override ?? null), schedule_id, user_id];
   });
 }
 

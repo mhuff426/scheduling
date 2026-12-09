@@ -1,7 +1,7 @@
 import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
-import { UNITS, upcomingBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
+import { UNITS, selectableBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
 import RoleMultiSelect from './RoleMultiSelect';
 import BuildScheduleModal from './BuildScheduleModal';
 import { safeBg } from '../contrast';
@@ -769,6 +769,9 @@ function GenerateSchedule({ db, act }: Props) {
   const upcoming = db.schedules
     .filter((s) => !blockHasStarted(s, today))
     .sort((a, b) => a.startDate.localeCompare(b.startDate));
+  // Rebuild works only on a block of the selectable window, as Build does.
+  const selectable = cadence ? selectableBlocks(cadence, today) : [];
+  const inWindow = (s: Schedule) => selectable.some((b) => b.startDate === s.startDate && b.endDate === s.endDate);
 
   return (
     <AdminSection id="generate" title="✨ Generate Schedule">
@@ -798,7 +801,12 @@ function GenerateSchedule({ db, act }: Props) {
                     {' · '}{s.unfilled.length === 0 ? 'fully staffed' : `${s.unfilled.length} open shift${s.unfilled.length === 1 ? '' : 's'}`}
                   </span>
                 </span>
-                <button className="btn sm" type="button" onClick={() => setRebuilding(s)}>Rebuild</button>
+                <button
+                  className="btn sm" type="button" onClick={() => setRebuilding(s)} disabled={!inWindow(s)}
+                  title={inWindow(s) ? undefined : 'Outside the selectable window (or no longer a block of the cadence)'}
+                >
+                  Rebuild
+                </button>
               </li>
             ))}
           </ul>
@@ -807,7 +815,7 @@ function GenerateSchedule({ db, act }: Props) {
       {/* Mounted only while open, so closing the modal discards its draft. */}
       {building && cadence && (
         <BuildScheduleModal
-          db={db} act={act} blocks={upcomingBlocks(cadence, todayYmd(), 5)} onClose={() => setBuilding(false)}
+          db={db} act={act} blocks={selectable} onClose={() => setBuilding(false)}
         />
       )}
       {rebuilding && (

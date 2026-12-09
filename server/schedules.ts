@@ -8,26 +8,18 @@
 // refusal rolls it back.
 
 import { newId } from './db.js';
-import { bumpVersion } from './staleness.js';
+import { bumpVersion, staleRefusal } from './staleness.js';
 import { generateSchedule, summarizeSchedule } from './scheduler.js';
-import { includedShiftTypes, scheduleSlots } from '../shared/slots.js';
-import { holidayDatesInRange } from '../shared/holidays.js';
+import { contractorSeats, contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
-import { blockRange, currentBlockIndex } from '../shared/blocks.js';
-import { usualValues } from '../shared/settlement.js';
+import { selectableBlocks } from '../shared/blocks.js';
+import { schedulePersonValues } from '../shared/settlement.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import type {
-  Assignment, BuildPerson, BuildScheduleRequest, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
+  Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
   SeatHolder,
 } from '../shared/types.js';
-
-// A required shifts or shift maximum value: a whole number ≥ 0, or none.
-const isCountOrNone = (v: unknown): v is number | null =>
-  v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
-
-// How many blocks the selectable window offers: the current one and the next 4.
-const SELECTABLE_BLOCKS = 5;
 
 // A BuildScheduleRequest as it comes off the wire: every part unchecked until
 // buildSchedule validates it.
@@ -47,8 +39,8 @@ interface BuildChoices {
 /**
  * Checks the choices for a schedule over `range`: at least one shift type and
  * one person, all existing (each listed at least once); each person's
- * required shifts and shift maximum a whole number ≥ 0 or none (their usual
- * values when left out); and the contractor shifts (see
+ * required shifts and shift maximum given, each a whole number ≥ 0 or none
+ * (null); and the contractor shifts (see
  * parseContractorShifts). Returns them, or the refusal.
  */
 function parseBuildChoices(
@@ -65,25 +57,37 @@ function parseBuildChoices(
     !!p && typeof p === 'object' && db.users.some((u) => u.id === (p as BuildPerson).userId);
   if (!people.every(isPerson)) return refuse('invalid', 'A person in this schedule no longer exists.');
   const userIds = [...new Set(people.map((p) => p.userId))];
-  // Each person's required shifts and shift maximum for this schedule, from
-  // their usual values when left out. A listed-twice person keeps the first.
+  // Each person's required shifts and shift maximum for this schedule: both
+  // always given (none is null), so a stale client can't quietly fall back to
+  // the roster's. A listed-twice person keeps the first.
+  if (!people.every((p) => p.requiredShifts !== undefined && p.shiftMaximum !== undefined))
+    return refuse('invalid', "Give each person's required shifts and shift maximum for this schedule (null for none).");
   const personValues: Record<string, PersonValues> = {};
   for (const p of people) {
     if (personValues[p.userId]) continue;
-    const usual = usualValues(db.users.find((u) => u.id === p.userId)!);
-    const requiredShifts = p.requiredShifts === undefined ? usual.requiredShifts : p.requiredShifts;
-    const shiftMaximum = p.shiftMaximum === undefined ? usual.shiftMaximum : p.shiftMaximum;
-    if (!isCountOrNone(requiredShifts) || !isCountOrNone(shiftMaximum))
-      return refuse('invalid', 'Required shifts and shift maximum must be whole numbers of 0 or more, or blank.');
-    // A maximum of 0 is no maximum (as in the roster), so store it as none.
-    personValues[p.userId] = { requiredShifts, shiftMaximum: shiftMaximum || null };
+    const values = schedulePersonValues(p.requiredShifts, p.shiftMaximum);
+    if (!values) return refuse('invalid', 'Required shifts and shift maximum must be whole numbers of 0 or more, or blank.');
+    personValues[p.userId] = values;
   }
   const contractorShifts = parseContractorShifts(db, { ...range, shiftTypeIds }, input.contractorShifts);
   if (typeof contractorShifts === 'string') return refuse('invalid', contractorShifts);
   return { shiftTypeIds, userIds, personValues, contractorShifts };
 }
 
-const isRefused = (x: BuildChoices | Refused): x is Refused => 'ok' in x;
+const isRefused = <T extends object>(x: T | Refused): x is Refused => 'ok' in x;
+
+// The cadence a Build or Rebuild takes its blocks from, or why no schedule
+// can be built yet.
+function cadenceToBuild(db: Db): Cadence | Refused {
+  const cadence = db.settings.cadence;
+  if (!cadence) return refuse('invalid', 'Configure a schedule cadence in Settings first.');
+  if (db.shiftTypes.length === 0) return refuse('invalid', 'Configure at least one shift type first.');
+  // (No "empty roster" check: the actor is always on the roster.)
+  return cadence;
+}
+
+// A Build or Rebuild only works on a block of the selectable window.
+const outsideWindow = () => refuse('invalid', 'That block is outside the selectable window.');
 
 // Runs the generator over the range with these choices: the new schedule
 // (unsaved, version 1) and where the rotation cursor moves to.
@@ -113,16 +117,13 @@ function generate(db: Db, range: { startDate: string; endDate: string }, choices
 export function buildSchedule(db: Db, { actor, today }: CommandContext, input: BuildInput): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
   if (no) return no;
-  const cadence = db.settings.cadence;
-  if (!cadence) return refuse('invalid', 'Configure a schedule cadence in Settings first.');
-  if (db.shiftTypes.length === 0) return refuse('invalid', 'Configure at least one shift type first.');
-  // (No "empty roster" check: the actor is always on the roster.)
+  const cadence = cadenceToBuild(db);
+  if (isRefused(cadence)) return cadence;
   const blockIndex = Number(input.blockIndex);
   if (!Number.isInteger(blockIndex) || blockIndex < 0) return refuse('invalid', 'Pick a schedule block.');
-  const firstBlock = currentBlockIndex(cadence, today);
-  if (blockIndex < firstBlock || blockIndex >= firstBlock + SELECTABLE_BLOCKS)
-    return refuse('invalid', 'That block is outside the selectable window.');
-  const { startDate, endDate } = blockRange(cadence, blockIndex);
+  const block = selectableBlocks(cadence, today).find((b) => b.index === blockIndex);
+  if (!block) return outsideWindow();
+  const { startDate, endDate } = block;
   const range = { startDate, endDate };
   // Checked under the transaction's lock (plus a UNIQUE(start_date) backstop in
   // the schema), so two admins building the same block can't both win.
@@ -143,7 +144,7 @@ const STALE_REBUILD = 'This schedule changed since you started rebuilding — re
  * Rebuild (GLOSSARY.md): replaces a schedule whose block hasn't started with
  * a newly built one for the same block, from the same choices a Build takes.
  * Refused as stale when the schedule changed since the modal pre-filled from
- * `version`, and unconfirmed when it would discard trades, extra-day
+ * `expectedVersion`, and invalid when it would discard trades, extra-day
  * elections or giveaway charges (see rebuildDiscards) without
  * `acknowledgedDiscards`. Discards what Delete does (the schedule, with its
  * elections and charges) and the schedule's trades before the generator
@@ -158,18 +159,25 @@ export function rebuildSchedule(db: Db, { actor, today }: CommandContext, input:
   if (idx === -1) return refuse('not_found', 'Schedule not found.');
   const old = db.schedules[idx];
   if (blockHasStarted(old, today)) return refuse('invalid', "This schedule's block has started — it can't be rebuilt.");
-  if (Number(input.version) !== (old.version ?? 1)) return refuse('stale', STALE_REBUILD);
+  // Anything Build refuses for the block: no cadence or shift types, or a
+  // block that isn't (or, since a cadence change, is no longer) in the window.
+  const cadence = cadenceToBuild(db);
+  if (isRefused(cadence)) return cadence;
+  if (!selectableBlocks(cadence, today).some((b) => b.startDate === old.startDate && b.endDate === old.endDate))
+    return outsideWindow();
+  const stale = staleRefusal(old, input.expectedVersion, 'This schedule', STALE_REBUILD);
+  if (stale) return stale;
   const range = { startDate: old.startDate, endDate: old.endDate };
   const choices = parseBuildChoices(db, range, input);
   if (isRefused(choices)) return choices;
   if (discardsAnything(rebuildDiscards(db, old)) && input.acknowledgedDiscards !== true)
-    return refuse('unconfirmed', 'This rebuild discards trades, extra-day elections or giveaway charges — tick "I understand" to run it.');
+    return refuse('invalid', 'This rebuild discards trades, extra-day elections or giveaway charges — tick "I understand" to run it.');
 
   db.schedules.splice(idx, 1);
   db.trades = db.trades.filter((t) => t.scheduleId !== old.id);
   const { schedule, nextRotationCursor } = generate(db, range, choices);
   schedule.id = old.id;
-  schedule.version = (old.version ?? 1) + 1;
+  schedule.version = old.version + 1;
   db.schedules.splice(idx, 0, schedule);
   db.meta.rotationCursor = nextRotationCursor;
   return ok(schedule);
@@ -181,22 +189,17 @@ const MAX_CONTRACTOR_LABEL = 80;
 /**
  * Checks the contractor shifts asked for on a schedule over `range` with
  * these included shift types: each on an included shift type, on a date in
- * the range that isn't a closed holiday, and no shift with more contractor
- * shifts than seats. Returns them with blank labels as none, or why not.
+ * the range, and fitting a seat (contractorSeats: not on a closed holiday,
+ * and no shift with more contractor shifts than seats). Returns them with
+ * blank labels as none, or why not.
  */
-export function parseContractorShifts(
+function parseContractorShifts(
   db: Db, range: { startDate: string; endDate: string; shiftTypeIds: string[] }, input: unknown
 ): ContractorShift[] | string {
   if (input === undefined || input === null) return [];
   if (!Array.isArray(input)) return 'Contractor shifts must be a list.';
   const { startDate, endDate, shiftTypeIds } = range;
-  const closed = new Set(
-    holidayDatesInRange((db.holidays || []).filter((h) => !h.workable), startDate, endDate).map((o) => o.date)
-  );
-  const keyOf = (s: { date: string; shiftTypeId: string }) => `${s.date}|${s.shiftTypeId}`;
-  const seats = new Map<string, number>();
-  for (const slot of scheduleSlots(db, range)) seats.set(keyOf(slot), (seats.get(keyOf(slot)) ?? 0) + 1);
-  const taken = new Map<string, number>();
+  const fit = contractorSeats(db, range);
   const out: ContractorShift[] = [];
   for (const c of input) {
     const { date, shiftTypeId, label } = (c ?? {}) as Record<string, unknown>;
@@ -208,13 +211,9 @@ export function parseContractorShifts(
     if (!st || !shiftTypeIds.includes(shiftTypeId))
       return `A contractor shift on ${date} is on a shift type this schedule leaves out.`;
     if (date < startDate || date > endDate) return `A contractor shift on ${date} is outside the block.`;
-    if (closed.has(date)) return `A contractor shift on ${date} falls on a closed holiday.`;
-    const key = keyOf({ date, shiftTypeId });
-    const n = (taken.get(key) ?? 0) + 1;
-    const max = seats.get(key) ?? 0;
-    if (n > max)
-      return `${st.name} on ${date} has more contractor shifts than seats (${max}).`;
-    taken.set(key, n);
+    const miss = fit({ date, shiftTypeId });
+    if (miss?.closed) return `A contractor shift on ${date} falls on a closed holiday.`;
+    if (miss) return `${st.name} on ${date} has more contractor shifts than seats (${miss.seats}).`;
     out.push({ date, shiftTypeId, label: name });
   }
   return out;
@@ -271,7 +270,7 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
 
   // The seat being moved, found before anything changes.
   const onSeat = (s: { date: string; shiftTypeId: string }) => s.date === date && s.shiftTypeId === shiftTypeId;
-  const contractorShifts = schedule.contractorShifts ?? [];
+  const contractorShifts = contractorShiftsOf(schedule);
   let take: () => void;
   let moving: Assignment | undefined;
   if (from.kind === 'open') {
