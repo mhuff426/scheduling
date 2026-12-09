@@ -52,12 +52,13 @@ lowers their minimum (the ceiling is hard, the floor is a goal); slots nobody ca
 go open. Soft goals, in priority order:
 fill every slot → get everyone to their personal minimum (the schedule minimum reduced by their
 vacation days in the range) → avoid preferred-off days → give extra shifts to people who asked
-for more than the minimum → spread overnight shifts (🌙) evenly and balance weighted load.
-Every shift type can carry a fairness **weight** (Admin → Shift Types): heavier shifts count for
-more when balancing load, and a weight of **0 marks standby/backup duty** — still scheduled,
-still blocks the day and obeys rest rules, but adds nothing to load and doesn't count toward
-minimums, maximums, or desired-shift targets. Blank weight = automatic: 1 for normal shifts, or
-the Settings "overnight shift weight" default for overnight types. A rotation record persists
+for more than the minimum → spread overnight shifts (🌙) evenly and balance counting shifts.
+A shift type can be marked **Standby** (Admin → Shift Types) for backup duty: standby shifts are
+scheduled like any other shift — allowed roles, away time, one shift per day, rest rules, must-off
+days and the consecutive-night limit all apply — but don't count toward required shifts or the
+shift maximum. The generator keeps people who still need counting shifts off standby slots and
+rotates standby duty by who has held it least. New shift types are counting by default.
+A rotation record persists
 across schedules so tie-breaks don't always favor the same people.
 
 Unfillable shifts appear as red OPEN chips on the calendar and as warnings — a hiring signal.

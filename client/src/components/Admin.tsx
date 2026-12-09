@@ -28,18 +28,10 @@ export default function Admin({ db, act }: Props) {
 const BLANK_SHIFT = {
   name: '', startTime: '08:00', endTime: '16:00',
   frequency: 'daily', dayOfWeek: 1, staffRequired: 1,
-  minRun: '', maxRun: '', weight: '', allowedRoles: [] as string[],
+  minRun: '', maxRun: '', standby: false, allowedRoles: [] as string[],
 };
 
-// Effective fairness weight shown in the table: an explicit weight wins,
-// otherwise the default of 1.
-function weightLabel(s: ShiftType) {
-  const w = Number(s.weight);
-  if (Number.isFinite(w) && w >= 0 && s.weight !== null && s.weight !== undefined) {
-    return w === 0 ? '0 (uncounted)' : String(w);
-  }
-  return '1';
-}
+const STANDBY_HELP = "Standby shifts are scheduled like any other shift, but don't count toward required shifts or the shift maximum.";
 
 function ShiftTypes({ db, act }: Props) {
   const [form, setForm] = useState<any>(BLANK_SHIFT);
@@ -60,7 +52,7 @@ function ShiftTypes({ db, act }: Props) {
       // "blank = no grouping" meaning.
       minRun: (s.minRun ?? 0) > 1 ? s.minRun : '',
       maxRun: s.maxRun ?? '',
-      weight: s.weight ?? '',
+      standby: s.standby === true,
       allowedRoles: s.allowedRoles ?? [],
     });
   };
@@ -82,7 +74,7 @@ function ShiftTypes({ db, act }: Props) {
       <p className="muted small">Each shift type repeats on its frequency and needs the listed headcount every occurrence.</p>
       {db.shiftTypes.length > 0 && (
         <table className="table">
-          <thead><tr><th>Name</th><th>Time</th><th>Repeats</th><th>People</th><th title="Consecutive days one person stays on this shift type">Run</th><th title="Fairness weight: how much one of these shifts counts toward someone's load and shift count. 0 = standby duty that doesn't count at all.">Weight</th><th>Roles</th><th /></tr></thead>
+          <thead><tr><th>Name</th><th>Time</th><th>Repeats</th><th>People</th><th title="Consecutive days one person stays on this shift type">Run</th><th title={STANDBY_HELP}>Standby</th><th>Roles</th><th /></tr></thead>
           <tbody>
             {db.shiftTypes.map((s) => (
               <tr key={s.id} className={editingId === s.id ? 'row-editing' : ''}>
@@ -90,13 +82,13 @@ function ShiftTypes({ db, act }: Props) {
                 <td>
                   {formatTime(s.startTime)} – {formatTime(s.endTime)}
                   {s.endTime <= s.startTime && s.endTime !== '00:00' && (
-                    <span title="Overnight — weighted higher for fairness"> 🌙</span>
+                    <span title="Overnight — ends the next day"> 🌙</span>
                   )}
                 </td>
                 <td>{s.frequency === 'daily' ? 'Every day' : `Weekly (${DOW[s.dayOfWeek ?? 0]})`}</td>
                 <td>{s.staffRequired}</td>
                 <td>{runLabel(s)}</td>
-                <td>{weightLabel(s)}</td>
+                <td title={s.standby ? STANDBY_HELP : undefined}>{s.standby ? '✓' : ''}</td>
                 <td>{s.allowedRoles && s.allowedRoles.length ? s.allowedRoles.map(roleName).join(', ') : 'Anyone'}</td>
                 <td className="row-actions">
                   <button className="btn ghost sm" onClick={() => startEdit(s)}>Edit</button>
@@ -140,8 +132,8 @@ function ShiftTypes({ db, act }: Props) {
         <label title="Force a switch after this many consecutive days. Blank = no cap.">
           Max run (days)<input type="number" min="1" value={form.maxRun} onChange={set('maxRun')} placeholder="—" />
         </label>
-        <label title="How much one of these shifts counts when balancing workload. Blank = automatic (1, or the overnight default). 0 = standby/backup duty: still scheduled and blocks the day, but doesn't count toward minimums, maximums, or load.">
-          Weight<input type="number" min="0" step="0.1" value={form.weight} onChange={set('weight')} placeholder="auto" />
+        <label className="row" style={{ alignItems: 'center', gap: 6 }} title={STANDBY_HELP}>
+          <input type="checkbox" checked={form.standby} onChange={(e) => setForm({ ...form, standby: e.target.checked })} /> Standby
         </label>
         <div className="role-pick">
           <span className="muted small">Roles that can fill this shift</span>

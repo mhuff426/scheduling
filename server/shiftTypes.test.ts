@@ -6,7 +6,7 @@ import type { Db, ShiftType, User } from '../shared/types.js';
 
 const TODAY = '2050-01-01';
 const mkUser = (id: string, roles: string[]): User => ({ id, name: id, roles, vacationDays: 10, color: '#888' });
-const day = (): ShiftType => ({ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 });
+const day = (): ShiftType => ({ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false });
 function mkDb(): Db {
   return {
     users: [mkUser('admin', ['role-employee', 'role-admin']), mkUser('emp', ['role-employee'])],
@@ -30,27 +30,27 @@ const valid = { name: '  Night  ', startTime: '22:00', endTime: '06:00' };
   assert.equal(st.name, 'Night');
   assert.ok(st.id.startsWith('s-'));
   assert.deepEqual(db.shiftTypes.map((s) => s.name), ['Day', 'Night']);
-  // Defaults: daily, staff 1, run 1..none, automatic weight, anyone.
+  // Defaults: daily, staff 1, run 1..none, counting, anyone.
   assert.equal(st.frequency, 'daily');
   assert.equal(st.dayOfWeek, null);
   assert.equal(st.staffRequired, 1);
   assert.equal(st.minRun, 1);
   assert.equal(st.maxRun, null);
-  assert.equal(st.weight, null);
+  assert.equal(st.standby, false, 'a new shift type is counting by default');
   assert.deepEqual(st.allowedRoles, []);
 }
 {
-  // Clamps: weekly day 0..6, max run never below min run, weight 0 kept.
+  // Clamps: weekly day 0..6, max run never below min run; standby kept.
   const db = mkDb();
   const st = value(createShiftType(db, as(db, 'admin'), {
-    ...valid, frequency: 'weekly', dayOfWeek: 9, staffRequired: 0, minRun: 3, maxRun: 2, weight: 0,
+    ...valid, frequency: 'weekly', dayOfWeek: 9, staffRequired: 0, minRun: 3, maxRun: 2, standby: true,
     allowedRoles: ['role-a', 7],
   }));
   assert.equal(st.dayOfWeek, 6);
   assert.equal(st.staffRequired, 1);
   assert.equal(st.minRun, 3);
   assert.equal(st.maxRun, 3);
-  assert.equal(st.weight, 0);
+  assert.equal(st.standby, true, 'standby round-trips on create');
   assert.deepEqual(st.allowedRoles, ['role-a']);
 }
 {
@@ -66,6 +66,18 @@ const valid = { name: '  Night  ', startTime: '22:00', endTime: '06:00' };
   assert.equal(db.shiftTypes.length, 1);
 }
 
+{
+  // Standby is yes/no: anything other than true is counting, and an incoming
+  // weight is ignored (weight 0 no longer means standby).
+  const db = mkDb();
+  for (const standby of ['true', 1, 'yes', null, undefined]) {
+    assert.equal(value(createShiftType(db, as(db, 'admin'), { ...valid, standby })).standby, false, `standby ${standby} is counting`);
+  }
+  const st = value(createShiftType(db, as(db, 'admin'), { ...valid, weight: 0 }));
+  assert.equal(st.standby, false, 'weight 0 does not make it standby');
+  assert.ok(!('weight' in st), 'weight is not stored');
+}
+
 // ---- edit ----
 {
   const db = mkDb();
@@ -76,6 +88,15 @@ const valid = { name: '  Night  ', startTime: '22:00', endTime: '06:00' };
   assert.equal(st.version, 2);
   // No expectedVersion skips the check.
   assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'day' })).version, 3);
+}
+{
+  // Standby round-trips on edit, both ways; an incoming weight is ignored.
+  const db = mkDb();
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'day', standby: true })).standby, true);
+  assert.equal(db.shiftTypes[0].standby, true);
+  const st = value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'day', standby: false, weight: 0 }));
+  assert.equal(st.standby, false);
+  assert.ok(!('weight' in st), 'weight is not stored');
 }
 {
   const db = mkDb();

@@ -16,7 +16,7 @@ import { readFileSync } from 'node:fs';
 
 const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
 
-const night = { id: 's-night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, allowedRoles: [] };
+const night = { id: 's-night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, allowedRoles: [] };
 const A = (userId: string, date: string, shiftTypeId: string) => ({ userId, date, shiftTypeId });
 const schedule = {
   id: 'sch-2099',

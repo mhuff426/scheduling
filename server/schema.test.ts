@@ -1,8 +1,9 @@
 // Smoke test: tsx server/schema.test.ts
 // Covers the row translation the MySQL per-day-vacation-years migration
-// (migrateToVacationYears) writes, without needing a database.
+// (migrateToVacationYears) writes, and the weight-to-standby mapping the
+// shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { legacySettlementRows } from './schema.js';
+import { legacySettlementRows, standbyFromWeight } from './schema.js';
 import { vacationYearOf } from '../shared/settlement.js';
 
 // ---- per-day vacation years migration: no year balance changes for a New-Year-spanning schedule
@@ -44,6 +45,14 @@ import { vacationYearOf } from '../shared/settlement.js';
     () => legacySettlementRows(schedules, [{ schedule_id: 'sch-ny', user_id: 'a', days: 0.5 }], []),
     /sch-ny.*\ba\b/
   );
+}
+
+// ---- weight-to-standby migration: only weight exactly 0 becomes standby
+{
+  assert.strictEqual(standbyFromWeight(0), true, 'weight 0 = standby');
+  assert.strictEqual(standbyFromWeight(null), false, 'blank (automatic) weight = counting');
+  assert.strictEqual(standbyFromWeight(1), false, 'weight 1 = counting');
+  assert.strictEqual(standbyFromWeight(2.5), false, 'any other positive weight = counting');
 }
 
 console.log('All schema tests passed.');

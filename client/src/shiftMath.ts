@@ -2,7 +2,7 @@
 // (counting shifts, required shifts, charges, balances) live in
 // shared/settlement.ts — import those from there, never re-derive them here.
 
-import { shiftWeight } from '../../shared/settlement.js';
+import { isCountingShiftType } from '../../shared/settlement.js';
 import type { Db, Schedule } from '../../shared/types.js';
 
 export interface ShiftTypeBreakdownRow {
@@ -34,7 +34,7 @@ export function shiftTypeBreakdown(db: Db, schedule: Schedule, userId: string) {
   for (const st of db.shiftTypes) {
     const s = shifts.get(st.id) || 0;
     const e = extra.get(st.id) || 0;
-    if (s || e) rows.push({ shiftTypeId: st.id, name: st.name, standby: shiftWeight(st) === 0, shifts: s, extra: e });
+    if (s || e) rows.push({ shiftTypeId: st.id, name: st.name, standby: !isCountingShiftType(st), shifts: s, extra: e });
   }
   for (const id of new Set([...shifts.keys(), ...extra.keys()])) {
     if (!known.has(id)) {

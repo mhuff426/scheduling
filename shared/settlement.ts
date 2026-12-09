@@ -6,22 +6,11 @@
 
 import type { Assignment, ExtraElection, ShiftType, User, VacationCharge } from './types.js';
 
-// Weight of a shift type. An explicit number (0 allowed) wins; null, absent
-// or '' mean "automatic" (1). Number(null) is 0, so check raw first. Weight 0
-// = standby: the shift is held but doesn't count toward settlement.
-export function shiftWeight(st: Pick<ShiftType, 'weight'>): number {
-  const raw: unknown = st?.weight;
-  if (raw !== null && raw !== undefined && raw !== '') {
-    const w = Number(raw);
-    if (Number.isFinite(w) && w >= 0) return w;
-  }
-  return 1;
-}
-
-// Whether a shift of this type counts toward required shifts. Shifts of a
-// deleted shift type (undefined) don't count.
-export function isCountingShiftType(st: Pick<ShiftType, 'weight'> | undefined): boolean {
-  return !!st && shiftWeight(st) > 0;
+// The one counting rule: a shift counts toward required shifts and the shift
+// maximum when its shift type exists and isn't standby. Shifts of a deleted
+// shift type (undefined) don't count.
+export function isCountingShiftType(st: Pick<ShiftType, 'standby'> | undefined): boolean {
+  return !!st && st.standby !== true;
 }
 
 // Counting shifts one person holds in a schedule (standby excluded).
@@ -187,7 +176,7 @@ export interface GiveawayResult {
 }
 
 // What giving `offered` away would do to the giver's settlement. Pure: the
-// caller applies the result. Weight-0 standby shifts never count, so giving
+// caller applies the result. Standby shifts never count, so giving
 // one away never needs a day.
 export function giveaway(
   data: { shiftTypes: ShiftType[]; schedules?: SettledYearSchedule[] },

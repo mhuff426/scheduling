@@ -7,7 +7,7 @@ import {
 import type { DayFacts, EligibilityPolicy, HeldShifts } from './eligibility.js';
 import type { Assignment, Db, Schedule, ShiftType, User, VacationCharge } from '../shared/types.js';
 
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
 const mgr: ShiftType = { ...day, id: 'mgr', name: 'Manager', allowedRoles: ['role-mgr'] };
 const shiftTypes: Record<string, ShiftType> = { day, mgr };
 
@@ -147,7 +147,7 @@ for (const [name, policy] of POLICIES) {
 // ---- shift maximum: the generator blocks, admin is warned, trades ignore it ----
 {
   const person = mkUser({ maxShiftsOverride: 2 });
-  const standby: ShiftType = { ...day, id: 'standby', name: 'Standby', weight: 0 };
+  const standby: ShiftType = { ...day, id: 'standby', name: 'Standby', standby: true };
   shiftTypes.standby = standby;
   const two = [A('b', '2099-01-05', 'day'), A('b', '2099-01-06', 'day'), A('b', '2099-01-07', 'standby')];
   const atMax = { eligible: false, reason: 'Ben is already at their maximum of 2 shifts for this schedule.' };

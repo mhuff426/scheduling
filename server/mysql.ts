@@ -122,12 +122,12 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         types.push([
           st.id, st.name, st.startTime, st.endTime, st.frequency,
           st.dayOfWeek ?? null, st.staffRequired, st.minRun ?? null,
-          st.maxRun ?? null, st.weight ?? null, st.version ?? 1, i,
+          st.maxRun ?? null, st.standby ? 1 : 0, st.version ?? 1, i,
         ]);
         (st.allowedRoles || []).forEach((rid, j) => allowed.push([st.id, rid, j]));
       });
       return [
-        { table: 'shift_types', columns: ['id', 'name', 'start_time', 'end_time', 'frequency', 'day_of_week', 'staff_required', 'min_run', 'max_run', 'weight', 'version', 'position'], rows: types },
+        { table: 'shift_types', columns: ['id', 'name', 'start_time', 'end_time', 'frequency', 'day_of_week', 'staff_required', 'min_run', 'max_run', 'standby', 'version', 'position'], rows: types },
         { table: 'shift_type_allowed_roles', columns: ['shift_type_id', 'role_id', 'position'], rows: allowed },
       ];
     }
@@ -380,7 +380,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     staffRequired: r.staff_required,
     ...(r.min_run == null ? {} : { minRun: r.min_run }),
     maxRun: r.max_run,
-    weight: r.weight,
+    standby: !!r.standby,
     allowedRoles: (allowedByType.get(r.id) || []).map((x) => x.role_id),
     version: r.version ?? 1,
   }));

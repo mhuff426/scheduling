@@ -68,7 +68,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`staff_required\` INT NOT NULL,
     \`min_run\` INT NULL,
     \`max_run\` INT NULL,
-    \`weight\` DOUBLE NULL,
+    \`standby\` BOOLEAN NOT NULL DEFAULT FALSE,
     \`version\` INT NOT NULL DEFAULT 1,
     \`position\` INT NOT NULL
   ) ${TABLE_SUFFIX}`,
@@ -374,6 +374,38 @@ async function migrateToVacationYears(pool: Pool): Promise<void> {
   if (oldElections) await pool.query('ALTER TABLE `schedule_extra_elections` DROP COLUMN `vacation`');
 }
 
+// Whether a shift type saved with the old fairness `weight` is standby: only
+// weight exactly 0 was standby; blank (automatic), 1 and every other positive
+// weight counted. Pure, so it's testable without MySQL.
+export function standbyFromWeight(weight: number | null | undefined): boolean {
+  return weight === 0;
+}
+
+// Standby replaces weight (#73): each shift type's `standby` is set from its
+// old `weight`, keeping every shift's counting status, so no schedule needs
+// re-settling (ADR 0004). Runs only while the old column still exists, so
+// it's a no-op on an upgraded database; the column is dropped only after the
+// update commits, so an interrupted run just repeats.
+async function migrateWeightToStandby(pool: Pool): Promise<void> {
+  if (!(await columnExists(pool, 'shift_types', 'weight'))) return;
+  await ensureColumn(pool, 'shift_types', 'standby', '`standby` BOOLEAN NOT NULL DEFAULT FALSE');
+  const [rows] = await pool.query('SELECT `id`, `weight` FROM `shift_types`');
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    for (const r of rows as { id: string; weight: number | null }[]) {
+      await conn.query('UPDATE `shift_types` SET `standby` = ? WHERE `id` = ?', [standbyFromWeight(r.weight) ? 1 : 0, r.id]);
+    }
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+  await pool.query('ALTER TABLE `shift_types` DROP COLUMN `weight`');
+}
+
 async function ensureIndex(pool: Pool, table: string, index: string, ddl: string): Promise<void> {
   const [rows] = await pool.query(
     'SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1',
@@ -409,4 +441,5 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   // MySQL UNIQUE allows multiple NULLs, so this is safe while email is still optional.
   await ensureIndex(pool, 'users', 'uq_users_email', 'UNIQUE KEY `uq_users_email` (`email`)');
   await migrateToVacationYears(pool);
+  await migrateWeightToStandby(pool);
 }

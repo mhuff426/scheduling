@@ -9,8 +9,8 @@
     { "id": "role-employee", "name": "Employee", "system": true }
   ],
   "shiftTypes": [
-    { "id": "s-day", "name": "Day", "startTime": "08:00", "endTime": "16:00", "frequency": "daily", "dayOfWeek": null, "staffRequired": 1, "allowedRoles": [] },
-    { "id": "s-eve", "name": "Evening", "startTime": "16:00", "endTime": "22:00", "frequency": "daily", "dayOfWeek": null, "staffRequired": 1, "allowedRoles": [] }
+    { "id": "s-day", "name": "Day", "startTime": "08:00", "endTime": "16:00", "frequency": "daily", "dayOfWeek": null, "staffRequired": 1, "standby": false, "allowedRoles": [] },
+    { "id": "s-eve", "name": "Evening", "startTime": "16:00", "endTime": "22:00", "frequency": "daily", "dayOfWeek": null, "staffRequired": 1, "standby": false, "allowedRoles": [] }
   ],
   "settings": { "maxVacationPerDay": 2, "cadence": null, "holidaysRequiredPerYear": 0 },
   "timeOff": [],

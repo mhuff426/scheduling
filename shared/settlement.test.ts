@@ -1,43 +1,34 @@
 // Smoke test: tsx shared/settlement.test.ts
 import assert from 'assert';
 import {
-  shiftWeight, countingShifts, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
+  countingShifts, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
   vacationYearOf, vacationYearsOf, yearBalance, electedVacation, electedVacationInYear, electedYears, shortfallCharges, giveaway, applyElectionCut, migrateLegacySettlement,
 } from './settlement.js';
 import type { Assignment, Schedule, ShiftType, VacationCharge, VacationChargeCause } from './types.js';
 
-const st = (id: string, weight?: number | null): ShiftType => ({
-  id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, weight,
+const st = (id: string, standby = false): ShiftType => ({
+  id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby,
 });
 const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ userId, date, shiftTypeId });
 const C = (userId: string, date: string, cause: VacationChargeCause = 'shortfall'): VacationCharge => ({ userId, date, cause });
 
 const day = st('day');
-const standby = st('standby', 0);
-const heavy = st('heavy', 2);
-const shiftTypes = [day, standby, heavy];
+const standby = st('standby', true);
+const evening = st('evening');
+const shiftTypes = [day, standby, evening];
 
-// ---- shift weight: explicit number (0 allowed) wins; null/absent/'' = automatic (1)
-{
-  assert.strictEqual(shiftWeight(heavy), 2, 'explicit weight wins');
-  assert.strictEqual(shiftWeight(standby), 0, 'explicit 0 = standby');
-  assert.strictEqual(shiftWeight(day), 1, 'absent weight is automatic (1)');
-  assert.strictEqual(shiftWeight(st('n', null)), 1, 'null weight is automatic, not standby');
-  assert.strictEqual(shiftWeight({ ...day, weight: '' as any }), 1, 'empty-string weight is automatic');
-}
-
-// ---- counting shifts: standby and deleted shift types never count; weight doesn't multiply
+// ---- counting shifts: standby and deleted shift types never count
 {
   const schedule = {
     assignments: [
       A('a', '2026-06-01', 'day'),
-      A('a', '2026-06-02', 'heavy'),
+      A('a', '2026-06-02', 'evening'),
       A('a', '2026-06-03', 'standby'),
       A('a', '2026-06-04', 'gone'), // shift type since deleted
       A('b', '2026-06-01', 'day'),
     ],
   };
-  assert.strictEqual(countingShifts({ shiftTypes }, schedule, 'a'), 2, 'day + heavy count once each');
+  assert.strictEqual(countingShifts({ shiftTypes }, schedule, 'a'), 2, 'day + evening count; standby and the deleted type do not');
   assert.strictEqual(countingShifts({ shiftTypes }, schedule, 'b'), 1);
   assert.strictEqual(countingShifts({ shiftTypes }, schedule, 'nobody'), 0);
 }
@@ -75,7 +66,7 @@ const shiftTypes = [day, standby, heavy];
   assert.strictEqual(extraDays({ shiftTypes }, charged, ann), 0, '2 + 1 charged = 3 required');
   // vacation charges count toward extra days
   const over = {
-    assignments: [...three.assignments, A('a', '2026-06-04', 'heavy')],
+    assignments: [...three.assignments, A('a', '2026-06-04', 'evening')],
     vacationCharges: [C('a', '2026-06-05'), C('a', '2026-06-06'), C('b', '2026-06-06')],
   };
   assert.strictEqual(shortfall({ shiftTypes }, over, ann), 0, 'no shortfall at or above required');
