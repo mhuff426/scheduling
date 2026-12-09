@@ -1,0 +1,165 @@
+/* Size steps for the whole app.
+
+   Every font size, padding, gap and width that should shrink on smaller
+   screens is a variable here; the rest of the CSS only reads these variables.
+
+   Steps (widest first):
+     desktop  >= 1024px   the :root block below
+     tablet   640-1023px  @media (max-width: 1023.98px)
+     phone    < 640px     @media (max-width: 639.98px)
+
+   To add or retune a step: copy a media block, set its max-width and values,
+   and keep the blocks ordered widest to narrowest (a narrower block must come
+   later so it wins). A step only needs to list the variables it changes; it
+   inherits the rest from the wider steps above it. Breakpoints have to be
+   written in each @media line because CSS variables can't be used in media
+   conditions.
+
+   Floors agreed for the narrowest step: body/table text 12px, small text and
+   table headers 11px, card padding 10px.
+
+   The calendar and week-view text (--fs-cal-*, --fs-chip, --fs-week-*) is
+   deliberately set once here and never changed by a step: it is already small
+   so a busy day fits in a cell. */
+
+:root {
+  /* page */
+  --app-max: 1600px;
+  --gutter: 20px;
+  --section-gap: 16px;
+
+  /* text */
+  --fs-body: 13.5px;
+  --fs-small: 12.5px;
+  --fs-th: 11.5px;
+  --fs-h2: 16px;
+  --fs-h3: 14.5px;
+  --fs-brand: 18px;
+  --fs-tab: 14px;
+  --fs-btn: 13.5px;
+  --fs-btn-sm: 12px;
+  --fs-badge: 11px;
+  --fs-stat: 30px;
+
+  /* calendar and week view: fixed at every step */
+  --fs-cal-title: 17px;
+  --fs-cal-dow: 11px;
+  --fs-cal-day: 12px;
+  --fs-chip: 11px;
+  --fs-week-head: 11.5px;
+  --fs-week-block: 10px;
+  --fs-week-hour: 10px;
+  --fs-week-label: 15px;
+
+  /* cards */
+  --card-pad: 18px;
+
+  /* tables */
+  --cell-py: 8px;
+  --cell-px: 10px;
+  --th-py: 6px;
+
+  /* buttons, inputs, forms */
+  --btn-py: 8px;
+  --btn-px: 14px;
+  --btn-sm-py: 3px;
+  --btn-sm-px: 8px;
+  --input-py: 7px;
+  --input-px: 10px;
+  --inline-py: 4px;
+  --inline-px: 8px;
+  --inline-num-w: 70px;
+  --inline-text-min: 180px;
+  --form-gap: 12px;
+  --form-input-min: 110px;
+  --tab-py: 8px;
+  --tab-px: 14px;
+
+  /* pinned first table column: never squeezed below --pin-min; --pin-max
+     caps it (none = no cap). --pin-wrap is how long words (emails) break:
+     break-word only wraps when a word can't fit at all, anywhere also lets
+     the column shrink to the cap. */
+  --pin-min: 200px;
+  --pin-max: none;
+  --pin-wrap: break-word;
+}
+
+/* tablet */
+@media (max-width: 1023.98px) {
+  :root {
+    --gutter: 14px;
+    --section-gap: 14px;
+
+    --fs-body: 13px;
+    --fs-small: 12px;
+    --fs-th: 11px;
+    --fs-h2: 15px;
+    --fs-h3: 14px;
+    --fs-brand: 17px;
+    --fs-tab: 13.5px;
+    --fs-btn: 13px;
+    --fs-btn-sm: 11.5px;
+    --fs-stat: 26px;
+
+    --card-pad: 14px;
+
+    --cell-py: 7px;
+    --cell-px: 8px;
+    --th-py: 5px;
+
+    --btn-py: 7px;
+    --btn-px: 12px;
+    --input-py: 6px;
+    --input-px: 8px;
+    --inline-text-min: 150px;
+    --form-gap: 10px;
+    --form-input-min: 100px;
+    --tab-py: 7px;
+    --tab-px: 11px;
+
+    --pin-min: 180px;
+  }
+}
+
+/* phone */
+@media (max-width: 639.98px) {
+  :root {
+    --gutter: 10px;
+    --section-gap: 10px;
+
+    --fs-body: 12px;
+    --fs-small: 11px;
+    --fs-th: 11px;
+    --fs-h2: 14px;
+    --fs-h3: 13px;
+    --fs-brand: 16px;
+    --fs-tab: 12.5px;
+    --fs-btn: 12px;
+    --fs-btn-sm: 11px;
+    --fs-stat: 22px;
+
+    --card-pad: 10px;
+
+    --cell-py: 6px;
+    --cell-px: 6px;
+    --th-py: 4px;
+
+    --btn-py: 6px;
+    --btn-px: 10px;
+    --btn-sm-py: 2px;
+    --btn-sm-px: 6px;
+    --input-py: 5px;
+    --input-px: 6px;
+    --inline-px: 6px;
+    --inline-num-w: 60px;
+    --inline-text-min: 110px;
+    --form-gap: 8px;
+    --form-input-min: 90px;
+    --tab-py: 6px;
+    --tab-px: 9px;
+
+    --pin-min: 120px;
+    --pin-max: 40vw;
+    --pin-wrap: anywhere;
+  }
+}

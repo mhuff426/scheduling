@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, upcomingBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
@@ -11,9 +11,28 @@ import type { Act } from '../App';
 
 interface Props { db: AppState; act: Act; }
 
+const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays'] as const;
+type SectionId = typeof SECTION_IDS[number];
+
+interface Collapse { collapsed: Set<SectionId>; toggle: (id: SectionId) => void; }
+const CollapseContext = createContext<Collapse>({ collapsed: new Set(), toggle: () => {} });
+
+// Collapsed state lives only as long as this tab is mounted, so every visit to
+// the Admin tab starts with all sections expanded.
 export default function Admin({ db, act }: Props) {
+  const [collapsed, setCollapsed] = useState<Set<SectionId>>(() => new Set());
+  const toggle = (id: SectionId) => setCollapsed((prev) => {
+    const next = new Set(prev);
+    next.has(id) ? next.delete(id) : next.add(id);
+    return next;
+  });
+
   return (
-    <div className="admin-grid">
+    <CollapseContext.Provider value={{ collapsed, toggle }}>
+      <div className="admin-toolbar">
+        <button className="btn ghost sm" type="button" onClick={() => setCollapsed(new Set())}>Expand all</button>
+        <button className="btn ghost sm" type="button" onClick={() => setCollapsed(new Set(SECTION_IDS))}>Collapse all</button>
+      </div>
       <ShiftTypes db={db} act={act} />
       <Roster db={db} act={act} />
       <RolesManager db={db} act={act} />
@@ -21,7 +40,28 @@ export default function Admin({ db, act }: Props) {
       <GenerateSchedule db={db} act={act} />
       <AwayTimeManager db={db} act={act} />
       <HolidaysManager db={db} act={act} />
-    </div>
+    </CollapseContext.Provider>
+  );
+}
+
+// The body stays mounted while collapsed (just hidden) so a half-filled add
+// form survives collapsing and expanding its section.
+function AdminSection({ id, title, children }: { id: SectionId; title: string; children: ReactNode }) {
+  const { collapsed, toggle } = useContext(CollapseContext);
+  const open = !collapsed.has(id);
+  const bodyId = `admin-section-${id}`;
+  return (
+    <section className="card" data-section={id}>
+      <h2 className="section-head">
+        <button type="button" className="section-toggle" aria-expanded={open} aria-controls={bodyId} onClick={() => toggle(id)}>
+          <span className="section-chevron" aria-hidden="true">▶</span>
+          {title}
+        </button>
+      </h2>
+      <div className="section-body" id={bodyId} hidden={!open}>
+        {children}
+      </div>
+    </section>
   );
 }
 
@@ -77,10 +117,10 @@ function ShiftTypes({ db, act }: Props) {
   };
 
   return (
-    <section className="card">
-      <h2>⏰ Shift Types</h2>
+    <AdminSection id="shift-types" title="⏰ Shift Types">
       <p className="muted small">Each shift type repeats on its frequency and needs the listed headcount every occurrence.</p>
       {db.shiftTypes.length > 0 && (
+        <div className="table-scroll">
         <table className="table">
           <thead><tr><th>Name</th><th>Time</th><th>Repeats</th><th>People</th><th title="Consecutive days one person stays on this shift type">Run</th><th title="Fairness weight: how much one of these shifts counts toward someone's load and shift count. 0 = standby duty that doesn't count at all.">Weight</th><th>Roles</th><th /></tr></thead>
           <tbody>
@@ -112,6 +152,7 @@ function ShiftTypes({ db, act }: Props) {
             ))}
           </tbody>
         </table>
+        </div>
       )}
       {editingId && (
         <p className="muted small editing-note">✏️ Editing an existing shift type. Changes apply to its name, times, and rules everywhere it appears.</p>
@@ -161,7 +202,7 @@ function ShiftTypes({ db, act }: Props) {
         Set a run range (e.g. 5–7) to keep the same person on a shift several days running; the work
         still rotates across the team between runs. Leave blank for no grouping.
       </p>
-    </section>
+    </AdminSection>
   );
 }
 
@@ -228,8 +269,8 @@ function Roster({ db, act }: Props) {
   const usedFor = (u: User) => yearBalance(db, u, yearNow).used;
 
   return (
-    <section className="card">
-      <h2>👥 Roster</h2>
+    <AdminSection id="roster" title="👥 Roster">
+      <div className="table-scroll">
       <table className="table">
         <thead><tr><th>Employee</th><th>Roles</th><th>Vacation days / yr</th><th title="Vacation days actually charged by schedule outcomes this year. Must-off requests are free until a schedule settles them, and charges vanish if their schedule is deleted.">Used ({yearNow})</th><th>Required / block</th><th title="Hard cap on this person's shifts per schedule block. Blank = unlimited (no cap).">Max / block</th><th title="Preference standing: 1.00 is neutral. Drops when someone consistently asks for more preferred days off than the roster norm; recovers after a few normal blocks. Read-only.">Pref standing</th><th>Start date</th><th /></tr></thead>
         <tbody>
@@ -317,6 +358,7 @@ function Roster({ db, act }: Props) {
           ))}
         </tbody>
       </table>
+      </div>
       <form onSubmit={submit} className="form-grid">
         <label>First name<input required value={form.firstName} onChange={set('firstName')} placeholder="Jane" /></label>
         <label>Last name<input required value={form.lastName} onChange={set('lastName')} placeholder="Smith" /></label>
@@ -340,7 +382,7 @@ function Roster({ db, act }: Props) {
           <button className="btn ghost sm" type="button" title="Dismiss" onClick={() => setInviteLink(null)}>✕</button>
         </div>
       )}
-    </section>
+    </AdminSection>
   );
 }
 
@@ -368,8 +410,7 @@ function Settings({ db, act }: Props) {
   const saveCadence = () => act(() => api.updateSettings({ cadence: payload, expectedVersion: settingsVersion() }));
 
   return (
-    <section className="card">
-      <h2>⚙️ Settings</h2>
+    <AdminSection id="settings" title="⚙️ Settings">
       <label className="row">
         Max people on vacation per day
         <input
@@ -440,7 +481,7 @@ function Settings({ db, act }: Props) {
         Changing the cadence does not affect schedules already generated.
         {existingCadence ? ' Updating the anchor date requires a strictly-future date.' : ''}
       </p>
-    </section>
+    </AdminSection>
   );
 }
 
@@ -459,8 +500,7 @@ function AwayTimeManager({ db, act }: Props) {
   };
 
   return (
-    <section className="card">
-      <h2>🏝️ Away time</h2>
+    <AdminSection id="away-time" title="🏝️ Away time">
       <p className="muted small">
         Date ranges when an employee can't be scheduled at all. This does not use any vacation.
       </p>
@@ -470,6 +510,7 @@ function AwayTimeManager({ db, act }: Props) {
         </select>
       </label>
       {ranges.length > 0 ? (
+        <div className="table-scroll">
         <table className="table">
           <thead><tr><th>From</th><th>To</th><th title="Shown to the employee on their calendar">Label</th><th title="Admin-only note — the employee never sees it">Memo</th><th /></tr></thead>
           <tbody>
@@ -484,11 +525,11 @@ function AwayTimeManager({ db, act }: Props) {
                     onBlur={(e) => { const v = e.target.value; if (v && v !== a.end) act(() => api.updateAwayTime(a.id, { end: v, expectedVersion: versionOf('awayTime', a.id) })); }} />
                 </td>
                 <td>
-                  <input className="inline-num" type="text" placeholder="—" defaultValue={a.label ?? ''}
+                  <input className="inline-text" type="text" placeholder="—" defaultValue={a.label ?? ''}
                     onBlur={(e) => { const v = e.target.value.trim(); if (v !== (a.label ?? '')) act(() => api.updateAwayTime(a.id, { label: v, expectedVersion: versionOf('awayTime', a.id) })); }} />
                 </td>
                 <td>
-                  <input className="inline-num" type="text" placeholder="—" defaultValue={a.memo ?? ''}
+                  <input className="inline-text" type="text" placeholder="—" defaultValue={a.memo ?? ''}
                     onBlur={(e) => { const v = e.target.value.trim(); if (v !== (a.memo ?? '')) act(() => api.updateAwayTime(a.id, { memo: v, expectedVersion: versionOf('awayTime', a.id) })); }} />
                 </td>
                 <td className="row-actions">
@@ -498,6 +539,7 @@ function AwayTimeManager({ db, act }: Props) {
             ))}
           </tbody>
         </table>
+        </div>
       ) : (
         <p className="muted small">No away time set for this employee.</p>
       )}
@@ -512,7 +554,7 @@ function AwayTimeManager({ db, act }: Props) {
         </label>
         <button className="btn primary" onClick={add} disabled={!start || !end || end < start}>Add away time</button>
       </div>
-    </section>
+    </AdminSection>
   );
 }
 
@@ -606,21 +648,21 @@ function HolidaysManager({ db, act }: Props) {
   };
 
   return (
-    <section className="card">
-      <h2>🎉 Holidays</h2>
+    <AdminSection id="holidays" title="🎉 Holidays">
       <p className="muted small">
         Days the organization treats as holidays. A non-workable holiday means the business
         is closed and no shifts are scheduled; a workable holiday is staffed and counts toward
         each employee's required holidays per year. Holidays repeat every year by default.
       </p>
       {holidays.length > 0 ? (
+        <div className="table-scroll">
         <table className="table">
           <thead><tr><th>Name</th><th>Repeats</th><th>Workable</th><th /></tr></thead>
           <tbody>
             {holidays.map((h) => (
               <tr key={h.id}>
                 <td>
-                  <input className="inline-num" type="text" defaultValue={h.name}
+                  <input className="inline-text" type="text" defaultValue={h.name}
                     onBlur={(e) => { const v = e.target.value.trim(); if (v && v !== h.name) act(() => api.updateHoliday(h.id, { name: v, expectedVersion: versionOf('holidays', h.id) })); }} />
                 </td>
                 <td>
@@ -638,6 +680,7 @@ function HolidaysManager({ db, act }: Props) {
             ))}
           </tbody>
         </table>
+        </div>
       ) : (
         <p className="muted small">No holidays set.</p>
       )}
@@ -649,7 +692,7 @@ function HolidaysManager({ db, act }: Props) {
         </label>
         <button className="btn primary" onClick={add} disabled={!name}>Add holiday</button>
       </div>
-    </section>
+    </AdminSection>
   );
 }
 
@@ -662,12 +705,12 @@ function RolesManager({ db, act }: Props) {
     if (ok) setName('');
   };
   return (
-    <section className="card">
-      <h2>🏷️ Roles</h2>
+    <AdminSection id="roles" title="🏷️ Roles">
       <p className="muted small">
         Capability tags. Assign them to employees in the roster and to shifts in Shift Types.
         Admin and Employee are built-in and can't be renamed or deleted.
       </p>
+      <div className="table-scroll">
       <table className="table">
         <thead><tr><th>Role</th><th /></tr></thead>
         <tbody>
@@ -678,7 +721,7 @@ function RolesManager({ db, act }: Props) {
                   <span>{r.name} <span className="muted small">(system)</span></span>
                 ) : (
                   <input
-                    className="inline-num"
+                    className="inline-text"
                     defaultValue={r.name}
                     onBlur={(e) => {
                       const v = e.target.value.trim();
@@ -703,11 +746,12 @@ function RolesManager({ db, act }: Props) {
           ))}
         </tbody>
       </table>
+      </div>
       <form className="form-grid" onSubmit={(e) => { e.preventDefault(); add(); }}>
         <label>New role<input value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Manager" /></label>
         <button className="btn primary" type="submit">Add role</button>
       </form>
-    </section>
+    </AdminSection>
   );
 }
 
@@ -739,8 +783,7 @@ function GenerateSchedule({ db, act }: Props) {
   };
 
   return (
-    <section className="card">
-      <h2>✨ Generate Schedule</h2>
+    <AdminSection id="generate" title="✨ Generate Schedule">
       <p className="muted small">
         Fills every shift in the range. Vacation days are never scheduled over; preferred-off days are
         avoided when coverage allows; each employee is pushed toward their required shift count (set per
@@ -786,6 +829,6 @@ function GenerateSchedule({ db, act }: Props) {
       {db.schedules.length > 0 && (
         <p className="muted small">{db.schedules.length} schedule{db.schedules.length > 1 ? 's' : ''} created so far — view them on the Schedule tab.</p>
       )}
-    </section>
+    </AdminSection>
   );
 }

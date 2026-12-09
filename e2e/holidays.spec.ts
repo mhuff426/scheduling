@@ -128,22 +128,25 @@ test('an Nth-weekday recurrence resolves to the right day on the calendar', asyn
   // The Admin table shows the human-readable summary.
   await expect(f.card.locator('tbody tr').last()).toContainText('4th Thu of Nov');
 
-  // On the schedule calendar (no auth, Schedule is default), navigate to
-  // November 2026 and confirm the badge lands on Nov 26 (4th Thursday, 2026).
+  // Preferences opens on the current month, so aim at the next November that
+  // is this month or later, and work out that year's 4th Thursday.
+  const now = new Date();
+  const year = now.getMonth() <= 10 ? now.getFullYear() : now.getFullYear() + 1;
+  const nov1 = new Date(year, 10, 1).getDay();
+  const fourthThursday = 1 + ((4 - nov1 + 7) % 7) + 21;
+
   await page.locator('.tab', { hasText: 'Preferences' }).click();
   await expect(page.getByRole('heading', { name: /Theme/ })).toBeVisible();
   const next = page.locator('.cal-nav button', { hasText: '›' });
-  // Preferences opens on the current month; step forward until November 2026
-  // (date-independent — a fixed click count rots as the current month moves).
-  for (let i = 0; i < 24; i++) {
-    if ((await page.locator('.cal-nav h2').innerText()).includes('November 2026')) break;
+  for (let i = 0; i < 12; i++) {
+    if ((await page.locator('.cal-nav h2').innerText()).includes(`November ${year}`)) break;
     await next.click();
   }
-  await expect(page.locator('.cal-nav h2')).toContainText('November 2026');
+  await expect(page.locator('.cal-nav h2')).toContainText(`November ${year}`);
   const badge = page.locator('.chip-holiday', { hasText: 'Thanksgiving' });
   await expect(badge).toBeVisible();
   const cell = page.locator('.cal-cell', { has: badge });
-  await expect(cell.locator('.cal-day')).toHaveText('26');
+  await expect(cell.locator('.cal-day')).toHaveText(String(fourthThursday));
 });
 
 test('org-wide "Holidays required per year" persists across reload', async ({ page }) => {
