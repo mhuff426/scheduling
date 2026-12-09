@@ -446,3 +446,124 @@ test('the confirmation warns when a block has fewer seats to fill than required 
   const { schedules } = await (await request.get('/api/state')).json();
   expect(schedules).toHaveLength(1);
 });
+
+// Rebuild (Admin → Generate Schedule → Upcoming schedules): the modal opens
+// pre-filled from the schedule on its fixed block, lists what Run discards and
+// waits for "I understand"; a change on the schedule meanwhile is refused as
+// stale with the entries kept, and running again replaces the schedule.
+test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refused, then replaced', async ({ page, request }) => {
+  const plus = (n: number) => {
+    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  };
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  // Block 0 (started today) and block 1 (starts in two weeks). Block 1's
+  // schedule includes Day and a since-deleted type, Admin and Bea (Cy is
+  // left out), Bea with Required 3 / Max 4 for it, and three contractor
+  // shifts, two of them on one one-seat Day; it has a trade and Bea's
+  // extra-day election.
+  const schedule = (id: string, start: number, extra = {}) => ({
+    id, startDate: plus(start), endDate: plus(start + 13), createdAt: '2020-01-01T00:00:00Z',
+    userIds: ['u-admin', 'u-bea'], assignments: [], unfilled: [], ...extra,
+  });
+  const upcoming = schedule('sch-up', 14, {
+    version: 3,
+    shiftTypeIds: ['s-day', 's-gone'],
+    personValues: { 'u-admin': { requiredShifts: null, shiftMaximum: null }, 'u-bea': { requiredShifts: 3, shiftMaximum: 4 } },
+    assignments: [{ userId: 'u-admin', date: plus(20), shiftTypeId: 's-day' }],
+    contractorShifts: [
+      { date: plus(15), shiftTypeId: 's-day', label: 'Dana' },
+      { date: plus(16), shiftTypeId: 's-day', label: null },
+      { date: plus(16), shiftTypeId: 's-day', label: 'Extra' },
+    ],
+    extraElections: { 'u-bea': { vacationByYear: {}, incentive: 1 } },
+  });
+  const trade = {
+    id: 'tr-1', scheduleId: 'sch-up', type: 'open', status: 'cancelled', fromUserId: 'u-bea',
+    offered: { date: plus(21), shiftTypeId: 's-day' }, toUserId: null, requested: null, responses: [],
+    claimedBy: null, createdAt: '2020-01-01T00:00:00Z', resolvedAt: '2020-01-01T00:00:00Z',
+  };
+  const res = await request.post('/api/test/reset', {
+    data: { ...SEED, settings: { ...SEED.settings, cadence }, schedules: [schedule('sch-now', 0), upcoming], trades: [trade] },
+  });
+  expect(res.ok()).toBeTruthy();
+
+  // Only the schedule whose block hasn't started is listed.
+  await page.goto('/');
+  await expect(page.locator('.user-switch select')).toBeVisible();
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  const list = generateCard(page).locator('.rebuild-list li');
+  await expect(list).toHaveCount(1);
+  await list.getByRole('button', { name: 'Rebuild' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Rebuild schedule' });
+  const next = () => dialog.getByRole('button', { name: 'Next', exact: true }).click();
+
+  // Step 1: the block is fixed; the schedule's shift types, with what the
+  // pre-fill dropped.
+  await expect(dialog.locator('.build-notice')).toHaveText(
+    '1 deleted shift type left out · 1 contractor shift removed (no seat left for them)'
+  );
+  await expect(dialog.getByRole('combobox')).toHaveCount(0);
+  await expect(dialog.getByText('a rebuild keeps its block')).toBeVisible();
+  await expect(dialog.getByRole('checkbox', { name: 'Day · 8am–4pm' })).toBeChecked();
+  await expect(dialog.getByRole('checkbox', { name: 'Evening · 4pm–10pm' })).not.toBeChecked();
+  await next();
+
+  // Step 2: the schedule's people and its own Required/Max, marked as changed.
+  await expect(dialog.getByRole('checkbox', { name: 'Admin', exact: true })).toBeChecked();
+  await expect(dialog.getByRole('checkbox', { name: 'Bea', exact: true })).toBeChecked();
+  await expect(dialog.getByRole('checkbox', { name: 'Cy', exact: true })).not.toBeChecked();
+  await expect(dialog.getByRole('spinbutton', { name: 'Required for Bea' })).toHaveValue('3');
+  await expect(dialog.getByRole('spinbutton', { name: 'Max for Bea' })).toHaveValue('4');
+  await expect(dialog.getByText('changed (usual: none)')).toHaveCount(2);
+  await dialog.getByRole('spinbutton', { name: 'Max for Bea' }).fill('5');
+  await next();
+
+  // Step 3: the contractor shifts that still have a seat.
+  await expect(dialog.getByTestId('contractor-count')).toHaveText('2 contractor shifts');
+  await next();
+
+  // Confirmation: the discards, and Run waits for "I understand".
+  const discards = dialog.getByTestId('rebuild-discards');
+  await expect(discards).toContainText('1 trade, 1 extra-day election and 0 giveaway vacation charges');
+  const run = dialog.getByRole('button', { name: 'Run', exact: true });
+  await expect(run).toBeDisabled();
+  await dialog.getByRole('checkbox', { name: 'I understand' }).check();
+  await expect(run).toBeEnabled();
+
+  // Meanwhile Admin offers a shift of theirs on the schedule: Run is refused
+  // as stale, and the modal keeps everything entered.
+  const posted = await request.post('/api/trades', {
+    data: { scheduleId: 'sch-up', type: 'open', offered: { date: plus(20), shiftTypeId: 's-day' } },
+  });
+  expect(posted.ok()).toBeTruthy();
+  await run.click();
+  await expect(dialog.getByRole('alert')).toHaveText('This schedule changed since you started rebuilding — review and run again');
+  await expect(discards).toContainText('2 trades');
+  await expect(dialog.getByRole('checkbox', { name: 'I understand' })).not.toBeChecked();
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  await expect(dialog.getByRole('spinbutton', { name: 'Max for Bea' })).toHaveValue('5');
+  await next();
+  await next();
+
+  // Reviewed: run again, and the schedule is replaced.
+  await dialog.getByRole('checkbox', { name: 'I understand' }).check();
+  await run.click();
+  await expect(dialog).toHaveCount(0);
+  const { schedules, trades } = await (await request.get('/api/state')).json();
+  expect(schedules).toHaveLength(2);
+  const rebuilt = schedules.find((s) => s.id === 'sch-up');
+  expect(rebuilt.startDate).toBe(plus(14));
+  expect(rebuilt.version).toBe(5);
+  expect(rebuilt.shiftTypeIds).toEqual(['s-day']);
+  expect(rebuilt.userIds).toEqual(['u-admin', 'u-bea']);
+  expect(rebuilt.personValues['u-bea']).toEqual({ requiredShifts: 3, shiftMaximum: 5 });
+  expect(rebuilt.contractorShifts).toEqual([
+    { date: plus(15), shiftTypeId: 's-day', label: 'Dana' },
+    { date: plus(16), shiftTypeId: 's-day', label: null },
+  ]);
+  expect(rebuilt.extraElections).toEqual({});
+  expect(trades.filter((t) => t.scheduleId === 'sch-up')).toEqual([]);
+  expect(rebuilt.assignments.length + rebuilt.unfilled.length).toBe(12);
+});
