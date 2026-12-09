@@ -5,8 +5,10 @@
 
 import type { Block } from '../../shared/blocks.js';
 import { usualValues } from '../../shared/settlement.js';
-import { scheduleSlots } from '../../shared/slots.js';
-import type { AppState, BuildScheduleRequest, PersonValues, ShiftType, Slot, User } from '../../shared/types.js';
+import { contractorShiftsOf, scheduleSlots } from '../../shared/slots.js';
+import type {
+  AppState, BuildScheduleRequest, PersonValues, RebuildScheduleRequest, Schedule, ShiftType, Slot, User,
+} from '../../shared/types.js';
 
 // One person's row in step 2: whether they're included, and their Required
 // and Max for this schedule as typed ('' = none), starting from their usual
@@ -81,6 +83,52 @@ export function newDraft(db: Pick<AppState, 'schedules' | 'shiftTypes' | 'users'
     people: Object.fromEntries(db.users.map((u) => [u.id, personDraft(u)])),
     contractorShifts: [],
   };
+}
+
+// A rebuild's block: the schedule's own dates (fixed: a rebuild always
+// replaces the schedule it started from). Not an index into the cadence.
+export const rebuildBlock = (schedule: Schedule): Block =>
+  ({ index: -1, startDate: schedule.startDate, endDate: schedule.endDate });
+
+const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
+
+// A Rebuild's draft, pre-filled from the schedule: its included shift types,
+// people with the schedule's own Required/Max, and contractor shifts, on its
+// fixed block. Shift types and people added since it was built start
+// unchecked. Dropped, each with a notice: shift types since deleted, people
+// since removed, and contractor shifts that no longer fit (on a dropped
+// shift type, beyond a shift's current seat count, or on a day that became
+// a closed holiday).
+export function rebuildDraft(
+  db: Pick<AppState, 'shiftTypes' | 'users' | 'holidays'>, schedule: Schedule
+): { draft: BuildDraft; notices: string[] } {
+  const included = schedule.shiftTypeIds ?? db.shiftTypes.map((s) => s.id);
+  const shiftTypeIds = db.shiftTypes.filter((s) => included.includes(s.id)).map((s) => s.id);
+  const people = Object.fromEntries(db.users.map((u) => [u.id,
+    schedule.userIds.includes(u.id)
+      ? personDraft(u, schedule.personValues?.[u.id])
+      : { ...personDraft(u), included: false },
+  ]));
+  const block = rebuildBlock(schedule);
+  const base: BuildDraft = { blockIndex: block.index, shiftTypeIds, people, contractorShifts: [] };
+  // Keep each contractor shift that still has a free seat of its own.
+  const seats = seatsByDate(base, db, block);
+  const contractorShifts: ContractorDraft[] = [];
+  for (const c of contractorShiftsOf(schedule)) {
+    const shift = seats.get(c.date)?.find((d) => d.shiftType.id === c.shiftTypeId);
+    if (!shift || shift.contractors.length >= shift.seats) continue;
+    shift.contractors.push(contractorShifts.length);
+    contractorShifts.push({ date: c.date, shiftTypeId: c.shiftTypeId, label: c.label ?? '' });
+  }
+  const goneTypes = included.filter((id) => !db.shiftTypes.some((s) => s.id === id)).length;
+  const gonePeople = schedule.userIds.filter((id) => !db.users.some((u) => u.id === id)).length;
+  const goneContractors = contractorShiftsOf(schedule).length - contractorShifts.length;
+  const notices = [
+    ...(goneTypes ? [`${plural(goneTypes, 'deleted shift type')} left out`] : []),
+    ...(gonePeople ? [`${plural(gonePeople, 'removed person', 'removed people')} left out`] : []),
+    ...(goneContractors ? [`${removedNotice(goneContractors)} (no seat left for them)`] : []),
+  ];
+  return { draft: { ...base, contractorShifts }, notices };
 }
 
 // A change in step 1 and how many contractor shifts it removed.
@@ -169,6 +217,15 @@ export function stepProblem(step: StepId, draft: BuildDraft, db: Pick<AppState, 
       return 'Required and Max must be whole numbers of 0 or more, or blank.';
   }
   return null;
+}
+
+// A Rebuild's Run request: the draft's choices, the version it pre-filled
+// from, and whether the admin ticked "I understand".
+export function rebuildRequest(
+  draft: BuildDraft, db: Pick<AppState, 'shiftTypes' | 'users'>, version: number, acknowledgedDiscards: boolean
+): RebuildScheduleRequest {
+  const { blockIndex: _, ...choices } = buildRequest(draft, db);
+  return { ...choices, version, acknowledgedDiscards };
 }
 
 // The Run request for a draft whose steps all pass.

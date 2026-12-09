@@ -1,23 +1,25 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { DOW, MONTHS, addDays, formatTime, prettyDate, weekStart } from '../dates';
 import { safeBg } from '../contrast';
 import {
-  STEPS, buildRequest, changedFrom, includedUserIds, isBuilt, newDraft, removedNotice, seatsByDate, stepProblem,
-  usualText, withBlock, withContractor, withContractorLabel, withShiftTypeToggled, withoutContractor,
+  STEPS, buildRequest, changedFrom, includedUserIds, isBuilt, newDraft, rebuildBlock, rebuildDraft, rebuildRequest,
+  removedNotice, seatsByDate, stepProblem, usualText, withBlock, withContractor, withContractorLabel, withShiftTypeToggled, withoutContractor,
   type BuildDraft, type DraftChange, type PersonDraft, type StepId, type ValueField,
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
 import { scheduleCapacity } from '../../../shared/capacity.js';
+import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
-import type { AppState, AwayTime, ShiftType, User } from '../../../shared/types.js';
+import type { AppState, AwayTime, Schedule, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 interface Props {
   db: AppState;
   act: Act;
-  blocks: Block[]; // the selectable window
+  blocks?: Block[]; // the selectable window (a Build)
+  rebuild?: Schedule; // the schedule a Rebuild replaces, as it was when opened
   onClose: () => void;
 }
 
@@ -26,16 +28,36 @@ const blockLabel = (b: Block) => `${prettyDate(b.startDate)} → ${prettyDate(b.
 
 // The build-schedule modal: one step at a time, Back/Next keep the draft,
 // closing discards it (it lives only in this component), and nothing is saved
-// until Run.
-export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) {
-  const [draft, setDraft] = useState<BuildDraft>(() => newDraft(db, blocks));
+// until Run. With `rebuild` it is a Rebuild: pre-filled from that schedule,
+// its block fixed, and Run replaces it.
+export default function BuildScheduleModal({ db, act, blocks: window = [], rebuild, onClose }: Props) {
+  const blocks = rebuild ? [rebuildBlock(rebuild)] : window;
+  const [initial] = useState(() => (rebuild ? rebuildDraft(db, rebuild) : { draft: newDraft(db, blocks), notices: [] }));
+  const [draft, setDraft] = useState<BuildDraft>(initial.draft);
   const [stepIdx, setStepIdx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [runError, setRunError] = useState('');
-  // "N contractor shifts removed" after a step-1 change that dropped some.
-  const [notice, setNotice] = useState('');
+  // "N contractor shifts removed" after a step-1 change that dropped some
+  // (or what a Rebuild's pre-fill dropped).
+  const [notice, setNotice] = useState(initial.notices.join(' · '));
+  // A Rebuild sends the version it pre-filled from. Refused as stale, it
+  // keeps everything entered and takes the version the refreshed data shows,
+  // so that running again (after a review) goes through.
+  const [version, setVersion] = useState(rebuild?.version ?? 1);
+  const [acknowledged, setAcknowledged] = useState(false);
+  const [adoptLatest, setAdoptLatest] = useState(false);
+  const current = rebuild && (db.schedules.find((s) => s.id === rebuild.id) ?? rebuild);
+  useEffect(() => {
+    if (!adoptLatest || !current) return;
+    setVersion(current.version ?? 1);
+    setAcknowledged(false); // what's discarded may have changed: tick again
+    setAdoptLatest(false);
+  }, [adoptLatest, current]);
+  const discards = current ? rebuildDiscards(db, current) : null;
   const step = STEPS[stepIdx];
-  const problem = stepProblem(step.id, draft, db);
+  const problem = stepProblem(step.id, draft, db)
+    ?? (step.id === 'confirm' && discards && discardsAnything(discards) && !acknowledged
+      ? 'Tick "I understand" to run the rebuild.' : null);
   const update = (patch: Partial<BuildDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const change = ({ draft: next, removed }: DraftChange) => {
     setDraft(next);
@@ -49,16 +71,21 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
   const run = async () => {
     setBusy(true);
     setRunError('');
+    let stale = false;
     const ok = await act(async () => {
       try {
-        await api.createSchedule(buildRequest(draft, db));
+        if (rebuild) await api.rebuildSchedule(rebuild.id, rebuildRequest(draft, db, version, acknowledged));
+        else await api.createSchedule(buildRequest(draft, db));
       } catch (e) {
         setRunError((e as Error).message);
+        stale = (e as { code?: string }).code === 'version_conflict';
         throw e;
       }
     });
     setBusy(false);
     if (ok) onClose();
+    // act has refreshed the data by now.
+    else if (stale) setAdoptLatest(true);
   };
 
   return (
@@ -68,7 +95,7 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
         onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
       >
         <div className="build-head">
-          <h2 id="build-modal-title">Build schedule</h2>
+          <h2 id="build-modal-title">{rebuild ? 'Rebuild schedule' : 'Build schedule'}</h2>
           <button type="button" className="btn ghost sm" aria-label="Close" onClick={onClose}>✕</button>
         </div>
         <ol className="build-steps">
@@ -80,7 +107,10 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
         </ol>
 
         <div className="build-body">
-          <StepBody step={step.id} draft={draft} update={update} change={change} setDraft={setDraft} db={db} blocks={blocks} />
+          <StepBody
+            step={step.id} draft={draft} update={update} change={change} setDraft={setDraft} db={db} blocks={blocks}
+            rebuild={!!rebuild} discards={discards} acknowledged={acknowledged} setAcknowledged={setAcknowledged}
+          />
           {notice && <p className="build-notice" role="status">{notice}</p>}
         </div>
 
@@ -94,7 +124,7 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
               <button type="button" className="btn" onClick={() => goTo(stepIdx - 1)} disabled={busy}>Back</button>
             )}
             {step.id === 'confirm' ? (
-              <button type="button" className="btn primary" onClick={run} disabled={busy}>
+              <button type="button" className="btn primary" onClick={run} disabled={busy || !!problem}>
                 {busy ? 'Running…' : 'Run'}
               </button>
             ) : (
@@ -120,6 +150,10 @@ interface StepProps {
   setDraft: (next: (d: BuildDraft) => BuildDraft) => void;
   db: AppState;
   blocks: Block[];
+  rebuild: boolean; // a Rebuild: the block is fixed
+  discards: RebuildDiscards | null; // what a Rebuild's Run discards
+  acknowledged: boolean;
+  setAcknowledged: (v: boolean) => void;
 }
 
 function StepBody(props: StepProps) {
@@ -127,14 +161,16 @@ function StepBody(props: StepProps) {
     case 'block': return <BlockStep {...props} />;
     case 'people': return <PeopleStep {...props} />;
     case 'contractors': return <ContractorStep {...props} />;
-    case 'confirm': return <><CapacityWarning {...props} /><ConfirmStep {...props} /></>;
+    case 'confirm': return <><CapacityWarning {...props} /><ConfirmStep {...props} /><DiscardsAck {...props} /></>;
   }
 }
 
-function BlockStep({ draft, change, db, blocks }: StepProps) {
+function BlockStep({ draft, change, db, blocks, rebuild }: StepProps) {
   return (
     <>
-      <div className="form-grid">
+      {rebuild ? (
+        <p>Schedule block: <strong>{blockLabel(blocks[0])}</strong> <span className="muted small">(a rebuild keeps its block)</span></p>
+      ) : <div className="form-grid">
         <label>
           Schedule block
           <select
@@ -152,7 +188,7 @@ function BlockStep({ draft, change, db, blocks }: StepProps) {
             })}
           </select>
         </label>
-      </div>
+      </div>}
       <fieldset className="build-fieldset">
         <legend>Included shift types</legend>
         {db.shiftTypes.length === 0 && <p className="muted small">No shift types yet — add one under Shift Types.</p>}
@@ -412,5 +448,27 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
         )}
       </dd>
     </dl>
+  );
+}
+
+// A Rebuild's confirmation: what Run discards, with counts, and the "I
+// understand" tick Run waits for when any count is above zero.
+function DiscardsAck({ discards, acknowledged, setAcknowledged }: StepProps) {
+  if (!discards) return null;
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  if (!discardsAnything(discards))
+    return <p className="muted small build-discards">Rebuilding discards nothing: the schedule has no trades, extra-day elections or giveaway vacation charges.</p>;
+  return (
+    <div className="build-discards" data-testid="rebuild-discards">
+      <p>
+        <strong>Rebuilding discards</strong> this schedule's{' '}
+        {plural(discards.trades, 'trade')}, {plural(discards.elections, 'extra-day election')} and{' '}
+        {plural(discards.giveawayCharges, 'giveaway vacation charge')}.
+      </p>
+      <label className="include-item">
+        <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
+        I understand
+      </label>
+    </div>
   );
 }

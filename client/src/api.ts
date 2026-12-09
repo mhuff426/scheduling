@@ -55,6 +55,7 @@ export const api = {
     request('PUT', `/api/holidays/${id}`, h).then((r) => { noteVersion('holidays', id, r.version); return r; }),
   deleteHoliday: (id: string) => request('DELETE', `/api/holidays/${id}`),
   createSchedule: (s: any) => request('POST', '/api/schedules', s),
+  rebuildSchedule: (id: string, body: any) => request('POST', `/api/schedules/${id}/rebuild`, body),
   reassign: (scheduleId: string, move: any) => confirmablePost(`/api/schedules/${scheduleId}/reassign`, move),
   createTrade: (t: any) => confirmablePost('/api/trades', t),
   respondTrade: (id: string, body: any) => confirmablePost(`/api/trades/${id}/respond`, body),
