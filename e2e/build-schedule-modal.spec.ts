@@ -384,3 +384,65 @@ test('step 3 marks and names contractor shifts; going back drops them with a not
   await expect(chips.filter({ hasText: 'Dana · Day' })).toHaveCount(1);
   await expect(chips.filter({ hasText: 'Contractor · Day' })).toHaveCount(1);
 });
+
+// The confirmation warns when the counting seats left to fill (standby and
+// contractor shifts excluded) are fewer than the included people's required
+// shifts (each lowered to their Max). A warning only: Run stays enabled.
+test('the confirmation warns when a block has fewer seats to fill than required shifts; Run stays enabled', async ({ page, request }) => {
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  // 14 days × (Day + Evening) = 28 counting seats; the On-call standby seats don't count.
+  const onCall = { ...SEED.shiftTypes[0], id: 's-oncall', name: 'On-call', startTime: '22:00', endTime: '23:00', standby: true };
+  const usual = { 'u-admin': 6, 'u-bea': 12, 'u-cy': 12 };
+  const res = await request.post('/api/test/reset', {
+    data: {
+      ...SEED,
+      settings: { ...SEED.settings, cadence },
+      shiftTypes: [...SEED.shiftTypes, onCall],
+      users: SEED.users.map((u) => ({ ...u, requiredShifts: usual[u.id] })),
+    },
+  });
+  expect(res.ok()).toBeTruthy();
+
+  const warning = () => modal(page).getByTestId('capacity-warning');
+  const summary = () => modal(page).locator('.build-summary');
+  const next = async (n: number) => { for (let i = 0; i < n; i++) await button(page, 'Next').click(); };
+  const back = async (n: number) => { for (let i = 0; i < n; i++) await button(page, 'Back').click(); };
+
+  // 30 required shifts for 28 seats.
+  await openModal(page);
+  await next(3);
+  await expect(warning()).toContainText('28 seats to fill');
+  await expect(warning()).toContainText('30 required shifts');
+  await expect(button(page, 'Run')).toBeEnabled();
+
+  // Unchecked people don't count: without Admin, 24 required fits.
+  await back(2);
+  await check(page, 'Admin').uncheck();
+  await next(2);
+  await expect(summary()).toBeVisible();
+  await expect(warning()).toHaveCount(0);
+
+  // Admin back in with Max 4: 28 required for 28 seats is not short.
+  await back(2);
+  await check(page, 'Admin').check();
+  await modal(page).getByRole('spinbutton', { name: 'Max for Admin' }).fill('4');
+  await next(2);
+  await expect(summary()).toBeVisible();
+  await expect(warning()).toHaveCount(0);
+
+  // A contractor shift on Day takes a seat (27 < 28); one on the standby On-call changes nothing.
+  await back(1);
+  const cell = modal(page).locator(`.cal-cell[data-date="${TODAY}"]`);
+  await cell.getByRole('button', { name: 'Contractor: Day · 8am–4pm' }).click();
+  await cell.getByRole('button', { name: 'Contractor: On-call · 10pm–11pm' }).click();
+  await next(1);
+  await expect(warning()).toContainText('27 seats to fill');
+  await expect(warning()).toContainText('28 required shifts');
+
+  // Run still builds the schedule.
+  await button(page, 'Run').click();
+  await expect(modal(page)).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  const { schedules } = await (await request.get('/api/state')).json();
+  expect(schedules).toHaveLength(1);
+});
