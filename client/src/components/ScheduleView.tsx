@@ -8,8 +8,8 @@ import {
 } from '../../../shared/settlement.js';
 import { safeBg, CHIP_INK } from '../contrast';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
-import { includedShiftTypes } from '../../../shared/slots.js';
-import type { AppState, Assignment, Holiday, Schedule, Slot, User } from '../../../shared/types.js';
+import { contractorLabel, contractorShiftsOf, includedShiftTypes } from '../../../shared/slots.js';
+import type { AppState, Assignment, ContractorShift, Holiday, Schedule, Slot, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 
@@ -73,6 +73,13 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
   const visibleOpen = (schedule.unfilled || []).filter(
     (s) => (!typeFilter || s.shiftTypeId === typeFilter) && !employeeFilter
   );
+
+  // Contractor shifts are shown to everyone, but aren't any employee's.
+  const visibleContractors = contractorShiftsOf(schedule).filter(
+    (c) => (!typeFilter || c.shiftTypeId === typeFilter) && !employeeFilter
+  );
+  const contractorsByDate: Record<string, ContractorShift[]> = {};
+  for (const c of visibleContractors) (contractorsByDate[c.date] ||= []).push(c);
 
   const byDate: Record<string, Assignment[]> = {};
   for (const a of visibleAssignments) (byDate[a.date] ||= []).push(a);
@@ -247,6 +254,19 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                       </div>
                     );
                   })}
+                  {date && (contractorsByDate[date] || []).map((c, j) => {
+                    const st = shiftById[c.shiftTypeId];
+                    if (!st) return null;
+                    return (
+                      <div
+                        key={`c${j}`}
+                        className="chip chip-contractor"
+                        title={`Contractor shift: ${contractorLabel(c)} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})`}
+                      >
+                        {contractorLabel(c)} · {st.name}
+                      </div>
+                    );
+                  })}
                   {date && (openByDate[date] || []).map((s, j) => {
                     const st = shiftById[s.shiftTypeId];
                     if (!st) return null;
@@ -279,6 +299,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
           schedule={schedule}
           assignments={visibleAssignments}
           openSlots={visibleOpen}
+          contractorShifts={visibleContractors}
           shiftById={shiftById}
           userById={userById}
           currentUser={currentUser}
@@ -514,6 +535,7 @@ interface WeekSeg {
   start: number;
   end: number;
   a?: Assignment;
+  contractor?: ContractorShift;
   st: import('../../../shared/types.js').ShiftType;
   open?: boolean;
   cont?: boolean;
@@ -527,6 +549,7 @@ interface WeekViewProps {
   schedule: Schedule;
   assignments: Assignment[];
   openSlots: Slot[];
+  contractorShifts: ContractorShift[];
   shiftById: any;
   userById: any;
   currentUser: User;
@@ -535,7 +558,7 @@ interface WeekViewProps {
 // Hour-by-hour week view: each day is a 24h column; shifts render as timed
 // blocks colored by employee. Overnight shifts split at midnight and continue
 // in the next day's column.
-function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots, shiftById, userById, currentUser }: WeekViewProps) {
+function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots, contractorShifts, shiftById, userById, currentUser }: WeekViewProps) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekCursor, i));
 
   // date -> [{ start, end (minutes), a, st, open, cont }]
@@ -560,6 +583,10 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
   for (const s of openSlots) {
     const st = shiftById[s.shiftTypeId];
     if (st) addItem(s.date, st, { st, open: true });
+  }
+  for (const c of contractorShifts) {
+    const st = shiftById[c.shiftTypeId];
+    if (st) addItem(c.date, st, { st, contractor: c });
   }
 
   // Greedy lane packing so overlapping blocks share the column width.
@@ -609,19 +636,24 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
                   const width = 100 / (s.lanes || 1);
                   const label = s.open
                     ? `OPEN · ${s.st.name}`
-                    : `${(u ? u.name : '?').split(' ')[0]} · ${s.st.name}`;
-                  const title = `${s.open ? 'Open shift' : (u ? u.name : 'Former employee')} — ${s.st.name} (${formatTime(s.st.startTime)}–${formatTime(s.st.endTime)})${s.cont ? ' (continued from previous day)' : ''}`;
+                    : s.contractor
+                      ? `${contractorLabel(s.contractor)} · ${s.st.name}`
+                      : `${(u ? u.name : '?').split(' ')[0]} · ${s.st.name}`;
+                  const who = s.open
+                    ? 'Open shift'
+                    : s.contractor ? `Contractor shift: ${contractorLabel(s.contractor)}` : (u ? u.name : 'Former employee');
+                  const title = `${who} — ${s.st.name} (${formatTime(s.st.startTime)}–${formatTime(s.st.endTime)})${s.cont ? ' (continued from previous day)' : ''}`;
                   return (
                     <div
                       key={i}
-                      className={`week-block ${s.open ? 'open' : ''} ${s.a && s.a.userId === currentUser.id ? 'mine' : ''}`}
+                      className={`week-block ${s.open ? 'open' : ''} ${s.contractor ? 'contractor' : ''} ${s.a && s.a.userId === currentUser.id ? 'mine' : ''}`}
                       style={{
                         top: (s.start / 60) * HOUR_H,
                         height: Math.max(((s.end - s.start) / 60) * HOUR_H - 2, 14),
                         left: `${(s.lane || 0) * width}%`,
                         width: `calc(${width}% - 3px)`,
-                        background: s.open ? undefined : safeBg(u ? u.color : NO_USER),
-                        color: s.open ? undefined : CHIP_INK,
+                        background: s.open || s.contractor ? undefined : safeBg(u ? u.color : NO_USER),
+                        color: s.open || s.contractor ? undefined : CHIP_INK,
                       }}
                       title={title}
                     >

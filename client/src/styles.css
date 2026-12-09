@@ -31,6 +31,7 @@
   --calcell: #fbfcfe;
   --chip-full-bg: #f1f2f5;
   --holiday-bg: #fce7f3; --holiday-fg: #831843;
+  --contractor-bg: #ccfbf1; --contractor-fg: #134e4a; --contractor-line: #5eead4;
 
   --radius: 10px;
 }
@@ -62,6 +63,7 @@
   --calcell: #161c2a;
   --chip-full-bg: #232b3d;
   --holiday-bg: #831843; --holiday-fg: #fce7f3;
+  --contractor-bg: #134e4a; --contractor-fg: #ccfbf1; --contractor-line: #2dd4bf;
 }
 
 body {
@@ -213,6 +215,7 @@ select, input {
 .chip-full { background: var(--chip-full-bg); color: var(--muted); font-weight: 500; }
 .chip-open { background: var(--card); color: var(--danger-fg); border: 1px dashed var(--danger-fg); }
 .chip-holiday { background: var(--holiday-bg); color: var(--holiday-fg); }
+.chip-contractor { background: var(--contractor-bg); color: var(--contractor-fg); border: 1px solid var(--contractor-line); }
 .chip.editable { cursor: pointer; }
 .chip.editable:hover { filter: brightness(0.92); }
 .chip-edit { width: 100%; font-size: var(--fs-chip); padding: 2px 4px; }
@@ -275,6 +278,7 @@ select, input {
 }
 .week-block.mine { outline: 2px solid var(--ink); }
 .week-block.open { background: var(--card); color: var(--danger-fg); border: 1px dashed var(--danger-fg); }
+.week-block.contractor { background: var(--contractor-bg); color: var(--contractor-fg); border: 1px solid var(--contractor-line); }
 
 .warnings {
   background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: var(--radius);
@@ -413,6 +417,22 @@ select, input {
 .away-flag, .away-flag-line { color: var(--danger-fg); font-weight: 700; font-size: var(--fs-small); }
 .build-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 .build-foot-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.build-modal.wide { max-width: 1100px; }
+.build-notice { margin: var(--form-gap) 0 0; padding: 6px 10px; border-radius: 6px; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-fg); font-size: var(--fs-small); }
+.seat-cal-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+.seat-cal .cal-cell { min-height: 0; }
+.seat-cal .cal-cell.out { background: transparent; }
+.seat { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: var(--fs-chip); }
+.seat .btn.sm { padding: 1px 5px; }
+.seat.chip-contractor { flex-wrap: wrap; border-radius: 5px; padding: 2px 4px; }
+.seat.chip-contractor input { flex: 1 1 100%; min-width: 0; font-size: var(--fs-chip); padding: 1px 4px; }
+.seat-release { border: none; background: transparent; color: inherit; cursor: pointer; padding: 0 2px; font-size: var(--fs-chip); }
+.contractor-list { margin: 0; padding-left: 18px; }
+/* Narrow screens: the seat calendar becomes a list of the block's days. */
+@media (max-width: 1023.98px) {
+  .seat-cal { grid-template-columns: 1fr; }
+  .seat-cal .cal-dow, .seat-cal .cal-cell.out { display: none; }
+}
 .logged-out-msg { text-align: center; margin-top: 18vh; }
 .badge-pending {
   display: inline-block; margin-left: 6px; padding: 1px 7px;

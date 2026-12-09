@@ -61,6 +61,9 @@ test('walks the steps; Next needs a shift type and a person; Back keeps the draf
   await expect(check(page, 'Admin')).not.toBeChecked();
   await expect(check(page, 'Bea')).toBeChecked();
   await button(page, 'Next').click();
+  // Step 3: no contractor shifts by default.
+  await expect(modal(page).getByTestId('contractor-count')).toHaveText('0 contractor shifts');
+  await button(page, 'Next').click();
 
   // Confirmation summarises both steps.
   const summary = modal(page).locator('.build-summary');
@@ -82,6 +85,7 @@ test('walks the steps; Next needs a shift type and a person; Back keeps the draf
 test('Run with a shift type left out builds a schedule without it', async ({ page, request }) => {
   await openModal(page);
   await check(page, 'Evening · 4pm–10pm').uncheck();
+  await button(page, 'Next').click();
   await button(page, 'Next').click();
   await button(page, 'Next').click();
   await button(page, 'Run').click();
@@ -167,9 +171,11 @@ test('step 2 shows overlapping away time as chips and flags people away for the 
 
   // The confirmation carries the flags.
   await button(page, 'Next').click();
+  await button(page, 'Next').click();
   await expect(modal(page).locator('.build-summary')).toContainText(`${FLAG}: Admin, Cy`);
 
   // A different block in step 1 updates the chips and the flags.
+  await button(page, 'Back').click();
   await button(page, 'Back').click();
   await button(page, 'Back').click();
   await modal(page).getByLabel('Schedule block').selectOption({ index: 1 });
@@ -180,6 +186,7 @@ test('step 2 shows overlapping away time as chips and flags people away for the 
   await expect(row('Cy')).not.toContainText(FLAG);
   await expect(chips('Admin')).toHaveCount(0);
   await expect(row('Admin')).not.toContainText(FLAG);
+  await button(page, 'Next').click();
   await button(page, 'Next').click();
   await expect(modal(page).locator('.build-summary')).not.toContainText(FLAG);
 });
@@ -236,6 +243,7 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
 
   // The confirmation highlights the changed values.
   await button(page, 'Next').click();
+  await button(page, 'Next').click();
   const changed = modal(page).locator('.build-summary .build-changed');
   await expect(changed).toHaveCount(3);
   await expect(changed.filter({ hasText: 'Bea' })).toContainText('Max none (usual: 8)');
@@ -257,4 +265,122 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   expect([bea.requiredShifts, bea.maxShiftsOverride]).toEqual([5, 8]);
   const cy = state.users.find((u) => u.id === 'u-cy');
   expect([cy.requiredShifts ?? null, cy.maxShiftsOverride ?? null]).toEqual([null, null]);
+});
+
+// Step 3 lists every seat of the block in a calendar; seats marked as
+// contractor shifts are left alone by the generator and shown, labelled, on
+// the Schedule tab to everyone.
+test('step 3 marks and names contractor shifts; going back drops them with a notice; Run shows them on the Schedule tab', async ({ page, request }) => {
+  const plus = (n: number) => {
+    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  };
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  // The Day needs two people; the block's 4th day is a closed holiday.
+  const res = await request.post('/api/test/reset', {
+    data: {
+      ...SEED,
+      settings: { ...SEED.settings, cadence },
+      shiftTypes: SEED.shiftTypes.map((s) => (s.id === 's-day' ? { ...s, staffRequired: 2 } : s)),
+      holidays: [{ id: 'h-closed', name: 'Closure', workable: false, recurrence: { type: 'one-off', date: plus(3) } }],
+    },
+  });
+  expect(res.ok()).toBeTruthy();
+
+  const DAY = 'Day · 8am–4pm';
+  const EVE = 'Evening · 4pm–10pm';
+  const cell = (date: string) => modal(page).locator(`.cal-cell[data-date="${date}"]`);
+  const mark = (date: string, seat: string) => cell(date).getByRole('button', { name: `Contractor: ${seat}` }).first().click();
+  const names = (date: string, seat: string) => cell(date).getByRole('textbox', { name: `Contractor name: ${seat}` });
+  const count = () => modal(page).getByTestId('contractor-count');
+  const notice = () => modal(page).locator('.build-notice');
+  const toStep3 = async () => { await button(page, 'Next').click(); await button(page, 'Next').click(); };
+  const toStep1 = async () => { await button(page, 'Back').click(); await button(page, 'Back').click(); };
+
+  await openModal(page);
+  await toStep3();
+
+  // One line per seat: two Day seats and one Evening; a closed holiday has none.
+  await expect(cell(TODAY).getByRole('button', { name: `Contractor: ${DAY}` })).toHaveCount(2);
+  await expect(cell(TODAY).getByRole('button', { name: `Contractor: ${EVE}` })).toHaveCount(1);
+  await expect(cell(plus(3)).getByRole('button', { name: /Contractor/ })).toHaveCount(0);
+  await expect(count()).toHaveText('0 contractor shifts');
+
+  // Mark both Day seats today (one named) and today's Evening; release one.
+  await mark(TODAY, DAY);
+  await names(TODAY, DAY).fill('Dana');
+  await mark(TODAY, DAY);
+  await expect(names(TODAY, DAY).nth(1)).toHaveAttribute('placeholder', 'Contractor');
+  await mark(TODAY, EVE);
+  await expect(count()).toHaveText('3 contractor shifts');
+  await expect(cell(TODAY).getByRole('button', { name: `Contractor: ${DAY}` })).toHaveCount(0);
+  await cell(TODAY).getByRole('button', { name: `Release contractor shift: ${DAY}` }).nth(1).click();
+  await expect(count()).toHaveText('2 contractor shifts');
+  await expect(names(TODAY, DAY)).toHaveValue('Dana');
+  await mark(TODAY, DAY);
+  await expect(count()).toHaveText('3 contractor shifts');
+
+  // Unchecking a shift type drops only its contractor shifts.
+  await toStep1();
+  await check(page, EVE).uncheck();
+  await expect(notice()).toHaveText('1 contractor shift removed');
+  await check(page, EVE).check();
+  await toStep3();
+  await expect(count()).toHaveText('2 contractor shifts');
+  await expect(names(TODAY, DAY).first()).toHaveValue('Dana');
+
+  // Picking a different block clears them all.
+  await toStep1();
+  await modal(page).getByLabel('Schedule block').selectOption({ index: 1 });
+  await expect(notice()).toHaveText('2 contractor shifts removed');
+  await modal(page).getByLabel('Schedule block').selectOption({ index: 0 });
+  await expect(notice()).toHaveCount(0);
+  await toStep3();
+  await expect(count()).toHaveText('0 contractor shifts');
+
+  // Mark again: a fully contracted Day (Dana and an unnamed contractor) and Eli on the next Evening.
+  await mark(TODAY, DAY);
+  await names(TODAY, DAY).fill('Dana');
+  await mark(TODAY, DAY);
+  await mark(plus(1), EVE);
+  await names(plus(1), EVE).fill('Eli');
+
+  // The confirmation lists them by date.
+  await button(page, 'Next').click();
+  const summary = modal(page).locator('.build-summary');
+  await expect(summary).toContainText('Contractor shifts (3)');
+  const listed = summary.locator('.contractor-list li');
+  await expect(listed).toHaveCount(3);
+  await expect(listed.nth(0)).toContainText('Day · Dana');
+  await expect(listed.nth(1)).toContainText('Day · Contractor');
+  await expect(listed.nth(2)).toContainText('Evening · Eli');
+
+  await button(page, 'Run').click();
+  await expect(modal(page)).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+
+  // Saved as contractor shifts; the generator filled only the other seats.
+  const { schedules } = await (await request.get('/api/state')).json();
+  const [schedule] = schedules;
+  expect(schedule.contractorShifts).toEqual([
+    { date: TODAY, shiftTypeId: 's-day', label: 'Dana' },
+    { date: TODAY, shiftTypeId: 's-day', label: null },
+    { date: plus(1), shiftTypeId: 's-eve', label: 'Eli' },
+  ]);
+  const held = [...schedule.assignments, ...schedule.unfilled];
+  expect(held.filter((s) => s.date === TODAY && s.shiftTypeId === 's-day')).toHaveLength(0);
+  expect(held.filter((s) => s.date === plus(1) && s.shiftTypeId === 's-eve')).toHaveLength(0);
+
+  // The Schedule tab labels them, for admins and employees alike (the month
+  // shown is the block's first; tomorrow may fall in the next month).
+  await page.locator('.tab', { hasText: 'Schedule' }).click();
+  const chips = page.locator('.chip-contractor');
+  await expect(chips.filter({ hasText: 'Dana · Day' })).toHaveCount(1);
+  await expect(chips.filter({ hasText: 'Contractor · Day' })).toHaveCount(1);
+  if (plus(1).slice(0, 7) === TODAY.slice(0, 7)) await expect(chips.filter({ hasText: 'Eli · Evening' })).toHaveCount(1);
+  await page.locator('.user-switch select').selectOption('u-bea');
+  await expect(page.locator('.user-switch select')).toHaveValue('u-bea');
+  await page.locator('.tab', { hasText: 'Schedule' }).click();
+  await expect(chips.filter({ hasText: 'Dana · Day' })).toHaveCount(1);
+  await expect(chips.filter({ hasText: 'Contractor · Day' })).toHaveCount(1);
 });

@@ -1,13 +1,15 @@
 import { useState } from 'react';
 import { api } from '../api';
-import { MONTHS, formatTime, prettyDate } from '../dates';
+import { DOW, MONTHS, addDays, formatTime, prettyDate, weekStart } from '../dates';
 import { safeBg } from '../contrast';
 import {
-  STEPS, buildRequest, changedFrom, includedUserIds, isBuilt, newDraft, stepProblem, usualText,
-  type BuildDraft, type PersonDraft, type StepId, type ValueField,
+  STEPS, buildRequest, changedFrom, includedUserIds, isBuilt, newDraft, removedNotice, seatsByDate, stepProblem,
+  usualText, withBlock, withContractor, withContractorLabel, withShiftTypeToggled, withoutContractor,
+  type BuildDraft, type DraftChange, type PersonDraft, type StepId, type ValueField,
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
+import { contractorLabel } from '../../../shared/slots.js';
 import type { AppState, AwayTime, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 
@@ -29,9 +31,19 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
   const [stepIdx, setStepIdx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [runError, setRunError] = useState('');
+  // "N contractor shifts removed" after a step-1 change that dropped some.
+  const [notice, setNotice] = useState('');
   const step = STEPS[stepIdx];
   const problem = stepProblem(step.id, draft, db);
   const update = (patch: Partial<BuildDraft>) => setDraft((d) => ({ ...d, ...patch }));
+  const change = ({ draft: next, removed }: DraftChange) => {
+    setDraft(next);
+    setNotice(removed > 0 ? removedNotice(removed) : '');
+  };
+  const goTo = (idx: number) => {
+    setNotice('');
+    setStepIdx(idx);
+  };
 
   const run = async () => {
     setBusy(true);
@@ -51,7 +63,7 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
   return (
     <div className="modal-backdrop">
       <div
-        className="card modal build-modal" role="dialog" aria-modal="true" aria-labelledby="build-modal-title"
+        className={`card modal build-modal ${step.id === 'contractors' ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby="build-modal-title"
         onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
       >
         <div className="build-head">
@@ -67,7 +79,8 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
         </ol>
 
         <div className="build-body">
-          <StepBody step={step.id} draft={draft} update={update} db={db} blocks={blocks} />
+          <StepBody step={step.id} draft={draft} update={update} change={change} setDraft={setDraft} db={db} blocks={blocks} />
+          {notice && <p className="build-notice" role="status">{notice}</p>}
         </div>
 
         {runError && <p className="build-error" role="alert">{runError}</p>}
@@ -77,7 +90,7 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
           <span className="build-foot-nav">
             {problem && <span className="muted small" role="status">{problem}</span>}
             {stepIdx > 0 && (
-              <button type="button" className="btn" onClick={() => setStepIdx(stepIdx - 1)} disabled={busy}>Back</button>
+              <button type="button" className="btn" onClick={() => goTo(stepIdx - 1)} disabled={busy}>Back</button>
             )}
             {step.id === 'confirm' ? (
               <button type="button" className="btn primary" onClick={run} disabled={busy}>
@@ -86,7 +99,7 @@ export default function BuildScheduleModal({ db, act, blocks, onClose }: Props) 
             ) : (
               <button
                 type="button" className="btn primary" disabled={!!problem} title={problem || undefined}
-                onClick={() => setStepIdx(stepIdx + 1)}
+                onClick={() => goTo(stepIdx + 1)}
               >
                 Next
               </button>
@@ -102,6 +115,8 @@ interface StepProps {
   step: StepId;
   draft: BuildDraft;
   update: (patch: Partial<BuildDraft>) => void;
+  change: (c: DraftChange) => void; // a step-1 change that may remove contractor shifts
+  setDraft: (next: (d: BuildDraft) => BuildDraft) => void;
   db: AppState;
   blocks: Block[];
 }
@@ -110,15 +125,12 @@ function StepBody(props: StepProps) {
   switch (props.step) {
     case 'block': return <BlockStep {...props} />;
     case 'people': return <PeopleStep {...props} />;
+    case 'contractors': return <ContractorStep {...props} />;
     case 'confirm': return <ConfirmStep {...props} />;
   }
 }
 
-function toggled(list: string[], id: string): string[] {
-  return list.includes(id) ? list.filter((x) => x !== id) : [...list, id];
-}
-
-function BlockStep({ draft, update, db, blocks }: StepProps) {
+function BlockStep({ draft, change, db, blocks }: StepProps) {
   return (
     <>
       <div className="form-grid">
@@ -126,7 +138,7 @@ function BlockStep({ draft, update, db, blocks }: StepProps) {
           Schedule block
           <select
             value={draft.blockIndex ?? ''}
-            onChange={(e) => update({ blockIndex: e.target.value === '' ? null : Number(e.target.value) })}
+            onChange={(e) => change(withBlock(draft, e.target.value === '' ? null : Number(e.target.value)))}
           >
             {draft.blockIndex === null && <option value="">Pick a block</option>}
             {blocks.map((b) => {
@@ -149,7 +161,7 @@ function BlockStep({ draft, update, db, blocks }: StepProps) {
               <input
                 type="checkbox"
                 checked={draft.shiftTypeIds.includes(s.id)}
-                onChange={() => update({ shiftTypeIds: toggled(draft.shiftTypeIds, s.id) })}
+                onChange={() => change(withShiftTypeToggled(draft, s.id))}
               />
               {shiftLabel(s)}
             </label>
@@ -250,6 +262,75 @@ function AwayChips({ away }: { away: AwayInBlock }) {
   );
 }
 
+// Step 3: the block as a month-style calendar (weeks as rows, Sun–Sat), each
+// day listing one line per seat of its included shifts; a seat marked as a
+// contractor shift becomes a chip with an optional name and a release ✕.
+function ContractorStep({ draft, setDraft, db, blocks }: StepProps) {
+  const block = blocks.find((b) => b.index === draft.blockIndex);
+  if (!block) return null;
+  const seats = seatsByDate(draft, db, block);
+  const days: string[] = [];
+  for (let d = weekStart(block.startDate); d <= block.endDate || days.length % 7 !== 0; d = addDays(d, 1)) days.push(d);
+  const n = draft.contractorShifts.length;
+  return (
+    <>
+      <div className="seat-cal-head">
+        <strong data-testid="contractor-count">{n} contractor shift{n === 1 ? '' : 's'}</strong>
+        <span className="muted small">Mark each seat a contractor covers; the generator leaves it alone.</span>
+      </div>
+      <div className="cal-grid seat-cal">
+        {DOW.map((d) => <div key={d} className="cal-dow">{d}</div>)}
+        {days.map((date) => {
+          const inBlock = date >= block.startDate && date <= block.endDate;
+          return (
+            <div key={date} className={`cal-cell ${inBlock ? '' : 'out'}`} data-date={date}>
+              <div className="cal-day">{inBlock ? prettyDate(date) : Number(date.slice(8))}</div>
+              {inBlock && (seats.get(date) || []).flatMap(({ shiftType, seats: count, contractors }) =>
+                Array.from({ length: count }, (_, k) => {
+                  const label = shiftLabel(shiftType);
+                  const ci = contractors[k];
+                  if (ci === undefined) {
+                    return (
+                      <div key={`${shiftType.id}-${k}`} className="seat">
+                        <span>{label}</span>
+                        <button
+                          type="button" className="btn sm" aria-label={`Contractor: ${label}`}
+                          onClick={() => setDraft((d) => withContractor(d, { date, shiftTypeId: shiftType.id }))}
+                        >
+                          Contractor
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div key={`${shiftType.id}-${k}`} className="seat chip chip-contractor">
+                      <span>{label}</span>
+                      <button
+                        type="button" className="seat-release" aria-label={`Release contractor shift: ${label}`}
+                        onClick={() => setDraft((d) => withoutContractor(d, ci))}
+                      >
+                        ✕
+                      </button>
+                      <input
+                        aria-label={`Contractor name: ${label}`} placeholder="Contractor" maxLength={80}
+                        value={draft.contractorShifts[ci].label}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setDraft((d) => withContractorLabel(d, ci, v));
+                        }}
+                      />
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
 function ConfirmStep({ draft, db, blocks }: StepProps) {
   const block = blocks.find((b) => b.index === draft.blockIndex);
   const types = db.shiftTypes.filter((s) => draft.shiftTypeIds.includes(s.id));
@@ -262,6 +343,7 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
   const changes = people.flatMap((u) => (['required', 'max'] as const)
     .filter((field) => changedFrom(u, draft.people[u.id], field) !== undefined)
     .map((field) => ({ user: u, field, value: draft.people[u.id][field].trim() || 'none' })));
+  const contractors = buildRequest(draft, db).contractorShifts!;
   return (
     <dl className="build-summary">
       <dt>Block</dt>
@@ -290,6 +372,17 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
         )}
         {leftOutPeople.length > 0 && (
           <div className="muted small">Left out: {leftOutPeople.map((u) => u.name).join(', ')}</div>
+        )}
+      </dd>
+      <dt>Contractor shifts ({contractors.length})</dt>
+      <dd>
+        {contractors.length === 0 ? 'None' : (
+          <ul className="contractor-list">
+            {contractors.map((c, i) => {
+              const st = db.shiftTypes.find((s) => s.id === c.shiftTypeId);
+              return <li key={i}>{prettyDate(c.date)} · {st ? st.name : '?'} · {contractorLabel(c)}</li>;
+            })}
+          </ul>
         )}
       </dd>
     </dl>

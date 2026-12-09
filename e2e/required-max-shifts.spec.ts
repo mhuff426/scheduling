@@ -110,10 +110,10 @@ test('Build-schedule modal has no global min/max shift inputs', async ({ page, r
   const modal = page.getByRole('dialog', { name: 'Build schedule' });
   // The old global generation inputs are gone — they were replaced by the
   // per-employee Required/Max columns in the roster.
-  for (let step = 0; step < 3; step++) {
+  for (let step = 0; step < 4; step++) {
     await expect(modal.locator('label', { hasText: /Minimum shifts/ })).toHaveCount(0);
     await expect(modal.locator('label', { hasText: /Maximum shifts/ })).toHaveCount(0);
-    if (step < 2) await modal.getByRole('button', { name: 'Next' }).click();
+    if (step < 3) await modal.getByRole('button', { name: 'Next' }).click();
   }
 });
 
