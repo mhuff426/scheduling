@@ -73,6 +73,7 @@ async function buildWithDefaults(page) {
   const modal = buildModal(page);
   await modal.getByRole('button', { name: 'Next' }).click();
   await modal.getByRole('button', { name: 'Next' }).click();
+  await modal.getByRole('button', { name: 'Next' }).click();
   await modal.getByRole('button', { name: 'Run' }).click();
   await expect(modal).toHaveCount(0);
 }

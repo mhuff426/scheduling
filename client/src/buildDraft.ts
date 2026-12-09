@@ -5,7 +5,8 @@
 
 import type { Block } from '../../shared/blocks.js';
 import { usualValues } from '../../shared/settlement.js';
-import type { AppState, BuildScheduleRequest, PersonValues, User } from '../../shared/types.js';
+import { scheduleSlots } from '../../shared/slots.js';
+import type { AppState, BuildScheduleRequest, PersonValues, ShiftType, Slot, User } from '../../shared/types.js';
 
 // One person's row in step 2: whether they're included, and their Required
 // and Max for this schedule as typed ('' = none), starting from their usual
@@ -45,17 +46,25 @@ export function changedFrom(user: User, row: PersonDraft, field: ValueField): nu
 
 export const usualText = (user: User, field: ValueField) => asText(usualValues(user)[FIELD_KEY[field]]);
 
+// One contractor shift marked in step 3; `label` is the name field as typed
+// (blank shows "Contractor").
+export interface ContractorDraft extends Slot {
+  label: string;
+}
+
 export interface BuildDraft {
   blockIndex: number | null;
   shiftTypeIds: string[]; // the included shift types
   people: Record<string, PersonDraft>; // keyed by user id, one row per person
+  contractorShifts: ContractorDraft[];
 }
 
-export type StepId = 'block' | 'people' | 'confirm';
+export type StepId = 'block' | 'people' | 'contractors' | 'confirm';
 
 export const STEPS: { id: StepId; title: string }[] = [
   { id: 'block', title: 'Block and shift types' },
   { id: 'people', title: 'People' },
+  { id: 'contractors', title: 'Contractor shifts' },
   { id: 'confirm', title: 'Confirmation' },
 ];
 
@@ -70,8 +79,77 @@ export function newDraft(db: Pick<AppState, 'schedules' | 'shiftTypes' | 'users'
     blockIndex: free ? free.index : null,
     shiftTypeIds: db.shiftTypes.map((s) => s.id),
     people: Object.fromEntries(db.users.map((u) => [u.id, personDraft(u)])),
+    contractorShifts: [],
   };
 }
+
+// A change in step 1 and how many contractor shifts it removed.
+export interface DraftChange {
+  draft: BuildDraft;
+  removed: number;
+}
+
+export const removedNotice = (n: number) => `${n} contractor shift${n === 1 ? '' : 's'} removed`;
+
+// Picking a different block clears every contractor shift: their dates belong
+// to the old block.
+export function withBlock(draft: BuildDraft, blockIndex: number | null): DraftChange {
+  if (blockIndex === draft.blockIndex) return { draft, removed: 0 };
+  return { draft: { ...draft, blockIndex, contractorShifts: [] }, removed: draft.contractorShifts.length };
+}
+
+// Checking or unchecking a shift type; unchecking drops only that type's
+// contractor shifts.
+export function withShiftTypeToggled(draft: BuildDraft, shiftTypeId: string): DraftChange {
+  if (!draft.shiftTypeIds.includes(shiftTypeId))
+    return { draft: { ...draft, shiftTypeIds: [...draft.shiftTypeIds, shiftTypeId] }, removed: 0 };
+  const kept = draft.contractorShifts.filter((c) => c.shiftTypeId !== shiftTypeId);
+  return {
+    draft: { ...draft, shiftTypeIds: draft.shiftTypeIds.filter((id) => id !== shiftTypeId), contractorShifts: kept },
+    removed: draft.contractorShifts.length - kept.length,
+  };
+}
+
+// One shift on one day of the block in step 3, with its seats and the
+// contractor shifts marked on them (as indexes into draft.contractorShifts).
+export interface DayShift {
+  shiftType: ShiftType;
+  seats: number;
+  contractors: number[];
+}
+
+// The block's seats by date, for the included shift types (closed holidays
+// have none), in shift-type order.
+export function seatsByDate(
+  draft: BuildDraft, db: Pick<AppState, 'shiftTypes' | 'holidays'>, block: Block
+): Map<string, DayShift[]> {
+  const byDate = new Map<string, DayShift[]>();
+  const slots = scheduleSlots(db, { startDate: block.startDate, endDate: block.endDate, shiftTypeIds: draft.shiftTypeIds });
+  for (const slot of slots) {
+    const day = byDate.get(slot.date) ?? [];
+    byDate.set(slot.date, day);
+    let shift = day.find((d) => d.shiftType.id === slot.shiftTypeId);
+    if (!shift) {
+      shift = { shiftType: db.shiftTypes.find((s) => s.id === slot.shiftTypeId)!, seats: 0, contractors: [] };
+      day.push(shift);
+    }
+    shift.seats++;
+  }
+  draft.contractorShifts.forEach((c, i) => {
+    byDate.get(c.date)?.find((d) => d.shiftType.id === c.shiftTypeId)?.contractors.push(i);
+  });
+  return byDate;
+}
+
+export const withContractor = (draft: BuildDraft, seat: Slot): BuildDraft => ({
+  ...draft, contractorShifts: [...draft.contractorShifts, { date: seat.date, shiftTypeId: seat.shiftTypeId, label: '' }],
+});
+export const withoutContractor = (draft: BuildDraft, index: number): BuildDraft => ({
+  ...draft, contractorShifts: draft.contractorShifts.filter((_, i) => i !== index),
+});
+export const withContractorLabel = (draft: BuildDraft, index: number, label: string): BuildDraft => ({
+  ...draft, contractorShifts: draft.contractorShifts.map((c, i) => (i === index ? { ...c, label } : c)),
+});
 
 export const includedUserIds = (draft: BuildDraft) =>
   Object.entries(draft.people).filter(([, p]) => p.included).map(([id]) => id);
@@ -104,5 +182,8 @@ export function buildRequest(draft: BuildDraft, db: Pick<AppState, 'shiftTypes' 
       requiredShifts: parseValue(draft.people[u.id].required) ?? null,
       shiftMaximum: parseValue(draft.people[u.id].max) ?? null,
     })),
+    contractorShifts: [...draft.contractorShifts]
+      .sort((a, b) => a.date.localeCompare(b.date))
+      .map((c) => ({ date: c.date, shiftTypeId: c.shiftTypeId, label: c.label.trim() || null })),
   };
 }
