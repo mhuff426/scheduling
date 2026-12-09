@@ -18,7 +18,7 @@ The current schedule block and the next four: the only blocks a schedule may be 
 ## Settlement
 
 **Settlement**:
-The accounting that turns a schedule's outcome into vacation charges, extra days and year balances for each person.
+The accounting that turns a schedule's outcome into vacation charges, extra days and year balances for each person. It is redone whenever the schedule's assignments change, so it always matches who works what.
 _Avoid_: Shift math, vacation accounting
 
 **Counting shift**:
@@ -26,7 +26,8 @@ A shift that counts toward a person's required shifts. Every shift counts except
 _Avoid_: Weighted shift
 
 **Standby shift**:
-A shift a person holds that doesn't count toward their required shifts.
+A shift a person holds that doesn't count toward their required shifts or their shift maximum, but is otherwise scheduled like any other shift. Whether a shift is standby is set on its shift type, and can't change once that type has been scheduled.
+_Avoid_: Weight 0, zero-weight shift
 
 **Required shifts**:
 How many counting shifts a person owes in one schedule: their personal requirement, lowered to their shift maximum when that is smaller.
@@ -44,14 +45,14 @@ One vacation day taken from a person's year balance to cover a shortfall caused 
 _Avoid_: Deduction, vacation used
 
 **Charge cause**:
-Why a vacation charge was made: **shortfall** (a must-off day covered when the schedule was generated), **giveaway** (a shift given away and claimed, dated on that shift's day) or **legacy** (migrated from a count saved before charges were dated, dated on its schedule's start date).
+Why a vacation charge was made: **shortfall** (a must-off day the person doesn't work, covering whatever shortfall the person's giveaway and legacy charges don't, in the schedule as it stands now; added or removed as assignments change), **giveaway** (a shift given away and claimed, dated on that shift's day) or **legacy** (migrated from a count saved before charges were dated, dated on its schedule's start date).
 
 **Extra day**:
 A counting shift or vacation charge beyond a person's required shifts in a schedule.
 _Avoid_: Overtime, surplus
 
 **Extra-day election**:
-A person's choice of how to take their extra days in a schedule: as vacation days added to their year balance, or as incentive pay. When the schedule spans two vacation years, the person also chooses which year the vacation days go to.
+A person's choice of how to take their extra days in a schedule: as vacation days added to their year balance, or as incentive pay. When the schedule spans two vacation years, the person also chooses which year the vacation days go to. When a change to the schedule leaves the person fewer extra days than they elected, the election is trimmed: incentive pay first, then vacation days from the earlier year as far as its balance allows, then the later year.
 
 **Vacation allowance**:
 The vacation days a person is granted for each vacation year before any charges or elections.
@@ -60,6 +61,10 @@ _Avoid_: Vacation days (for the grant)
 **Year balance**:
 A person's vacation allowance plus the extra days they elected as vacation, minus their vacation charges, for one vacation year.
 _Avoid_: Vacation available, remaining vacation
+
+**Overdrawn year**:
+A vacation year whose balance a change to a schedule would push below zero, because elected vacation days the person has already spent would have to come back. An admin may make the change after an eligibility warning; a trade that would cause it is refused.
+_Avoid_: Negative balance
 
 **Vacation year**:
 The year a vacation charge or election counts toward. Currently the calendar year.
@@ -78,7 +83,7 @@ _Avoid_: Safety rule
 Why a person isn't eligible: the first hard rule broken, or the first limit the caller's policy blocks on, worded for that person.
 
 **Eligibility warning**:
-A must-off day or limit the caller's policy lets the person past, which whoever accepts must confirm first.
+A must-off day, limit or overdrawn year the caller's policy lets the person past, which whoever accepts must confirm first.
 _Avoid_: Soft block
 
 **Consecutive-night limit**:
