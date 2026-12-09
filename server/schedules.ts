@@ -12,24 +12,14 @@ import { includedShiftTypes } from '../shared/slots.js';
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome } from './outcome.js';
 import { blockRange, currentBlockIndex } from '../shared/blocks.js';
-import type { Db, Schedule } from '../shared/types.js';
+import type { BuildPerson, BuildScheduleRequest, Db, Schedule } from '../shared/types.js';
 
 // How many blocks the selectable window offers: the current one and the next 4.
 const SELECTABLE_BLOCKS = 5;
 
-// One included person in a Build: who. (Later: their required shifts and
-// shift maximum for this schedule.)
-export interface BuildPerson {
-  userId: string;
-}
-
-// What the build-schedule modal sends on Run. Unknown-typed because it comes
-// off the wire; buildSchedule validates every part.
-export interface BuildInput {
-  blockIndex: unknown;
-  shiftTypeIds: unknown; // the included shift types' ids
-  people: unknown;       // BuildPerson[]: the included people
-}
+// A BuildScheduleRequest as it comes off the wire: every part unchecked until
+// buildSchedule validates it.
+export type BuildInput = { [K in keyof BuildScheduleRequest]: unknown };
 
 /**
  * Builds the schedule for schedule block `blockIndex`, which must be in the

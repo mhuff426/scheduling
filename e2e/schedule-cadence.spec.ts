@@ -11,7 +11,8 @@ import { readFileSync } from 'node:fs';
 // App context (no auth): the first roster user is an admin (seed "Admin").
 // The top bar has a .user-switch select; tabs are .tab buttons; server errors
 // surface in .banner.error. The Admin tab renders an "⚙️ Settings" card with
-// the cadence form and an "✨ Generate Schedule" card.
+// the cadence form and an "✨ Generate Schedule" card, whose Build schedule
+// button opens the build-schedule modal.
 
 const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
 
@@ -51,78 +52,64 @@ function cadenceInputs(page) {
   };
 }
 
-test('happy path: set a cadence then generate a block', async ({ page }) => {
-  await gotoAdmin(page);
+async function setTwoWeekCadence(page) {
   const c = cadenceInputs(page);
-
-  // Fill the cadence form: every 2 weeks, anchored today (first-time setup
-  // allows today-or-later).
   await c.length.fill('2');
   await c.unit.selectOption('weeks');
   await c.anchor.fill(todayYmd());
   await expect(c.save).toBeEnabled();
   await c.save.click();
-
   // Persisted: the "Currently: ..." summary appears.
   await expect(settingsCard(page).getByText(/Currently: every 2 weeks/)).toBeVisible();
+}
 
-  // Generate Schedule now shows a populated block picker (5 options).
-  const gen = generateCard(page);
-  const blockSelect = gen.locator('label', { hasText: 'Schedule block' }).locator('select');
-  await expect(blockSelect).toBeVisible();
-  await expect(blockSelect.locator('option')).toHaveCount(5);
+// The build-schedule modal and its block picker.
+const buildModal = (page) => page.getByRole('dialog', { name: 'Build schedule' });
+const blockSelect = (page) => buildModal(page).locator('label', { hasText: 'Schedule block' }).locator('select');
 
-  // Pick the first (current) block. Shift counts are now per-employee settings,
-  // so the generate form no longer takes a minimum.
-  const firstValue = await blockSelect.locator('option').first().getAttribute('value');
-  await blockSelect.selectOption(firstValue);
+// Opens the modal and runs it through every step with its defaults.
+async function buildWithDefaults(page) {
+  await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
+  const modal = buildModal(page);
+  await modal.getByRole('button', { name: 'Next' }).click();
+  await modal.getByRole('button', { name: 'Next' }).click();
+  await modal.getByRole('button', { name: 'Run' }).click();
+  await expect(modal).toHaveCount(0);
+}
 
-  await gen.getByRole('button', { name: /Generate schedule/ }).click();
+test('happy path: set a cadence then build a block', async ({ page }) => {
+  await gotoAdmin(page);
+  await setTwoWeekCadence(page);
+
+  // The modal's block picker offers the selectable window (5 blocks) and
+  // starts on the current one.
+  await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
+  await expect(blockSelect(page).locator('option')).toHaveCount(5);
+  const firstValue = await blockSelect(page).locator('option').first().getAttribute('value');
+  await expect(blockSelect(page)).toHaveValue(firstValue!);
+  await buildModal(page).getByRole('button', { name: 'Cancel' }).click();
+
+  await buildWithDefaults(page);
 
   // Success: no error banner, and the "N schedules created" footer appears.
   await expect(page.locator('.banner.error')).toHaveCount(0);
-  await expect(generateCard(page).getByText(/schedules? created so far/)).toBeVisible();
+  await expect(generateCard(page).getByText(/1 schedule created so far/)).toBeVisible();
 });
 
-test('duplicate block is rejected (already-generated option disabled)', async ({ page }) => {
-  // Relies on the happy-path test having generated the current block. Ensure a
-  // cadence exists; if not, set one and generate the first block.
+test('a built block is disabled in the picker: already built — use Rebuild', async ({ page }) => {
   await gotoAdmin(page);
-  const c = cadenceInputs(page);
+  await setTwoWeekCadence(page);
+  await buildWithDefaults(page);
 
-  const hasCadence = await settingsCard(page).getByText(/Currently: every/).count();
-  if (!hasCadence) {
-    await c.length.fill('2');
-    await c.unit.selectOption('weeks');
-    await c.anchor.fill(todayYmd());
-    await c.save.click();
-    await expect(settingsCard(page).getByText(/Currently: every/)).toBeVisible();
-  }
-
-  const gen = generateCard(page);
-  const blockSelect = gen.locator('label', { hasText: 'Schedule block' }).locator('select');
-  await expect(blockSelect).toBeVisible();
-
-  const firstOption = blockSelect.locator('option').first();
-  const firstValue = await firstOption.getAttribute('value');
-
-  // If the current block hasn't been generated yet, generate it first so we can
-  // then prove the duplicate is rejected. Read the DOM `disabled` property
-  // directly — Playwright's disabled helpers are unreliable on <option>.
-  const alreadyDisabled = await firstOption.evaluate((o) => o.disabled);
-  if (!alreadyDisabled) {
-    await blockSelect.selectOption(firstValue);
-    await gen.getByRole('button', { name: /Generate schedule/ }).click();
-    await expect(page.locator('.banner.error')).toHaveCount(0);
-  }
-
-  // Now the first option is marked "already generated" and disabled in the UI.
-  await expect(generateCard(page).locator('label', { hasText: 'Schedule block' })
-    .locator('option').first()).toContainText('already generated');
+  await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
+  const first = blockSelect(page).locator('option').first();
+  await expect(first).toContainText('already built — use Rebuild');
   // toBeDisabled() is unreliable on <option> elements; assert the DOM
   // `disabled` property directly, which is dependable for HTMLOptionElement.
-  await expect(generateCard(page).locator('label', { hasText: 'Schedule block' })
-    .locator('option').first()).toHaveJSProperty('disabled', true);
+  await expect(first).toHaveJSProperty('disabled', true);
+  // The draft starts on the next block that isn't built.
+  const second = await blockSelect(page).locator('option').nth(1).getAttribute('value');
+  await expect(blockSelect(page)).toHaveValue(second!);
 });
 
 // The cadence change rule's cases are unit tests (server/cadence.test.ts);
