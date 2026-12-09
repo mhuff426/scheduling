@@ -216,9 +216,23 @@ export interface BuildScheduleRequest {
   contractorShifts?: (Slot & { label?: string | null })[];
 }
 
+// What the modal sends on a Rebuild's Run (POST /api/schedules/:id/rebuild):
+// the same choices as a Build, for the schedule's own block, plus the
+// version the modal pre-filled from and whether the admin acknowledged what
+// the rebuild discards (see rebuildDiscards).
+export interface RebuildScheduleRequest extends Omit<BuildScheduleRequest, 'blockIndex'> {
+  version: number;
+  acknowledgedDiscards: boolean;
+}
+
 export interface Schedule extends ScheduleDraft {
   id: string;
   createdAt: string;
+  // Bumped whenever anything on the schedule changes (assignments, contractor
+  // shifts, its trades, extra-day elections, settlement); a Rebuild is
+  // refused when it no longer matches the version it pre-filled from. Absent
+  // only on data predating the field, read as 1.
+  version?: number;
 }
 
 export interface TradeResponse {

@@ -1,5 +1,6 @@
-// Schedule commands: build a schedule for a schedule block, reassign one of
-// its shifts, delete it. All three need the build-schedules capability.
+// Schedule commands: build a schedule for a schedule block, rebuild one,
+// reassign one of its shifts, delete it. All need the build-schedules
+// capability.
 //
 // Each command takes the data, a context of { actor, today } and its input,
 // and returns an Outcome (./outcome.ts, ADR 0003). Commands mutate the passed
@@ -7,15 +8,18 @@
 // refusal rolls it back.
 
 import { newId } from './db.js';
+import { bumpVersion } from './staleness.js';
 import { generateSchedule, summarizeSchedule } from './scheduler.js';
 import { includedShiftTypes, scheduleSlots } from '../shared/slots.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
-import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome } from './outcome.js';
+import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { blockRange, currentBlockIndex } from '../shared/blocks.js';
 import { usualValues } from '../shared/settlement.js';
+import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import type {
-  Assignment, BuildPerson, BuildScheduleRequest, ContractorShift, Db, PersonValues, Schedule, SeatHolder,
+  Assignment, BuildPerson, BuildScheduleRequest, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
+  SeatHolder,
 } from '../shared/types.js';
 
 // A required shifts or shift maximum value: a whole number ≥ 0, or none.
@@ -29,31 +33,28 @@ const SELECTABLE_BLOCKS = 5;
 // buildSchedule validates it.
 export type BuildInput = { [K in keyof BuildScheduleRequest]: unknown };
 
-/**
- * Builds the schedule for schedule block `blockIndex`, which must be in the
- * selectable window and not already have a schedule, with the included shift
- * types and people (each listed at least once, all existing), and the
- * contractor shifts (see parseContractorShifts), whose seats the generator
- * leaves alone. Moves the rotation cursor forward.
- */
-export function buildSchedule(db: Db, { actor, today }: CommandContext, input: BuildInput): Outcome<Schedule> {
-  const no = requireCan(actor, 'buildSchedules');
-  if (no) return no;
-  const cadence = db.settings.cadence;
-  if (!cadence) return refuse('invalid', 'Configure a schedule cadence in Settings first.');
-  if (db.shiftTypes.length === 0) return refuse('invalid', 'Configure at least one shift type first.');
-  // (No "empty roster" check: the actor is always on the roster.)
-  const blockIndex = Number(input.blockIndex);
-  if (!Number.isInteger(blockIndex) || blockIndex < 0) return refuse('invalid', 'Pick a schedule block.');
-  const firstBlock = currentBlockIndex(cadence, today);
-  if (blockIndex < firstBlock || blockIndex >= firstBlock + SELECTABLE_BLOCKS)
-    return refuse('invalid', 'That block is outside the selectable window.');
-  const { startDate, endDate } = blockRange(cadence, blockIndex);
-  // Checked under the transaction's lock (plus a UNIQUE(start_date) backstop in
-  // the schema), so two admins building the same block can't both win.
-  if (db.schedules.some((s) => s.startDate === startDate))
-    return refuse('invalid', 'A schedule for this block already exists — delete it first to regenerate.');
+// A Rebuild's input: the schedule, and a RebuildScheduleRequest off the wire.
+export type RebuildInput = { id: string } & { [K in keyof RebuildScheduleRequest]: unknown };
 
+// The choices a Build or Rebuild makes for its block, once checked.
+interface BuildChoices {
+  shiftTypeIds: string[];
+  userIds: string[];
+  personValues: Record<string, PersonValues>;
+  contractorShifts: ContractorShift[];
+}
+
+/**
+ * Checks the choices for a schedule over `range`: at least one shift type and
+ * one person, all existing (each listed at least once); each person's
+ * required shifts and shift maximum a whole number ≥ 0 or none (their usual
+ * values when left out); and the contractor shifts (see
+ * parseContractorShifts). Returns them, or the refusal.
+ */
+function parseBuildChoices(
+  db: Db, range: { startDate: string; endDate: string },
+  input: Pick<BuildInput, 'shiftTypeIds' | 'people' | 'contractorShifts'>
+): BuildChoices | Refused {
   const { shiftTypeIds: typesIn, people } = input;
   if (!Array.isArray(typesIn) || typesIn.length === 0) return refuse('invalid', 'Include at least one shift type.');
   if (!typesIn.every((id) => db.shiftTypes.some((s) => s.id === id)))
@@ -77,24 +78,99 @@ export function buildSchedule(db: Db, { actor, today }: CommandContext, input: B
     // A maximum of 0 is no maximum (as in the roster), so store it as none.
     personValues[p.userId] = { requiredShifts, shiftMaximum: shiftMaximum || null };
   }
-  const contractorShifts = parseContractorShifts(db, { startDate, endDate, shiftTypeIds }, input.contractorShifts);
+  const contractorShifts = parseContractorShifts(db, { ...range, shiftTypeIds }, input.contractorShifts);
   if (typeof contractorShifts === 'string') return refuse('invalid', contractorShifts);
+  return { shiftTypeIds, userIds, personValues, contractorShifts };
+}
 
-  const { nextRotationCursor, ...result } =
-    generateSchedule(db, { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts });
+const isRefused = (x: BuildChoices | Refused): x is Refused => 'ok' in x;
+
+// Runs the generator over the range with these choices: the new schedule
+// (unsaved, version 1) and where the rotation cursor moves to.
+function generate(db: Db, range: { startDate: string; endDate: string }, choices: BuildChoices) {
+  const { nextRotationCursor, ...result } = generateSchedule(db, { ...range, ...choices });
   const schedule: Schedule = {
     id: newId('sch'),
-    startDate,
-    endDate,
-    userIds,
-    shiftTypeIds,
-    personValues,
+    ...range,
+    userIds: choices.userIds,
+    shiftTypeIds: choices.shiftTypeIds,
+    personValues: choices.personValues,
     createdAt: new Date().toISOString(),
+    version: 1,
     extraElections: {},
-    contractorShifts,
+    contractorShifts: choices.contractorShifts,
     ...result,
   };
+  return { schedule, nextRotationCursor };
+}
+
+/**
+ * Builds the schedule for schedule block `blockIndex`, which must be in the
+ * selectable window and not already have a schedule, with the included shift
+ * types and people and the contractor shifts (see parseBuildChoices), whose
+ * seats the generator leaves alone. Moves the rotation cursor forward.
+ */
+export function buildSchedule(db: Db, { actor, today }: CommandContext, input: BuildInput): Outcome<Schedule> {
+  const no = requireCan(actor, 'buildSchedules');
+  if (no) return no;
+  const cadence = db.settings.cadence;
+  if (!cadence) return refuse('invalid', 'Configure a schedule cadence in Settings first.');
+  if (db.shiftTypes.length === 0) return refuse('invalid', 'Configure at least one shift type first.');
+  // (No "empty roster" check: the actor is always on the roster.)
+  const blockIndex = Number(input.blockIndex);
+  if (!Number.isInteger(blockIndex) || blockIndex < 0) return refuse('invalid', 'Pick a schedule block.');
+  const firstBlock = currentBlockIndex(cadence, today);
+  if (blockIndex < firstBlock || blockIndex >= firstBlock + SELECTABLE_BLOCKS)
+    return refuse('invalid', 'That block is outside the selectable window.');
+  const { startDate, endDate } = blockRange(cadence, blockIndex);
+  const range = { startDate, endDate };
+  // Checked under the transaction's lock (plus a UNIQUE(start_date) backstop in
+  // the schema), so two admins building the same block can't both win.
+  if (db.schedules.some((s) => s.startDate === startDate))
+    return refuse('invalid', 'A schedule for this block already exists — use Rebuild to redo it.');
+  const choices = parseBuildChoices(db, range, input);
+  if (isRefused(choices)) return choices;
+
+  const { schedule, nextRotationCursor } = generate(db, range, choices);
   db.schedules.push(schedule);
+  db.meta.rotationCursor = nextRotationCursor;
+  return ok(schedule);
+}
+
+const STALE_REBUILD = 'This schedule changed since you started rebuilding — review and run again';
+
+/**
+ * Rebuild (GLOSSARY.md): replaces a schedule whose block hasn't started with
+ * a newly built one for the same block, from the same choices a Build takes.
+ * Refused as stale when the schedule changed since the modal pre-filled from
+ * `version`, and unconfirmed when it would discard trades, extra-day
+ * elections or giveaway charges (see rebuildDiscards) without
+ * `acknowledgedDiscards`. Discards what Delete does (the schedule, with its
+ * elections and charges) and the schedule's trades before the generator
+ * runs, so nothing of the old schedule shapes the new one (year balances,
+ * preference standings). The new schedule keeps the old one's id and place,
+ * one version on. Moves the rotation cursor forward, as Build does.
+ */
+export function rebuildSchedule(db: Db, { actor, today }: CommandContext, input: RebuildInput): Outcome<Schedule> {
+  const no = requireCan(actor, 'buildSchedules');
+  if (no) return no;
+  const idx = db.schedules.findIndex((s) => s.id === input.id);
+  if (idx === -1) return refuse('not_found', 'Schedule not found.');
+  const old = db.schedules[idx];
+  if (blockHasStarted(old, today)) return refuse('invalid', "This schedule's block has started — it can't be rebuilt.");
+  if (Number(input.version) !== (old.version ?? 1)) return refuse('stale', STALE_REBUILD);
+  const range = { startDate: old.startDate, endDate: old.endDate };
+  const choices = parseBuildChoices(db, range, input);
+  if (isRefused(choices)) return choices;
+  if (discardsAnything(rebuildDiscards(db, old)) && input.acknowledgedDiscards !== true)
+    return refuse('unconfirmed', 'This rebuild discards trades, extra-day elections or giveaway charges — tick "I understand" to run it.');
+
+  db.schedules.splice(idx, 1);
+  db.trades = db.trades.filter((t) => t.scheduleId !== old.id);
+  const { schedule, nextRotationCursor } = generate(db, range, choices);
+  schedule.id = old.id;
+  schedule.version = (old.version ?? 1) + 1;
+  db.schedules.splice(idx, 0, schedule);
   db.meta.rotationCursor = nextRotationCursor;
   return ok(schedule);
 }
@@ -230,6 +306,8 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
     else if (to.kind === 'contractor') (schedule.contractorShifts ??= []).push({ date, shiftTypeId, label: label as string | null });
     else schedule.unfilled.push({ date, shiftTypeId });
   }
+  // Every move is a change on the schedule: a Rebuild pre-filled before it is stale.
+  bumpVersion(schedule);
 
   const { counts, warnings } = summarizeSchedule(db, schedule);
   schedule.counts = counts;

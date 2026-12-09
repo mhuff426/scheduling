@@ -17,7 +17,7 @@ import type {
   Settings, ShiftType, TimeOff, Trade, User,
 } from '../shared/types.js';
 import type { DbConfig } from './config.js';
-import { ensureSchema } from './schema.js';
+import { ensureSchema, scheduleVersionFromRow } from './schema.js';
 import { electedVacationInYear, electedYears } from '../shared/settlement.js';
 
 export type CollectionKey = keyof Db;
@@ -186,7 +186,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       const electionVacation: unknown[][] = [];
       const prefAsks: unknown[][] = [];
       db.schedules.forEach((s, i) => {
-        schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, i]);
+        schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, s.version ?? 1, i]);
         (s.userIds || []).forEach((uid, j) => {
           const v = s.personValues?.[uid];
           schedUsers.push([s.id, uid, j, v?.requiredShifts ?? null, v?.shiftMaximum ?? null]);
@@ -205,7 +205,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         for (const [uid, n] of Object.entries(s.preferenceStats?.asks || {})) prefAsks.push([s.id, uid, n]);
       });
       return [
-        { table: 'schedules', columns: ['id', 'start_date', 'end_date', 'created_at', 'preference_median', 'position'], rows: schedules },
+        { table: 'schedules', columns: ['id', 'start_date', 'end_date', 'created_at', 'preference_median', 'version', 'position'], rows: schedules },
         { table: 'schedule_users', columns: ['schedule_id', 'user_id', 'position', 'required_shifts', 'max_shifts'], rows: schedUsers },
         { table: 'schedule_shift_types', columns: ['schedule_id', 'shift_type_id', 'position'], rows: schedTypes },
         { table: 'assignments', columns: ['schedule_id', 'date', 'shift_type_id', 'user_id', 'position'], rows: assignments },
@@ -446,6 +446,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     counts: recordOf(countsBySched.get(r.id) || [], (x) => x.shift_count),
     warnings: (warningsBySched.get(r.id) || []).map((w) => w.message),
     createdAt: r.created_at,
+    version: scheduleVersionFromRow(r),
     vacationCharges: (chargesBySched.get(r.id) || []).map((c) => ({ userId: c.user_id, date: c.date, cause: c.cause })),
     extraElections: recordOf(electionsBySched.get(r.id) || [], (x) => ({ vacationByYear: vacationByYear(r.id, x.user_id), incentive: x.incentive })),
     ...(r.preference_median == null ? {} : {

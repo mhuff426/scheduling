@@ -131,6 +131,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`end_date\` CHAR(10) NOT NULL,
     \`created_at\` VARCHAR(32) NOT NULL,
     \`preference_median\` DOUBLE NULL,
+    \`version\` INT NOT NULL DEFAULT 1,
     \`position\` INT NOT NULL,
     UNIQUE KEY \`uq_schedules_start\` (\`start_date\`)
   ) ${TABLE_SUFFIX}`,
@@ -519,7 +520,14 @@ async function ensureIndex(pool: Pool, table: string, index: string, ddl: string
   }
 }
 
-const VERSIONED_TABLES = ['users', 'roles', 'shift_types', 'settings', 'away_time', 'holidays'];
+// Tables whose rows carry a version (schedules since #86). Adding the column
+// to an existing table gives every row the initial version, 1.
+const VERSIONED_TABLES = ['users', 'roles', 'shift_types', 'settings', 'away_time', 'holidays', 'schedules'];
+
+// A schedule's version from its row: a row from before the column (or with
+// its default) is at the initial version, 1. Pure, so it's testable without
+// MySQL.
+export const scheduleVersionFromRow = (row: { version?: number | null }): number => row.version ?? 1;
 
 export async function ensureSchema(pool: Pool): Promise<void> {
   for (const stmt of SCHEMA_STATEMENTS) await pool.query(stmt);

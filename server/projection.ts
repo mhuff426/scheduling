@@ -18,7 +18,8 @@ export const TAB_KEYS = {
   schedule: ['schedules', 'shiftTypes', 'holidays', 'trades', 'settings'],
   preferences: ['timeOff', 'awayTime', 'holidays', 'settings', 'schedules'],
   trades: ['schedules', 'trades', 'shiftTypes'],
-  admin: ['roles', 'shiftTypes', 'settings', 'timeOff', 'schedules', 'awayTime', 'holidays'],
+  // trades: Rebuild lists what it would discard, a schedule's trades among it.
+  admin: ['roles', 'shiftTypes', 'settings', 'timeOff', 'schedules', 'awayTime', 'holidays', 'trades'],
 } satisfies Record<string, CollectionKey[]>;
 
 export type TabName = keyof typeof TAB_KEYS;
