@@ -14,7 +14,9 @@ import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, sched
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome } from './outcome.js';
 import { blockRange, currentBlockIndex } from '../shared/blocks.js';
 import { usualValues } from '../shared/settlement.js';
-import type { BuildPerson, BuildScheduleRequest, ContractorShift, Db, PersonValues, Schedule } from '../shared/types.js';
+import type {
+  Assignment, BuildPerson, BuildScheduleRequest, ContractorShift, Db, PersonValues, Schedule, SeatHolder,
+} from '../shared/types.js';
 
 // A required shifts or shift maximum value: a whole number ≥ 0, or none.
 const isCountOrNone = (v: unknown): v is number | null =>
@@ -124,11 +126,8 @@ export function parseContractorShifts(
     const { date, shiftTypeId, label } = (c ?? {}) as Record<string, unknown>;
     if (typeof date !== 'string' || typeof shiftTypeId !== 'string')
       return 'A contractor shift needs a date and a shift type.';
-    if (label !== undefined && label !== null && typeof label !== 'string')
-      return "A contractor's name must be text.";
-    const name = typeof label === 'string' ? label.trim() : '';
-    if (name.length > MAX_CONTRACTOR_LABEL)
-      return `A contractor's name can be at most ${MAX_CONTRACTOR_LABEL} characters.`;
+    const name = parseContractorLabel(label);
+    if (typeof name === 'object' && name) return name.error;
     const st = db.shiftTypes.find((s) => s.id === shiftTypeId);
     if (!st || !shiftTypeIds.includes(shiftTypeId))
       return `A contractor shift on ${date} is on a shift type this schedule leaves out.`;
@@ -140,66 +139,96 @@ export function parseContractorShifts(
     if (n > max)
       return `${st.name} on ${date} has more contractor shifts than seats (${max}).`;
     taken.set(key, n);
-    out.push({ date, shiftTypeId, label: name || null });
+    out.push({ date, shiftTypeId, label: name });
   }
   return out;
 }
 
+// A contractor's name as given: trimmed, blank or missing as none, or why it
+// can't be kept.
+function parseContractorLabel(label: unknown): string | null | { error: string } {
+  if (label !== undefined && label !== null && typeof label !== 'string')
+    return { error: "A contractor's name must be text." };
+  const name = typeof label === 'string' ? label.trim() : '';
+  if (name.length > MAX_CONTRACTOR_LABEL)
+    return { error: `A contractor's name can be at most ${MAX_CONTRACTOR_LABEL} characters.` };
+  return name || null;
+}
+
+const isSeatHolder = (h: unknown): h is SeatHolder => {
+  const { kind, userId } = (h ?? {}) as Record<string, unknown>;
+  return kind === 'open' || kind === 'contractor' || (kind === 'person' && typeof userId === 'string');
+};
+
 export interface ReassignInput {
-  id: string;                 // the schedule
+  id: string;                  // the schedule
   date: string;
   shiftTypeId: string;
-  fromUserId?: string | null; // absent: fill an open shift
-  toUserId?: string | null;   // absent: unassign back to open
+  from: SeatHolder;            // who holds the seat now
+  to: SeatHolder;              // who takes it
   confirmedWarnings?: unknown; // the warning messages the admin confirmed
 }
 
 /**
- * Manual assignment editing: fill an open shift, hand a shift to someone else,
- * or unassign it back to open. Checked with the admin reassign policy (ADR
- * 0001): hard rules and affordable must-off days block; an unaffordable
- * must-off day, the shift maximum and the consecutive-night limit warn the
- * admin, who confirms. Re-summarizes the schedule's counts and warnings.
+ * Manual seat editing: moves one seat of a shift from its holder (a person, a
+ * contractor or open) to another. Moving it to a person is checked with the
+ * admin reassign policy (ADR 0001): hard rules and affordable must-off days
+ * block; an unaffordable must-off day, the shift maximum and the
+ * consecutive-night limit warn the admin, who confirms. A contractor shift
+ * takes an optional name. Re-summarizes the schedule's counts and warnings, so
+ * a person losing a seat to a contractor is re-settled as for any reassign.
  */
 export function reassignShift(db: Db, { actor }: CommandContext, input: ReassignInput): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
   if (no) return no;
   const schedule = db.schedules.find((s) => s.id === input.id);
   if (!schedule) return refuse('not_found', 'Schedule not found.');
-  const { date, shiftTypeId, fromUserId, toUserId } = input;
+  const { date, shiftTypeId, from, to } = input;
+  if (!isSeatHolder(from) || !isSeatHolder(to)) return refuse('invalid', 'Pick who holds the shift and who takes it.');
   const confirmedWarnings = parseConfirmedWarnings(input.confirmedWarnings);
   if (!db.shiftTypes.some((s) => s.id === shiftTypeId)) return refuse('invalid', 'Shift type no longer exists.');
   if (!includedShiftTypes(db, schedule).some((s) => s.id === shiftTypeId))
     return refuse('invalid', "That shift type isn't included in this schedule.");
+  if (from.kind === 'open' && to.kind === 'open') return refuse('invalid', 'Pick who takes the open shift.');
+  const label = to.kind === 'contractor' ? parseContractorLabel(to.label) : null;
+  if (typeof label === 'object' && label) return refuse('invalid', label.error);
 
-  if (toUserId) {
-    const to = db.users.find((u) => u.id === toUserId);
-    if (!to) return refuse('not_found', 'Employee not found.');
-    const moving = fromUserId
-      ? schedule.assignments.find((a) => a.date === date && a.shiftTypeId === shiftTypeId && a.userId === fromUserId)
-      : null;
-    const r = scheduleEligibility(db, schedule, { date, shiftTypeId }, to, ADMIN_REASSIGN_POLICY, moving ? [moving] : []);
+  // The seat being moved, found before anything changes.
+  const onSeat = (s: { date: string; shiftTypeId: string }) => s.date === date && s.shiftTypeId === shiftTypeId;
+  const contractorShifts = schedule.contractorShifts ?? [];
+  let take: () => void;
+  let moving: Assignment | undefined;
+  if (from.kind === 'open') {
+    const idx = schedule.unfilled.findIndex(onSeat);
+    if (idx === -1) return refuse('not_found', 'Open shift not found.');
+    take = () => schedule.unfilled.splice(idx, 1);
+  } else if (from.kind === 'person') {
+    moving = schedule.assignments.find((x) => onSeat(x) && x.userId === from.userId);
+    if (!moving) return refuse('not_found', 'Assignment not found.');
+    const a = moving;
+    take = () => schedule.assignments.splice(schedule.assignments.indexOf(a), 1);
+  } else {
+    // A source label names which contractor shift on the seat; left out, any.
+    const c = contractorShifts.find((x) => onSeat(x) && (!('label' in from) || x.label === (from.label ?? null)));
+    if (!c) return refuse('not_found', 'Contractor shift not found.');
+    take = () => contractorShifts.splice(contractorShifts.indexOf(c), 1);
+  }
+
+  if (to.kind === 'person') {
+    const person = db.users.find((u) => u.id === to.userId);
+    if (!person) return refuse('not_found', 'Employee not found.');
+    const r = scheduleEligibility(db, schedule, { date, shiftTypeId }, person, ADMIN_REASSIGN_POLICY, moving ? [moving] : []);
     if (!r.eligible) return refuse('invalid', r.reason);
     if (needsConfirmation(r.warnings, confirmedWarnings)) return unconfirmed(r.warnings);
   }
 
-  if (!fromUserId) {
-    if (!toUserId) return refuse('invalid', 'Pick an employee for the open shift.');
-    const idx = schedule.unfilled.findIndex((s) => s.date === date && s.shiftTypeId === shiftTypeId);
-    if (idx === -1) return refuse('not_found', 'Open shift not found.');
-    schedule.unfilled.splice(idx, 1);
-    schedule.assignments.push({ date, shiftTypeId, userId: toUserId });
+  if (moving && to.kind === 'person') {
+    moving.userId = to.userId; // a person-to-person hand-over keeps its place
   } else {
-    const a = schedule.assignments.find(
-      (x) => x.date === date && x.shiftTypeId === shiftTypeId && x.userId === fromUserId
-    );
-    if (!a) return refuse('not_found', 'Assignment not found.');
-    if (toUserId) {
-      a.userId = toUserId;
-    } else {
-      schedule.assignments.splice(schedule.assignments.indexOf(a), 1);
-      schedule.unfilled.push({ date, shiftTypeId });
-    }
+    take();
+    if (to.kind === 'person') schedule.assignments.push({ date, shiftTypeId, userId: to.userId });
+    else if (to.kind === 'contractor') (schedule.contractorShifts ??= []).push({ date, shiftTypeId, label: label as string | null });
+    else schedule.unfilled.push({ date, shiftTypeId });
   }
 
   const { counts, warnings } = summarizeSchedule(db, schedule);

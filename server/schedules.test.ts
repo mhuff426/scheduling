@@ -5,7 +5,7 @@ import { summarizeSchedule } from './scheduler.js';
 import { extraDays, shortfall, yearBalance } from '../shared/settlement.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
-import type { Assignment, Db, Schedule, ShiftType, User } from '../shared/types.js';
+import type { Assignment, Db, Schedule, SeatHolder, ShiftType, User } from '../shared/types.js';
 
 // Commands run as of TODAY. Two-week blocks anchored on 2050-01-01, so block 0
 // is 2050-01-01..2050-01-14 and holds TODAY.
@@ -368,8 +368,12 @@ function reassignDb(bea: Record<string, unknown> = {}, extra: Partial<Db> = {}):
   });
 }
 type ReassignInput = Parameters<typeof reassignShift>[2];
+// Who holds a seat: a person, a contractor, or no one (open).
+const OPEN: SeatHolder = { kind: 'open' };
+const person = (userId: string): SeatHolder => ({ kind: 'person', userId });
+const contractor = (label: string | null = null): SeatHolder => ({ kind: 'contractor', label });
 const reassign = (db: Db, input: Partial<ReassignInput>, uid = 'admin') =>
-  reassignShift(db, as(db, uid), { id: 'sch1', fromUserId: null, toUserId: 'bea', ...dayShift, ...input });
+  reassignShift(db, as(db, uid), { id: 'sch1', from: OPEN, to: person('bea'), ...dayShift, ...input });
 
 // Filling an open shift moves it to the assignments and re-summarizes.
 {
@@ -418,12 +422,12 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   ann.maxShiftsOverride = 1;
   // Hand one of Ben's shifts to Ann, then back: a re-settle each time.
   const bens = schedule.assignments.find((x) => x.userId === 'b')!;
-  const move = (fromUserId: string, toUserId: string) => reassignShift(db, as(db, 'admin'), {
-    id: schedule.id, date: bens.date, shiftTypeId: 'day', fromUserId, toUserId,
+  const move = (from: string, to: string) => reassignShift(db, as(db, 'admin'), {
+    id: schedule.id, date: bens.date, shiftTypeId: 'day', from: person(from), to: person(to),
   });
   const atFive = 'Ann is already at their maximum of 5 shifts for this schedule.';
   assert.strictEqual(refusalOf(move('b', 'a')), `unconfirmed: ${atFive}`, "the schedule's maximum, not her new usual 1");
-  value(reassignShift(db, as(db, 'admin'), { id: schedule.id, date: bens.date, shiftTypeId: 'day', fromUserId: 'b', toUserId: 'a', confirmedWarnings: [atFive] }));
+  value(reassignShift(db, as(db, 'admin'), { id: schedule.id, date: bens.date, shiftTypeId: 'day', from: person('b'), to: person('a'), confirmedWarnings: [atFive] }));
   value(move('a', 'b'));
   assert.ok(!schedule.warnings!.some((w) => w.startsWith('Ann has')), 'still owes 5, not her new usual 14');
   assert.deepStrictEqual(schedule.personValues!.a, { requiredShifts: 5, shiftMaximum: 5 });
@@ -467,7 +471,8 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
 // One shift a day blocks.
 {
   const db = reassignDb();
-  const r = reassign(db, { date: '2099-01-05', shiftTypeId: 'night', fromUserId: null });
+  db.schedules[0].unfilled.push({ date: '2099-01-05', shiftTypeId: 'night' });
+  const r = reassign(db, { date: '2099-01-05', shiftTypeId: 'night', from: OPEN });
   assert.strictEqual(reasonOf(r), 'invalid', 'already working that day');
 }
 
@@ -490,10 +495,10 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
 // Handing a shift to someone else, and unassigning it back to open.
 {
   const db = reassignDb();
-  const handed = value(reassign(db, { date: '2099-01-05', shiftTypeId: 'day', fromUserId: 'bea', toUserId: 'cy' }));
+  const handed = value(reassign(db, { date: '2099-01-05', shiftTypeId: 'day', from: person('bea'), to: person('cy') }));
   assert.ok(handed.assignments.some((x) => x.userId === 'cy' && x.date === '2099-01-05'));
   assert.strictEqual(handed.counts!.cy, 1);
-  const opened = value(reassign(db, { date: '2099-01-05', shiftTypeId: 'day', fromUserId: 'cy', toUserId: null }));
+  const opened = value(reassign(db, { date: '2099-01-05', shiftTypeId: 'day', from: person('cy'), to: OPEN }));
   assert.ok(!opened.assignments.some((x) => x.date === '2099-01-05'));
   assert.ok(opened.unfilled.some((x) => x.date === '2099-01-05' && x.shiftTypeId === 'day'));
 }
@@ -503,10 +508,10 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   const db = reassignDb();
   assert.strictEqual(refusalOf(reassign(db, { id: 'nope' })), 'not_found: Schedule not found.');
   assert.strictEqual(refusalOf(reassign(db, { shiftTypeId: 'gone' })), 'invalid: Shift type no longer exists.');
-  assert.strictEqual(refusalOf(reassign(db, { toUserId: 'ghost' })), 'not_found: Employee not found.');
-  assert.strictEqual(refusalOf(reassign(db, { toUserId: null })), 'invalid: Pick an employee for the open shift.');
+  assert.strictEqual(refusalOf(reassign(db, { to: person('ghost') })), 'not_found: Employee not found.');
+  assert.strictEqual(refusalOf(reassign(db, { to: OPEN })), 'invalid: Pick who takes the open shift.');
   assert.strictEqual(refusalOf(reassign(db, { date: '2099-01-20' })), 'not_found: Open shift not found.');
-  assert.strictEqual(refusalOf(reassign(db, { fromUserId: 'cy' })), 'not_found: Assignment not found.');
+  assert.strictEqual(refusalOf(reassign(db, { from: person('cy') })), 'not_found: Assignment not found.');
 }
 
 // A shift type the schedule leaves out can't be reassigned onto.
@@ -514,10 +519,105 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   const db = reassignDb();
   db.schedules[0].shiftTypeIds = ['day'];
   assert.strictEqual(
-    refusalOf(reassign(db, { ...nightShift, toUserId: 'cy' })),
+    refusalOf(reassign(db, { ...nightShift, to: person('cy') })),
     "invalid: That shift type isn't included in this schedule."
   );
-  value(reassign(db, { toUserId: 'cy' }));
+  value(reassign(db, { to: person('cy') }));
+}
+
+// ---- reassign: contractor shifts ----
+// Every seat is exactly one of: an assignment, a contractor shift, or open.
+const seatsOn = (s: Schedule, date: string, shiftTypeId: string) => ({
+  people: s.assignments.filter((x) => x.date === date && x.shiftTypeId === shiftTypeId).map((x) => x.userId),
+  contractors: (s.contractorShifts ?? []).filter((x) => x.date === date && x.shiftTypeId === shiftTypeId).map((x) => x.label),
+  open: s.unfilled.filter((x) => x.date === date && x.shiftTypeId === shiftTypeId).length,
+});
+const openWarningOn = (s: Schedule, date: string) => s.warnings!.some((w) => w.startsWith('Open shift') && w.includes(date));
+
+// An open seat → a contractor shift, named or not.
+{
+  const db = reassignDb();
+  const named = value(reassign(db, { to: contractor('  Dana ') }));
+  assert.deepStrictEqual(seatsOn(named, '2099-01-12', 'day'), { people: [], contractors: ['Dana'], open: 0 });
+  assert.ok(!openWarningOn(named, '2099-01-12'), 'no longer reported open');
+  assert.strictEqual(named.counts!.bea, 2, 'no one is credited with it');
+  const unnamed = value(reassign(db, { ...nightShift, to: { kind: 'contractor' } }));
+  assert.deepStrictEqual(seatsOn(unnamed, '2099-01-10', 'night'), { people: [], contractors: [null], open: 0 });
+}
+
+// An employee's seat → a contractor shift; the employee is re-settled.
+{
+  const db = reassignDb({ requiredShifts: 2 });
+  assert.ok(!db.schedules[0].warnings!.length);
+  const schedule = value(reassign(db, { date: '2099-01-05', from: person('bea'), to: contractor('Dana') }));
+  assert.deepStrictEqual(seatsOn(schedule, '2099-01-05', 'day'), { people: [], contractors: ['Dana'], open: 0 });
+  assert.strictEqual(schedule.counts!.bea, 1);
+  assert.ok(schedule.warnings!.includes('Bea has 1 of 2 minimum shifts — 1 short.'), schedule.warnings!.join('\n'));
+}
+
+// A contractor shift → open; with two on the seat, the named one is released.
+{
+  const db = reassignDb();
+  db.schedules[0].contractorShifts = [
+    { date: '2099-01-15', shiftTypeId: 'day', label: 'Dana' },
+    { date: '2099-01-15', shiftTypeId: 'day', label: 'Eli' },
+  ];
+  const schedule = value(reassign(db, { date: '2099-01-15', from: contractor('Eli'), to: OPEN }));
+  assert.deepStrictEqual(seatsOn(schedule, '2099-01-15', 'day'), { people: [], contractors: ['Dana'], open: 1 });
+  assert.ok(openWarningOn(schedule, '2099-01-15'), 'now reported open');
+  assert.strictEqual(
+    refusalOf(reassign(db, { date: '2099-01-15', from: contractor('Eli'), to: OPEN })),
+    'not_found: Contractor shift not found.'
+  );
+}
+
+// A contractor shift → an employee, checked with the admin reassign policy.
+{
+  const unnamed = { date: '2099-01-15', shiftTypeId: 'day', label: null };
+  const withContractor = (bea: Record<string, unknown> = {}, extra: Partial<Db> = {}) => {
+    const db = reassignDb(bea, extra);
+    db.schedules[0].contractorShifts = [{ ...unnamed }];
+    return db;
+  };
+  const toBea = { date: '2099-01-15', from: contractor(), to: person('bea') };
+
+  const db = withContractor();
+  const schedule = value(reassign(db, toBea));
+  assert.deepStrictEqual(seatsOn(schedule, '2099-01-15', 'day'), { people: ['bea'], contractors: [], open: 0 });
+  assert.strictEqual(schedule.counts!.bea, 3);
+
+  const atMaxDb = withContractor({ maxShiftsOverride: 2 });
+  assert.strictEqual(refusalOf(reassign(atMaxDb, toBea)), `unconfirmed: ${atMax}`, 'warnings asked for');
+  assert.deepStrictEqual(atMaxDb.schedules[0].contractorShifts, [unnamed], 'unchanged until confirmed');
+  value(reassign(atMaxDb, { ...toBea, confirmedWarnings: [atMax] }));
+  assert.deepStrictEqual(seatsOn(atMaxDb.schedules[0], '2099-01-15', 'day').people, ['bea']);
+
+  const away = withContractor({}, {
+    awayTime: [{ id: 'aw1', userId: 'bea', start: '2099-01-15', end: '2099-01-15' }] as Db['awayTime'],
+  });
+  assert.strictEqual(refusalOf(reassign(away, toBea)), 'invalid: Bea is on away time that day.', 'hard rules block');
+}
+
+// No contractor shift moves on a shift type the schedule leaves out.
+{
+  const db = reassignDb();
+  db.schedules[0].shiftTypeIds = ['day'];
+  db.schedules[0].contractorShifts = [{ date: '2099-01-10', shiftTypeId: 'night', label: null }];
+  const leftOut = "invalid: That shift type isn't included in this schedule.";
+  assert.strictEqual(refusalOf(reassign(db, { ...nightShift, to: contractor('Dana') })), leftOut, 'open → contractor');
+  assert.strictEqual(refusalOf(reassign(db, { ...nightShift, from: contractor(), to: OPEN })), leftOut, 'contractor → open');
+  assert.strictEqual(refusalOf(reassign(db, { ...nightShift, from: contractor(), to: person('cy') })), leftOut, 'contractor → person');
+}
+
+// Holders that don't make sense.
+{
+  const db = reassignDb();
+  assert.strictEqual(refusalOf(reassign(db, { from: { kind: 'robot' } as any })), 'invalid: Pick who holds the shift and who takes it.');
+  assert.strictEqual(refusalOf(reassign(db, { to: undefined as any })), 'invalid: Pick who holds the shift and who takes it.');
+  assert.strictEqual(refusalOf(reassign(db, { to: contractor('x'.repeat(81)) })), "invalid: A contractor's name can be at most 80 characters.");
+  assert.strictEqual(refusalOf(reassign(db, { to: { kind: 'contractor', label: 7 } as any })), "invalid: A contractor's name must be text.");
+  assert.strictEqual(refusalOf(reassign(db, { from: contractor(), to: OPEN })), 'not_found: Contractor shift not found.');
+  assert.deepStrictEqual(db.schedules[0].unfilled, [dayShift, nightShift], 'nothing moved');
 }
 
 // Non-admin forbidden.
@@ -553,7 +653,7 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   const db = reassignDb({ maxShiftsOverride: 2 });
   const before = structuredClone(db);
   const { s, mutate } = store(db);
-  const input = { id: 'sch1', fromUserId: null, toUserId: 'bea', ...dayShift };
+  const input = { id: 'sch1', from: OPEN, to: person('bea'), ...dayShift };
   const res = await runCommand(mutate, 'admin', TODAY, (d, ctx) => reassignShift(d, ctx, input));
   assert.deepStrictEqual(res, {
     status: 409,
