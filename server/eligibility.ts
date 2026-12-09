@@ -3,7 +3,7 @@
 // Terms follow GLOSSARY.md, "Eligibility".
 
 import { addDaysLocal } from '../shared/blocks.js';
-import { isCountingShiftType, shiftMaximum, vacationYearOf, vacationYearsOf, yearBalance } from '../shared/settlement.js';
+import { isCountingShiftType, personOnSchedule, shiftMaximum, vacationYearOf, vacationYearsOf, yearBalance } from '../shared/settlement.js';
 import type { Assignment, Db, Schedule, ShiftType, Slot, User } from '../shared/types.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
 
@@ -286,11 +286,12 @@ export function dbDayFacts(
 }
 
 // May `person` take `slot` in `schedule`, judged as if the shifts in
-// `givingUp` were already handed over?
+// `givingUp` were already handed over? The shift maximum is the schedule's.
 export function scheduleEligibility(
-  db: Db, schedule: FactsSchedule & Pick<Schedule, 'assignments'>, slot: Slot, person: User,
+  db: Db, schedule: FactsSchedule & Pick<Schedule, 'assignments' | 'personValues'>, slot: Slot, person: User,
   policy: EligibilityPolicy, givingUp: Assignment[] = []
 ): Eligibility {
+  person = personOnSchedule(schedule, person);
   const shiftTypes: Record<string, ShiftType> = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
   const shiftType = shiftTypes[slot.shiftTypeId];
   if (!shiftType) return blocked('That shift type no longer exists.');

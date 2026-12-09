@@ -3,8 +3,9 @@
 // (migrateToVacationYears) writes, and the weight-to-standby mapping the
 // shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { includedShiftTypeRows, legacySettlementRows, standbyFromWeight } from './schema.js';
-import { vacationYearOf } from '../shared/settlement.js';
+import { includedShiftTypeRows, legacySettlementRows, schedulePersonValueRows, standbyFromWeight } from './schema.js';
+import { extraDays, personOnSchedule, shortfall, vacationYearOf } from '../shared/settlement.js';
+import type { PersonValues, User } from '../shared/types.js';
 
 // ---- per-day vacation years migration: no year balance changes for a New-Year-spanning schedule
 {
@@ -72,6 +73,48 @@ import { vacationYearOf } from '../shared/settlement.js';
     'nothing left to migrate'
   );
   assert.deepStrictEqual(includedShiftTypeRows([], [], shiftTypes), [], 'no schedules');
+}
+
+// ---- per-schedule required shifts and shift maximum migration: each
+// included person gets their values as they stand at migration, so every
+// schedule settles exactly as before ----
+{
+  const scheduleUsers = [
+    { schedule_id: 'sch1', user_id: 'ann' }, { schedule_id: 'sch1', user_id: 'ben' },
+    { schedule_id: 'sch2', user_id: 'ann' }, { schedule_id: 'sch2', user_id: 'gone' },
+  ];
+  const users = [
+    { id: 'ann', required_shifts: 4, max_shifts_override: 3 },
+    { id: 'ben', required_shifts: 0, max_shifts_override: null },
+    { id: 'cy', required_shifts: 9, max_shifts_override: 9 },
+  ];
+  // [required shifts, shift maximum, schedule, person] — UPDATE parameter order.
+  const rows = schedulePersonValueRows(scheduleUsers, users);
+  assert.deepStrictEqual(rows, [
+    [4, 3, 'sch1', 'ann'], [0, null, 'sch1', 'ben'],
+    [4, 3, 'sch2', 'ann'], [null, null, 'sch2', 'gone'],
+  ]);
+
+  // Settles identically: a schedule with the migrated values settles each
+  // person as their own (pre-migration) values did.
+  const personValues: Record<string, PersonValues> = {};
+  for (const [requiredShifts, shiftMaximum, sid, uid] of rows) if (sid === 'sch1') personValues[uid] = { requiredShifts, shiftMaximum };
+  const shiftTypes = [{ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily' as const, dayOfWeek: null, staffRequired: 1, standby: false }];
+  const schedule = {
+    personValues,
+    assignments: [{ userId: 'ann', date: '2099-01-01', shiftTypeId: 'day' }, { userId: 'ben', date: '2099-01-02', shiftTypeId: 'day' }],
+    vacationCharges: [{ userId: 'ann', date: '2099-01-03', cause: 'shortfall' as const }],
+  };
+  for (const u of users.slice(0, 2)) {
+    const person: User = { id: u.id, name: u.id, roles: [], vacationDays: 10, color: '#888', requiredShifts: u.required_shifts, maxShiftsOverride: u.max_shifts_override };
+    const before = { shortfall: shortfall({ shiftTypes }, schedule, person), extra: extraDays({ shiftTypes }, schedule, person) };
+    const onSchedule = personOnSchedule(schedule, person);
+    assert.deepStrictEqual(
+      { shortfall: shortfall({ shiftTypes }, schedule, onSchedule), extra: extraDays({ shiftTypes }, schedule, onSchedule) },
+      before, u.id
+    );
+  }
+  assert.deepStrictEqual(schedulePersonValueRows([], users), [], 'no schedules');
 }
 
 console.log('All schema tests passed.');

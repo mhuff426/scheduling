@@ -24,7 +24,7 @@ import type { EligibilityWarning } from '../shared/confirmation.js';
 import { ok, refuse, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import {
   applyElectionCut, electedVacation, electedVacationInYear, electedYears, extraDays, giveaway, vacationYearOf,
-  vacationYearsOf, yearBalance,
+  personOnSchedule, vacationYearsOf, yearBalance,
 } from '../shared/settlement.js';
 import type {
   Assignment, ClaimOption, Db, ExtraElection, Schedule, Slot, SwapOption, SwapPartner, Trade, TradeOptions,
@@ -258,7 +258,7 @@ export function createTrade(
   } else if (type === 'giveaway') {
     // A vacation day is only needed when losing this shift drops the giver
     // below their requirement — and then only if they can afford it.
-    if (!giveaway(db, schedule, from, offered).canPost)
+    if (!giveaway(db, schedule, personOnSchedule(schedule, from), offered).canPost)
       return refuse(
         'invalid',
         `Giving this shift up would use a vacation day and you have none left for ${vacationYearOf(offered.date)} — you must switch shifts instead.`
@@ -440,7 +440,7 @@ export function claimGiveaway(
   // their extra shrinks (incentive first). Block when either step would push
   // their year's balance negative.
   const giver = db.users.find((u) => u.id === trade.fromUserId)!;
-  const settled = giveaway(db, schedule, giver, trade.offered);
+  const settled = giveaway(db, schedule, personOnSchedule(schedule, giver), trade.offered);
   if (!settled.canClaim)
     return expireAndRefuse(db, trade, `${giver.name} can no longer cover the vacation day it requires.`,
       'The giver can no longer afford this giveaway — it has expired.');
@@ -511,7 +511,7 @@ export function setExtraElection(
   }
   const inc = Math.max(0, Math.floor(Number(incentive) || 0));
   const next: ExtraElection = { vacationByYear: byYear, incentive: inc };
-  const extra = extraDays(db, schedule, user);
+  const extra = extraDays(db, schedule, personOnSchedule(schedule, user));
   if (electedVacation(next) + inc > extra)
     return refuse('invalid', `Only ${extra} extra day${extra === 1 ? '' : 's'} available to allocate.`);
   const prev = schedule.extraElections?.[user.id];

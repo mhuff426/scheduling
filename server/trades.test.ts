@@ -284,6 +284,27 @@ const persists = (o: Outcome<unknown>) => !o.ok && o.refusal.persist === true;
   assert.strictEqual(t2!.status, 'expired');
 }
 
+// ---- giveaways and extra-day elections settle against the schedule's
+// required shifts, not the giver's usual (changed since the build) ----
+{
+  // Ann owed 1 on this schedule; her usual requirement has since become 3.
+  const db = mkDb(
+    [mkUser('a', 'Ann', { vacationDays: 5, requiredShifts: 3 }), mkUser('b', 'Ben')],
+    [A('a', '2099-01-15', 'day'), A('a', '2099-01-16', 'day')]
+  );
+  db.schedules[0].personValues = { a: { requiredShifts: 1, shiftMaximum: null }, b: { requiredShifts: 0, shiftMaximum: null } };
+  // 2 held against 1 owed: 1 extra day (3 owed would leave none).
+  assert.ok(msg(setExtraElection(db, as(db, 'a'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 2 })).includes('Only 1 extra'));
+  value(setExtraElection(db, as(db, 'a'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 1 }));
+  // Giving one away keeps her at what she owes: no vacation day charged.
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'giveaway', offered: { date: '2099-01-15', shiftTypeId: 'day' },
+  }));
+  value(claimGiveaway(db, as(db, 'b'), { tradeId: trade!.id }));
+  assert.strictEqual(vacationUsed(db, 'a'), 0, 'no charge');
+  assert.deepStrictEqual(db.schedules[0].extraElections!.a, { vacationByYear: {}, incentive: 0 }, 'election trimmed to her 0 extra days');
+}
+
 // ===== a schedule spanning New Year (28 Dec 2099 - 10 Jan 2100) =====
 const spanning = (users: User[], assignments: Assignment[]) => {
   const db = mkDb(users, assignments);

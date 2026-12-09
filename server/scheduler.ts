@@ -22,11 +22,11 @@ import { addDaysLocal } from '../shared/blocks.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
 import { includedShiftTypes, scheduleSlots } from '../shared/slots.js';
 import {
-  isCountingShiftType, shiftMaximum, requiredShifts, shortfall, vacationCharged,
+  isCountingShiftType, personOnSchedule, shiftMaximum, requiredShifts, shortfall, vacationCharged,
   vacationYearOf, vacationYearsOf, yearBalance, shortfallCharges,
 } from '../shared/settlement.js';
 import type {
-  Assignment, Db, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User, VacationCharge,
+  Assignment, Db, PersonValues, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User, VacationCharge,
 } from '../shared/types.js';
 import {
   checkEligibility, dbDayFacts, GENERATOR_POLICY, indexedHeldShifts, isAway, isOvernight, isSchedulableDay,
@@ -280,9 +280,12 @@ export function mustOffInRange(db: Db, userId: string, { startDate, endDate }: {
 // the range they can afford.
 // Unaffordable must-off days in `unaffordable` (keyed `userId|date`) don't
 // reduce anything — the person might still work them.
-export function effectiveMinimums(db: Db, { startDate, endDate }: { startDate: string; endDate: string }, unaffordable: Set<string> = new Set()): Map<string, number> {
+export function effectiveMinimums(
+  db: Db, { startDate, endDate }: { startDate: string; endDate: string }, unaffordable: Set<string> = new Set(),
+  people: Pick<User, 'id' | 'requiredShifts'>[] = db.users
+): Map<string, number> {
   const mins = new Map<string, number>();
-  for (const u of db.users) {
+  for (const u of people) {
     const offDays = mustOffInRange(db, u.id, { startDate, endDate })
       .filter((t) => !unaffordable.has(`${u.id}|${t.date}`)).length;
     mins.set(u.id, Math.max(0, (Number(u.requiredShifts) || 0) - offDays));
@@ -293,9 +296,9 @@ export function effectiveMinimums(db: Db, { startDate, endDate }: { startDate: s
 // Per-user shift ceiling: the per-employee maxShiftsOverride if set, else
 // unlimited. (An override of 0/blank means "no override", not "no shifts" —
 // exclude someone from the block for that.)
-export function effectiveMaximums(db: Db): Map<string, number> {
+export function effectiveMaximums(db: Db, people: Pick<User, 'id' | 'maxShiftsOverride'>[] = db.users): Map<string, number> {
   const maxs = new Map<string, number>();
-  for (const u of db.users) maxs.set(u.id, shiftMaximum(u));
+  for (const u of people) maxs.set(u.id, shiftMaximum(u));
   return maxs;
 }
 
@@ -320,7 +323,7 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
     );
   }
   const shiftDates = new Set(scheduleSlots(db, schedule).map((s) => s.date));
-  for (const u of includedUsers(db, schedule)) {
+  for (const u of includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p))) {
     // A shift ceiling below someone's minimum lowers their minimum — the cap
     // is a hard rule, so don't warn about a floor they aren't allowed to reach.
     // Vacation days charged for this schedule cover shortfall; warn only on
@@ -405,10 +408,19 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
   return { counts, warnings };
 }
 
+// `personValues` are the schedule's required shifts and shift maximum per
+// person (ADR 0006); left out, everyone's usual values are used.
 export function generateSchedule(
-  db: Db, { startDate, endDate, userIds, shiftTypeIds }: { startDate: string; endDate: string; userIds?: string[]; shiftTypeIds?: string[] }
+  db: Db,
+  { startDate, endDate, userIds, shiftTypeIds, personValues }: {
+    startDate: string; endDate: string; userIds?: string[]; shiftTypeIds?: string[];
+    personValues?: Record<string, PersonValues>;
+  }
 ) {
-  const employees = includedUsers(db, { userIds });
+  // Each person as this schedule sees them: required shifts and shift maximum
+  // are the schedule's, so every read below (targets, eligibility, charges)
+  // uses them.
+  const employees = includedUsers(db, { userIds }).map((u) => personOnSchedule({ personValues }, u));
   const shiftById = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
   const shiftTypes = includedShiftTypes(db, { shiftTypeIds });
   const slots = scheduleSlots(db, { startDate, endDate, shiftTypeIds });
@@ -458,8 +470,8 @@ export function generateSchedule(
   for (const key of unaffordable) claims.set(key, STRONG_CLAIM);
   const claimOf = (userId: string, date: string) => claims.get(`${userId}|${date}`) ?? 0;
 
-  const effMin = effectiveMinimums(db, { startDate, endDate }, unaffordable) as unknown as Get<number>;
-  const effMax = effectiveMaximums(db) as unknown as Get<number>;
+  const effMin = effectiveMinimums(db, { startDate, endDate }, unaffordable, employees) as unknown as Get<number>;
+  const effMax = effectiveMaximums(db, employees) as unknown as Get<number>;
   // A ceiling below the floor wins: the cap is hard, the minimum is a goal.
   for (const u of employees) {
     effMin.set(u.id, Math.min(effMin.get(u.id), effMax.get(u.id)));
@@ -1024,7 +1036,7 @@ export function generateSchedule(
   }
 
   const draft: ScheduleDraft = {
-    startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id), shiftTypeIds,
+    startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id), shiftTypeIds, personValues,
     assignments, unfilled, vacationCharges,
   };
   const { counts: finalCounts, warnings } = summarizeSchedule(db, draft);

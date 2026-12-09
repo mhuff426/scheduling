@@ -186,7 +186,10 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       const prefAsks: unknown[][] = [];
       db.schedules.forEach((s, i) => {
         schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, i]);
-        (s.userIds || []).forEach((uid, j) => schedUsers.push([s.id, uid, j]));
+        (s.userIds || []).forEach((uid, j) => {
+          const v = s.personValues?.[uid];
+          schedUsers.push([s.id, uid, j, v?.requiredShifts ?? null, v?.shiftMaximum ?? null]);
+        });
         (s.shiftTypeIds || []).forEach((tid, j) => schedTypes.push([s.id, tid, j]));
         (s.assignments || []).forEach((a, j) => assignments.push([s.id, a.date, a.shiftTypeId, a.userId, j]));
         (s.unfilled || []).forEach((u, j) => unfilled.push([s.id, u.date, u.shiftTypeId, j]));
@@ -201,7 +204,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       });
       return [
         { table: 'schedules', columns: ['id', 'start_date', 'end_date', 'created_at', 'preference_median', 'position'], rows: schedules },
-        { table: 'schedule_users', columns: ['schedule_id', 'user_id', 'position'], rows: schedUsers },
+        { table: 'schedule_users', columns: ['schedule_id', 'user_id', 'position', 'required_shifts', 'max_shifts'], rows: schedUsers },
         { table: 'schedule_shift_types', columns: ['schedule_id', 'shift_type_id', 'position'], rows: schedTypes },
         { table: 'assignments', columns: ['schedule_id', 'date', 'shift_type_id', 'user_id', 'position'], rows: assignments },
         { table: 'schedule_unfilled', columns: ['schedule_id', 'date', 'shift_type_id', 'position'], rows: unfilled },
@@ -429,6 +432,9 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     endDate: r.end_date,
     userIds: (usersBySched.get(r.id) || []).map((x) => x.user_id),
     shiftTypeIds: (typesBySched.get(r.id) || []).map((x) => x.shift_type_id),
+    personValues: Object.fromEntries((usersBySched.get(r.id) || []).map((x) => [
+      x.user_id, { requiredShifts: x.required_shifts ?? null, shiftMaximum: x.max_shifts ?? null },
+    ])),
     assignments: (assignsBySched.get(r.id) || []).map((a) => ({ userId: a.user_id, date: a.date, shiftTypeId: a.shift_type_id })),
     unfilled: (unfilledBySched.get(r.id) || []).map((u) => ({ date: u.date, shiftTypeId: u.shift_type_id })),
     counts: recordOf(countsBySched.get(r.id) || [], (x) => x.shift_count),

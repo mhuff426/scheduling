@@ -15,7 +15,7 @@
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import type { Db, RoleTag, Schedule, User } from '../shared/types.js';
 import { getDbConfig } from './config.js';
-import { migrateLegacySettlement, type LegacySettlement } from '../shared/settlement.js';
+import { migrateLegacySettlement, usualValues, type LegacySettlement } from '../shared/settlement.js';
 
 // A schedule as it may be loaded from data saved before per-day vacation
 // years (#37): its settlement possibly still in the legacy shape.
@@ -126,6 +126,13 @@ export function normalizeDb(loaded: Db): Db {
     // Included shift types: a schedule from before they were chosen includes
     // every shift type (as the MySQL migration does).
     s.shiftTypeIds ??= loaded.shiftTypes.map((st) => st.id);
+    // Per-schedule required shifts and shift maximum (ADR 0006): a schedule
+    // from before them freezes each included person's values as they stand
+    // now (as the MySQL migration does). Only ever filled when absent, so a
+    // later roster change never reaches a schedule that has its own.
+    s.personValues ??= Object.fromEntries(
+      loaded.users.filter((u) => !s.userIds || s.userIds.includes(u.id)).map((u) => [u.id, usualValues(u)])
+    );
     const legacy: LegacySchedule = s;
     Object.assign(legacy, migrateLegacySettlement(legacy));
     delete legacy.vacationCharged;

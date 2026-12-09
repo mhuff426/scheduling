@@ -134,10 +134,14 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`position\` INT NOT NULL,
     UNIQUE KEY \`uq_schedules_start\` (\`start_date\`)
   ) ${TABLE_SUFFIX}`,
+  // An included person, with their required shifts and shift maximum for
+  // this schedule (ADR 0006; NULL = none).
   `CREATE TABLE IF NOT EXISTS \`schedule_users\` (
     \`schedule_id\` VARCHAR(64) NOT NULL,
     \`user_id\` VARCHAR(64) NOT NULL,
     \`position\` INT NOT NULL,
+    \`required_shifts\` INT NULL,
+    \`max_shifts\` INT NULL,
     PRIMARY KEY (\`schedule_id\`, \`user_id\`),
     FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
@@ -448,6 +452,49 @@ async function migrateIncludedShiftTypes(pool: Pool): Promise<void> {
   });
 }
 
+// The schedule_users updates ([required shifts, shift maximum, schedule,
+// person]) that give each included person their current usual values
+// (users.required_shifts / max_shifts_override); a person no longer in the
+// roster gets none. Pure, so it's testable without MySQL.
+type PersonValueRow = [number | null, number | null, string, string];
+export function schedulePersonValueRows(
+  scheduleUsers: { schedule_id: string; user_id: string }[],
+  users: { id: string; required_shifts: number | null; max_shifts_override: number | null }[]
+): PersonValueRow[] {
+  const byId = new Map(users.map((u) => [u.id, u]));
+  return scheduleUsers.map(({ schedule_id, user_id }) => {
+    const u = byId.get(user_id);
+    return [u?.required_shifts ?? null, u?.max_shifts_override || null, schedule_id, user_id];
+  });
+}
+
+// Per-schedule required shifts and shift maximum (#81, ADR 0006): every
+// schedule built before then freezes each included person's values as they
+// stand now, so its settlement doesn't move. Runs once, when the columns are
+// first added (they're added here, not in CREATE TABLE's existing-table skip).
+async function migratePersonValues(pool: Pool): Promise<void> {
+  if (await columnExists(pool, 'schedule_users', 'required_shifts')) return;
+  await pool.query('ALTER TABLE `schedule_users` ADD COLUMN `required_shifts` INT NULL, ADD COLUMN `max_shifts` INT NULL');
+  // DDL commits on its own: if the fill fails, drop the columns again so the
+  // next boot retries instead of leaving everyone with no values.
+  await inTransaction(pool, async (conn) => {
+    const [scheduleUsers] = await conn.query('SELECT `schedule_id`, `user_id` FROM `schedule_users`');
+    const [users] = await conn.query('SELECT `id`, `required_shifts`, `max_shifts_override` FROM `users`');
+    const rows = schedulePersonValueRows(
+      scheduleUsers as { schedule_id: string; user_id: string }[],
+      users as { id: string; required_shifts: number | null; max_shifts_override: number | null }[]
+    );
+    for (const row of rows) {
+      await conn.query(
+        'UPDATE `schedule_users` SET `required_shifts` = ?, `max_shifts` = ? WHERE `schedule_id` = ? AND `user_id` = ?', row
+      );
+    }
+  }).catch(async (e) => {
+    await pool.query('ALTER TABLE `schedule_users` DROP COLUMN `required_shifts`, DROP COLUMN `max_shifts`');
+    throw e;
+  });
+}
+
 async function ensureIndex(pool: Pool, table: string, index: string, ddl: string): Promise<void> {
   const [rows] = await pool.query(
     'SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1',
@@ -485,4 +532,5 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await migrateToVacationYears(pool);
   await migrateWeightToStandby(pool);
   await migrateIncludedShiftTypes(pool);
+  await migratePersonValues(pool);
 }

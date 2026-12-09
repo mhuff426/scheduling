@@ -4,7 +4,7 @@
 // can't drift apart. Each function takes only the slice of state it reads, so
 // the browser's per-tab data satisfies it.
 
-import type { Assignment, ExtraElection, ShiftType, User, VacationCharge } from './types.js';
+import type { Assignment, ExtraElection, PersonValues, ShiftType, User, VacationCharge } from './types.js';
 
 // The one counting rule: a shift counts toward required shifts and the shift
 // maximum when its shift type exists and isn't standby. Shifts of a deleted
@@ -56,6 +56,28 @@ export function requiredShifts(user: Pick<User, 'requiredShifts' | 'maxShiftsOve
 }
 
 type SettledPerson = Pick<User, 'id' | 'requiredShifts' | 'maxShiftsOverride'>;
+
+// A person as one schedule settles them: their required shifts and shift
+// maximum are the schedule's own copy (ADR 0006), never their usual values. A
+// person the schedule has no values for (not included) owes nothing and has
+// no maximum. Data predating per-schedule values has none at all and keeps
+// the person's own (loading fills them in, so this only covers hand-built
+// data). Every reader of required shifts or the shift maximum for a schedule
+// goes through here.
+export function personOnSchedule<P extends SettledPerson>(
+  schedule: { personValues?: Record<string, PersonValues> }, person: P
+): P {
+  const all = schedule.personValues;
+  if (!all) return person;
+  const v = all[person.id];
+  return { ...person, requiredShifts: v?.requiredShifts ?? null, maxShiftsOverride: v?.shiftMaximum ?? null };
+}
+
+// The values a new schedule starts from for a person: their usual required
+// shifts and shift maximum.
+export function usualValues(person: Pick<User, 'requiredShifts' | 'maxShiftsOverride'>): PersonValues {
+  return { requiredShifts: person.requiredShifts ?? null, shiftMaximum: person.maxShiftsOverride ?? null };
+}
 type SettledSchedule = { assignments: Assignment[]; vacationCharges?: VacationCharge[] };
 
 // The vacation year a day counts toward: currently its calendar year. The one
