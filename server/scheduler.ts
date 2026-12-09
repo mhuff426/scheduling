@@ -12,8 +12,8 @@
 //   3. "Preferred off" days are avoided when someone else can cover.
 //   4. Employees who asked for more than the minimum get extra shifts before
 //      employees who didn't ask.
-//   5. Overnight shifts are spread evenly, and overall load is balanced by
-//      weight (a shift's weight comes from its per-type setting; default 1).
+//   5. Overnight shifts are spread evenly, and counting shifts are balanced
+//      across people. Standby shifts rotate by who has held them least.
 //
 // All dates are wall-clock dates at the scheduled location; the server is
 // assumed to run in (or be configured for) that location's timezone.
@@ -21,7 +21,7 @@
 import { addDaysLocal } from '../shared/blocks.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
 import {
-  shiftWeight, isCountingShiftType, shiftMaximum, requiredShifts, shortfall, vacationCharged,
+  isCountingShiftType, shiftMaximum, requiredShifts, shortfall, vacationCharged,
   vacationYearOf, vacationYearsOf, yearBalance, shortfallCharges,
 } from '../shared/settlement.js';
 import type {
@@ -513,8 +513,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
     }
   }
 
-  const counts = gmap<number>(employees.map((u) => [u.id, 0]));
-  const loads = gmap<number>(employees.map((u) => [u.id, 0])); // weighted
+  const counts = gmap<number>(employees.map((u) => [u.id, 0])); // counting shifts
   const overnights = gmap<number>(employees.map((u) => [u.id, 0]));
   const held = gmap<Assignment[]>(employees.map((u) => [u.id, []])); // assignments per user
   const heldByDate = gmap<Get<Assignment>>(employees.map((u) => [u.id, gmap<Assignment>()])); // date -> assignment
@@ -545,9 +544,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   const give = (a: Assignment, u: User) => {
     a.userId = u.id;
     const st = shiftById[a.shiftTypeId];
-    const w = shiftWeight(st);
-    if (w > 0) counts.set(u.id, counts.get(u.id) + 1); // weight 0 doesn't count
-    loads.set(u.id, loads.get(u.id) + w);
+    if (isCountingShiftType(st)) counts.set(u.id, counts.get(u.id) + 1);
     if (isOvernight(st)) overnights.set(u.id, overnights.get(u.id) + 1);
     held.get(u.id).push(a);
     heldByDate.get(u.id).set(a.date, a);
@@ -559,9 +556,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   const take = (a: Assignment) => {
     const u = a.userId;
     const st = shiftById[a.shiftTypeId];
-    const w = shiftWeight(st);
-    if (w > 0) counts.set(u, counts.get(u) - 1);
-    loads.set(u, loads.get(u) - w);
+    if (isCountingShiftType(st)) counts.set(u, counts.get(u) - 1);
     if (isOvernight(st)) overnights.set(u, overnights.get(u) - 1);
     held.set(u, held.get(u).filter((x) => x !== a));
     heldByDate.get(u).delete(a.date);
@@ -690,10 +685,10 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
     }
     const slotOvernight = isOvernight(st);
     const grouped = isGrouped(st);
-    // Weight-0 (standby) slots invert the need-based tiers: people who still
-    // need counting shifts are *reserved* (standby would burn their day), and
+    // Standby slots invert the need-based tiers: people who still need
+    // counting shifts are *reserved* (standby would burn their day), and
     // standby duty rotates by who has done it least.
-    const slotCounts = shiftWeight(st) > 0;
+    const slotCounts = isCountingShiftType(st);
     const needDir = slotCounts ? 1 : -1;
     const { min: minRun, max: maxRun } = runBounds(st);
     // Per-candidate run signals. `sticky` = mid-run below the target (continue
@@ -760,8 +755,8 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
       if (A.stCnt !== B.stCnt) return A.stCnt - B.stCnt; // rotate standby duty
       if (slotOvernight && overnights.get(a.id) !== overnights.get(b.id))
         return overnights.get(a.id) - overnights.get(b.id);
-      if (slotCounts && loads.get(a.id) !== loads.get(b.id))
-        return loads.get(a.id) - loads.get(b.id);
+      if (slotCounts && counts.get(a.id) !== counts.get(b.id))
+        return counts.get(a.id) - counts.get(b.id);
       const ia = (employees.indexOf(a) + rotation) % employees.length;
       const ib = (employees.indexOf(b) + rotation) % employees.length;
       return ia - ib;
@@ -838,8 +833,8 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
       .filter(
         (a) =>
           a.userId !== u.id &&
-          // Moving a weight-0 (standby) shift can't raise anyone's count.
-          shiftWeight(shiftById[a.shiftTypeId]) > 0 &&
+          // Moving a standby shift can't raise anyone's count.
+          isCountingShiftType(shiftById[a.shiftTypeId]) &&
           counts.get(a.userId) > effMin.get(a.userId) &&
           eligible(u, a.date, shiftById[a.shiftTypeId])
       )
@@ -853,7 +848,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
         const boundA = atRunBoundary(a) ? 0 : 1;
         const boundB = atRunBoundary(b) ? 0 : 1;
         if (boundA !== boundB) return boundA - boundB;
-        return loads.get(b.userId) - loads.get(a.userId);
+        return counts.get(b.userId) - counts.get(a.userId);
       });
     if (donatable.length === 0) return false;
     const a = donatable[0];
@@ -897,9 +892,9 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
     // Protected days (a modest asker's genuine preferred-off day, worked
     // anyway) are never eligible at all — not merely deprioritized — per the
     // "may NEVER be taken" rule. Everything else sorts run-boundary first,
-    // then donor load DESC.
+    // then donor counting shifts DESC.
     //
-    // Cheap checks (identity/weight/visited/protection) and the sort run over
+    // Cheap checks (identity/standby/visited/protection) and the sort run over
     // the full assignment list first; `eligible` — which walks rest-rule
     // math per candidate — only runs against the already-best-ordered
     // prefix, stopping as soon as the fan-out cap is filled. Checking
@@ -910,7 +905,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
       .filter(
         (a) =>
           a.userId !== p.id &&
-          shiftWeight(shiftById[a.shiftTypeId]) > 0 &&
+          isCountingShiftType(shiftById[a.shiftTypeId]) &&
           !visited.has(`${a.date}|${a.shiftTypeId}`) &&
           !isProtected(a.userId, a.date)
       )
@@ -918,7 +913,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
         const boundA = atRunBoundary(a) ? 0 : 1;
         const boundB = atRunBoundary(b) ? 0 : 1;
         if (boundA !== boundB) return boundA - boundB;
-        return loads.get(b.userId) - loads.get(a.userId);
+        return counts.get(b.userId) - counts.get(a.userId);
       });
     const candidates: Assignment[] = [];
     for (const a of ranked) {

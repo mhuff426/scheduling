@@ -443,20 +443,27 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   assert.strictEqual(r.unfilled.length, 2, 'the other 2 work slots go open');
 }
 
-// ---- custom weights steer load balancing
+// ---- workload balances on counting shifts, whatever the shift type
 {
+  // A heavy-looking type is still just one counting shift: holding it doesn't
+  // earn its holder fewer of the other shifts.
   const heavy: ShiftType = { id: 'hv', name: 'Heavy', startTime: '08:00', endTime: '16:00', frequency: 'weekly', dayOfWeek: 1, staffRequired: 1, weight: 3 };
   const light: ShiftType = { id: 'lt', name: 'Light', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 };
-  // 2026-06-01 is a Monday: 1 heavy (weight 3) + 7 light (weight 1) over a week.
+  // 2026-06-01 is a Monday: 1 heavy + 7 light = 8 counting shifts over a week.
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [heavy, light]);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
-  const heavyUser = r.assignments.find((a) => a.shiftTypeId === 'hv')!.userId;
-  const lightOfHeavyUser = r.assignments.filter((a) => a.shiftTypeId === 'lt' && a.userId === heavyUser).length;
-  const lightOfOther = 7 - lightOfHeavyUser;
-  assert.ok(
-    lightOfOther - lightOfHeavyUser >= 2,
-    `heavy-shift holder should get fewer light shifts (got ${lightOfHeavyUser} vs ${lightOfOther})`
-  );
+  assert.deepStrictEqual(r.counts, { a: 4, b: 4 }, 'counting shifts split evenly');
+}
+
+// ---- standby duty rotates by who has held it least
+{
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, weight: 0 };
+  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 };
+  const ids = ['a', 'b', 'c', 'd'];
+  const db = mkDb(ids.map((id) => mkUser(id, id.toUpperCase())), [work, standby]);
+  const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-08' });
+  const standbyOf = (uid: string) => r.assignments.filter((a) => a.shiftTypeId === 'sb' && a.userId === uid).length;
+  assert.deepStrictEqual(ids.map(standbyOf), [2, 2, 2, 2], '8 standby days shared evenly across 4 people');
 }
 
 // ===== run fairness across shift-type list positions =====
