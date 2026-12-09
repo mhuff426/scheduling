@@ -1,8 +1,9 @@
 // Smoke test: tsx server/shiftTypes.test.ts
 import assert from 'assert';
 import { createShiftType, editShiftType, deleteShiftType } from './shiftTypes.js';
+import { generateSchedule } from './scheduler.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
-import type { Db, ShiftType, User } from '../shared/types.js';
+import type { Db, Schedule, ShiftType, User } from '../shared/types.js';
 
 const TODAY = '2050-01-01';
 const mkUser = (id: string, roles: string[]): User => ({ id, name: id, roles, vacationDays: 10, color: '#888' });
@@ -108,6 +109,81 @@ const valid = { name: '  Night  ', startTime: '22:00', endTime: '06:00' };
     { reason: 'invalid', message: 'Shift name is required.' });
   assert.deepEqual(refusal(editShiftType(db, as(db, 'emp'), { ...valid, id: 'day' })),
     { reason: 'forbidden', message: 'Admin access required.' });
+}
+
+// ---- standby is locked once the shift type is scheduled (ADR 0005) ----
+const backup = (): ShiftType => ({ ...day(), id: 'backup', name: 'Backup', standby: true });
+const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule['unfilled'] = []): Schedule => ({
+  id: 'sch-1', startDate: '2026-06-01', endDate: '2026-06-07', userIds: ['emp'], createdAt: '2026-05-01T00:00:00Z',
+  assignments, unfilled,
+});
+{
+  // Someone holds a Backup shift in a saved schedule: changing standby is
+  // refused, and the shift type is unchanged.
+  const db = mkDb();
+  db.shiftTypes.push(backup());
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'backup', userId: 'emp' }]));
+  const before = structuredClone(db.shiftTypes);
+  assert.deepEqual(refusal(editShiftType(db, as(db, 'admin'), { ...valid, id: 'backup', standby: false })),
+    { reason: 'conflict', message: 'Backup is already scheduled; make a new shift type to change standby.' });
+  assert.deepEqual(db.shiftTypes, before, 'a refused edit leaves the shift type unchanged');
+  // The same holds the other way: a counting type can't become standby.
+  db.schedules[0].assignments.push({ date: '2026-06-03', shiftTypeId: 'day', userId: 'emp' });
+  assert.deepEqual(refusal(editShiftType(db, as(db, 'admin'), { ...valid, id: 'day', name: 'Day', standby: true })),
+    { reason: 'conflict', message: 'Day is already scheduled; make a new shift type to change standby.' });
+  assert.equal(db.shiftTypes[0].standby, false);
+}
+{
+  // Through the adapter: refused with 409 conflict and rolled back.
+  let db = mkDb();
+  db.shiftTypes.push(backup());
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'backup', userId: 'emp' }]));
+  const mutate: Mutate = async (fn) => { const draft = structuredClone(db); const r = await fn(draft); db = draft; return r; };
+  const res = await runCommand(mutate, 'admin', TODAY, (d, ctx) =>
+    editShiftType(d, ctx, { ...valid, id: 'backup', standby: false }));
+  assert.equal(res.status, 409);
+  assert.deepEqual(res.body, { error: 'Backup is already scheduled; make a new shift type to change standby.', code: 'conflict' });
+  assert.equal(db.shiftTypes[1].name, 'Backup');
+  assert.equal(db.shiftTypes[1].standby, true);
+}
+{
+  // Not scheduled yet: standby changes freely on a type that was never
+  // scheduled, one with only unfilled slots, and one held only in a generated
+  // schedule that hasn't been saved.
+  const db = mkDb();
+  db.shiftTypes.push(backup());
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'backup', standby: false })).standby, false,
+    'never scheduled');
+
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'day', userId: 'emp' }],
+    [{ date: '2026-06-02', shiftTypeId: 'backup' }]));
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'backup', standby: true })).standby, true,
+    'only unfilled slots');
+
+  db.schedules = [];
+  const unsaved = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+  assert.ok(unsaved.assignments.some((a) => a.shiftTypeId === 'backup'), 'the generated schedule holds a Backup shift');
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'backup', standby: false })).standby, false,
+    'only in an unsaved generated schedule');
+}
+{
+  // Every other field stays editable on a scheduled type while standby is
+  // left as it is: rename, retime, staffing, runs, allowed roles.
+  const db = mkDb();
+  db.shiftTypes.push(backup());
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'backup', userId: 'emp' }]));
+  const st = value(editShiftType(db, as(db, 'admin'), {
+    id: 'backup', name: 'On call', startTime: '20:00', endTime: '04:00', frequency: 'weekly', dayOfWeek: 2,
+    staffRequired: 2, minRun: 2, maxRun: 4, allowedRoles: ['role-a'], standby: true,
+  }));
+  assert.deepEqual(
+    { name: st.name, startTime: st.startTime, endTime: st.endTime, frequency: st.frequency, dayOfWeek: st.dayOfWeek,
+      staffRequired: st.staffRequired, minRun: st.minRun, maxRun: st.maxRun, allowedRoles: st.allowedRoles, standby: st.standby },
+    { name: 'On call', startTime: '20:00', endTime: '04:00', frequency: 'weekly', dayOfWeek: 2,
+      staffRequired: 2, minRun: 2, maxRun: 4, allowedRoles: ['role-a'], standby: true });
+  // A scheduled counting type renames fine too.
+  db.schedules[0].assignments.push({ date: '2026-06-03', shiftTypeId: 'day', userId: 'emp' });
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'day', standby: false })).name, 'Night');
 }
 
 // ---- delete ----
