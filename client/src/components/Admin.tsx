@@ -6,8 +6,9 @@ import RoleMultiSelect from './RoleMultiSelect';
 import BuildScheduleModal from './BuildScheduleModal';
 import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
+import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
-import type { AppState, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
+import type { AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 interface Props { db: AppState; act: Act; }
@@ -762,6 +763,12 @@ function RolesManager({ db, act }: Props) {
 function GenerateSchedule({ db, act }: Props) {
   const cadence = db.settings.cadence;
   const [building, setBuilding] = useState(false);
+  // The schedule being rebuilt, as it was when Rebuild was pressed.
+  const [rebuilding, setRebuilding] = useState<Schedule | null>(null);
+  const today = todayYmd();
+  const upcoming = db.schedules
+    .filter((s) => !blockHasStarted(s, today))
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
 
   return (
     <AdminSection id="generate" title="✨ Generate Schedule">
@@ -779,11 +786,32 @@ function GenerateSchedule({ db, act }: Props) {
       {db.schedules.length > 0 && (
         <p className="muted small">{db.schedules.length} schedule{db.schedules.length > 1 ? 's' : ''} created so far — view them on the Schedule tab.</p>
       )}
+      {upcoming.length > 0 && (
+        <>
+          <h3>Upcoming schedules</h3>
+          <ul className="rebuild-list">
+            {upcoming.map((s) => (
+              <li key={s.id} data-schedule={s.id}>
+                <span>
+                  {prettyDate(s.startDate)} → {prettyDate(s.endDate)}
+                  <span className="muted small">
+                    {' · '}{s.unfilled.length === 0 ? 'fully staffed' : `${s.unfilled.length} open shift${s.unfilled.length === 1 ? '' : 's'}`}
+                  </span>
+                </span>
+                <button className="btn sm" type="button" onClick={() => setRebuilding(s)}>Rebuild</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {/* Mounted only while open, so closing the modal discards its draft. */}
       {building && cadence && (
         <BuildScheduleModal
           db={db} act={act} blocks={upcomingBlocks(cadence, todayYmd(), 5)} onClose={() => setBuilding(false)}
         />
+      )}
+      {rebuilding && (
+        <BuildScheduleModal db={db} act={act} rebuild={rebuilding} onClose={() => setRebuilding(null)} />
       )}
     </AdminSection>
   );
