@@ -29,8 +29,29 @@ no passwords). Admins see the extra Admin tab.
   weekday), and headcount per occurrence. Overnight shifts (end ≤ start) roll to the next day.
 - **Roster** — add employees and set each person's vacation days per year (editable inline).
 - **Settings** — the maximum number of people who may take vacation on the same day.
-- **Generate Schedule** — **Build schedule** opens a step-by-step modal: pick a schedule block and
-  the shift types it includes, then who is included, then confirm and Run.
+- **Generate Schedule** — **Build schedule** opens a four-step modal (Back/Next keep what you
+  entered; closing it discards everything; nothing is saved until Run):
+  1. **Block and shift types** — a block from the selectable window (the current block and the
+     next four; blocks that already have a schedule say "already built — use Rebuild") and the
+     shift types this schedule includes (all checked to start). A left-out type has no shifts in it.
+  2. **People** — who is included (everyone to start; unchecked rows are muted). Each row shows the
+     person's away time overlapping the block (memo as a tooltip; flagged "Away entire block") and
+     their **Required** and **Max** for this schedule, starting from their usual values in the
+     Roster. Blank Required = no requirement, blank (or 0) Max = no maximum. A changed value is
+     marked "changed (usual: N)" with a reset; it applies to this schedule only.
+  3. **Contractor shifts** — a calendar of the block listing every seat; mark the seats contractors
+     cover (each with an optional name, shown as "Contractor" when blank). The generator leaves
+     them alone.
+  4. **Confirmation** — a summary of the above, a warning when there are fewer counting seats to
+     fill than everyone's required shifts (Run stays enabled), and **Run**.
+
+  Below it, **Upcoming schedules** lists schedules whose block hasn't started, each with
+  **Rebuild**: the same modal, pre-filled from that schedule (its shift types, people, Required/Max
+  and contractor shifts) on its fixed block. Shift types and people added since start unchecked;
+  anything that no longer fits is dropped with a notice. The confirmation lists what the rebuild
+  discards (trades, extra-day elections, giveaway vacation charges) and waits for "I understand".
+  Run replaces the schedule in one step; it is refused if the schedule changed while the modal was
+  open (your entries are kept, with a notice of what changed, so you can review and run again).
 
 **My Time Off tab** — click days on the calendar to tag them:
 - 🏖️ **Vacation** — you absolutely cannot work. Spends one of your yearly vacation days and is
@@ -40,15 +61,18 @@ no passwords). Admins see the extra Admin tab.
 
 **Schedule tab** — month calendar color-coded by employee, a per-person list view, and
 "Add my shifts to calendar" which downloads an `.ics` file you can import into Google
-Calendar (Settings → Import & export) or Apple Calendar (File → Import).
+Calendar (Settings → Import & export) or Apple Calendar (File → Import). It shows only the
+shift types a schedule includes. Contractor shifts appear to everyone as tinted chips labelled
+with the contractor's name (or "Contractor"); they are never open shifts, never offered in trades,
+and never count toward anyone's required shifts or settlement.
 
 ## Scheduling rules
 
 Hard constraints: vacation days are never scheduled over; nobody works more than one shift per
 day; at least 8 hours of rest between shifts (no "clopening"); nobody exceeds their personal
 consecutive-overnight cap (counting all overnight types together, set on My Requests); nobody
-exceeds their maximum shifts for the block — the block-wide max set when generating, or the
-per-employee "Max / block" override in the Roster, which wins. A cap below someone's minimum
+exceeds their shift maximum for the schedule — the Max set for them when building it, which
+starts from their usual "Max / block" in the Roster (ADR 0006). A cap below someone's minimum
 lowers their minimum (the ceiling is hard, the floor is a goal); slots nobody can legally take
 go open. Soft goals, in priority order:
 fill every slot → get everyone to their personal minimum (the schedule minimum reduced by their
@@ -65,7 +89,9 @@ A rotation record persists
 across schedules so tie-breaks don't always favor the same people.
 
 Unfillable shifts appear as red OPEN chips on the calendar and as warnings — a hiring signal.
-Admins can click any chip to reassign a shift or fill an open one (hard rules still apply).
+Admins can click any chip to reassign a shift or fill an open one (hard rules still apply). The
+reassign picker also offers **Contractor…** (with an optional name) on an open or assigned seat,
+and **Release to open** or a person on a contractor shift.
 Employees can request a desired shift count per block on the My Requests page.
 
 ## Shift runs (keeping people on a shift several days running)
