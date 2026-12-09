@@ -175,6 +175,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
     case 'schedules': {
       const schedules: unknown[][] = [];
       const schedUsers: unknown[][] = [];
+      const schedTypes: unknown[][] = [];
       const assignments: unknown[][] = [];
       const unfilled: unknown[][] = [];
       const counts: unknown[][] = [];
@@ -186,6 +187,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       db.schedules.forEach((s, i) => {
         schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, i]);
         (s.userIds || []).forEach((uid, j) => schedUsers.push([s.id, uid, j]));
+        (s.shiftTypeIds || []).forEach((tid, j) => schedTypes.push([s.id, tid, j]));
         (s.assignments || []).forEach((a, j) => assignments.push([s.id, a.date, a.shiftTypeId, a.userId, j]));
         (s.unfilled || []).forEach((u, j) => unfilled.push([s.id, u.date, u.shiftTypeId, j]));
         for (const [uid, n] of Object.entries(s.counts || {})) counts.push([s.id, uid, n]);
@@ -200,6 +202,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       return [
         { table: 'schedules', columns: ['id', 'start_date', 'end_date', 'created_at', 'preference_median', 'position'], rows: schedules },
         { table: 'schedule_users', columns: ['schedule_id', 'user_id', 'position'], rows: schedUsers },
+        { table: 'schedule_shift_types', columns: ['schedule_id', 'shift_type_id', 'position'], rows: schedTypes },
         { table: 'assignments', columns: ['schedule_id', 'date', 'shift_type_id', 'user_id', 'position'], rows: assignments },
         { table: 'schedule_unfilled', columns: ['schedule_id', 'date', 'shift_type_id', 'position'], rows: unfilled },
         { table: 'schedule_counts', columns: ['schedule_id', 'user_id', 'shift_count'], rows: counts },
@@ -319,7 +322,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     userRows, userRoleRows, roleRows, shiftTypeRows, allowedRoleRows, timeOffRows,
     awayRows, holidayRows, scheduleRows, schedUserRows, assignmentRows, unfilledRows,
     countRows, warningRows, vacChargeRows, electionRows, electionVacationRows, prefAskRows,
-    tradeRows, responseRows, notificationRows,
+    tradeRows, responseRows, notificationRows, schedTypeRows,
   ] = await Promise.all([
     all(conn, 'users'), all(conn, 'user_roles'), all(conn, 'roles'),
     all(conn, 'shift_types'), all(conn, 'shift_type_allowed_roles'), all(conn, 'time_off'),
@@ -331,6 +334,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     all(conn, 'schedule_election_vacation', '`schedule_id`, `user_id`, `year`'),
     all(conn, 'schedule_preference_asks', '`schedule_id`, `user_id`'),
     all(conn, 'trades'), all(conn, 'trade_responses'), all(conn, 'notifications'),
+    all(conn, 'schedule_shift_types'),
   ]);
 
   const s = settingsRows[0];
@@ -405,6 +409,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
   });
 
   const usersBySched = groupBy(schedUserRows, 'schedule_id');
+  const typesBySched = groupBy(schedTypeRows, 'schedule_id');
   const assignsBySched = groupBy(assignmentRows, 'schedule_id');
   const unfilledBySched = groupBy(unfilledRows, 'schedule_id');
   const countsBySched = groupBy(countRows, 'schedule_id');
@@ -423,6 +428,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     startDate: r.start_date,
     endDate: r.end_date,
     userIds: (usersBySched.get(r.id) || []).map((x) => x.user_id),
+    shiftTypeIds: (typesBySched.get(r.id) || []).map((x) => x.shift_type_id),
     assignments: (assignsBySched.get(r.id) || []).map((a) => ({ userId: a.user_id, date: a.date, shiftTypeId: a.shift_type_id })),
     unfilled: (unfilledBySched.get(r.id) || []).map((u) => ({ date: u.date, shiftTypeId: u.shift_type_id })),
     counts: recordOf(countsBySched.get(r.id) || [], (x) => x.shift_count),

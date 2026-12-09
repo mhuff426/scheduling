@@ -7,7 +7,7 @@
 // refusal rolls it back.
 
 import { newId } from './db.js';
-import { generateSchedule, summarizeSchedule } from './scheduler.js';
+import { generateSchedule, includedShiftTypes, summarizeSchedule } from './scheduler.js';
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome } from './outcome.js';
 import { blockRange, currentBlockIndex } from '../shared/blocks.js';
@@ -16,15 +16,27 @@ import type { Db, Schedule } from '../shared/types.js';
 // How many blocks the selectable window offers: the current one and the next 4.
 const SELECTABLE_BLOCKS = 5;
 
+// One included person in a Build: who. (Later: their required shifts and
+// shift maximum for this schedule.)
+export interface BuildPerson {
+  userId: string;
+}
+
+// What the build-schedule modal sends on Run. Unknown-typed because it comes
+// off the wire; buildSchedule validates every part.
+export interface BuildInput {
+  blockIndex: unknown;
+  shiftTypeIds: unknown; // the included shift types' ids
+  people: unknown;       // BuildPerson[]: the included people
+}
+
 /**
  * Builds the schedule for schedule block `blockIndex`, which must be in the
- * selectable window and not already have a schedule. `userIds` picks who is
- * included (everyone when absent; unknown ids dropped). Moves the rotation
- * cursor forward.
+ * selectable window and not already have a schedule, with the included shift
+ * types and people (each listed at least once, all existing). Moves the
+ * rotation cursor forward.
  */
-export function buildSchedule(
-  db: Db, { actor, today }: CommandContext, input: { blockIndex: unknown; userIds?: unknown }
-): Outcome<Schedule> {
+export function buildSchedule(db: Db, { actor, today }: CommandContext, input: BuildInput): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
   if (no) return no;
   const cadence = db.settings.cadence;
@@ -42,16 +54,24 @@ export function buildSchedule(
   if (db.schedules.some((s) => s.startDate === startDate))
     return refuse('invalid', 'A schedule for this block already exists — delete it first to regenerate.');
 
-  const requested = Array.isArray(input.userIds) ? (input.userIds as string[]) : null;
-  const userIds = (requested || db.users.map((u) => u.id)).filter((id) => db.users.some((u) => u.id === id));
-  if (userIds.length === 0) return refuse('invalid', 'Include at least one person in the block.');
+  const { shiftTypeIds: typesIn, people } = input;
+  if (!Array.isArray(typesIn) || typesIn.length === 0) return refuse('invalid', 'Include at least one shift type.');
+  if (!typesIn.every((id) => db.shiftTypes.some((s) => s.id === id)))
+    return refuse('invalid', 'A shift type in this schedule no longer exists.');
+  const shiftTypeIds = [...new Set(typesIn as string[])];
+  if (!Array.isArray(people) || people.length === 0) return refuse('invalid', 'Include at least one person in the block.');
+  const isPerson = (p: unknown): p is BuildPerson =>
+    !!p && typeof p === 'object' && db.users.some((u) => u.id === (p as BuildPerson).userId);
+  if (!people.every(isPerson)) return refuse('invalid', 'A person in this schedule no longer exists.');
+  const userIds = [...new Set(people.map((p) => p.userId))];
 
-  const { nextRotationCursor, ...result } = generateSchedule(db, { startDate, endDate, userIds });
+  const { nextRotationCursor, ...result } = generateSchedule(db, { startDate, endDate, userIds, shiftTypeIds });
   const schedule: Schedule = {
     id: newId('sch'),
     startDate,
     endDate,
     userIds,
+    shiftTypeIds,
     createdAt: new Date().toISOString(),
     extraElections: {},
     ...result,
@@ -85,6 +105,8 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
   const { date, shiftTypeId, fromUserId, toUserId } = input;
   const confirmedWarnings = parseConfirmedWarnings(input.confirmedWarnings);
   if (!db.shiftTypes.some((s) => s.id === shiftTypeId)) return refuse('invalid', 'Shift type no longer exists.');
+  if (!includedShiftTypes(db, schedule).some((s) => s.id === shiftTypeId))
+    return refuse('invalid', "That shift type isn't included in this schedule.");
 
   if (toUserId) {
     const to = db.users.find((u) => u.id === toUserId);

@@ -148,14 +148,29 @@ export function buildSlots(shiftTypes: ShiftType[], startDate: string, endDate: 
   return slots;
 }
 
-// The slots a schedule over this range has: every due shift, except on
-// non-workable holidays (the org is closed: no shifts that day). Holidays
-// recur, so each rule resolves to concrete dates within the range.
-export function scheduleSlots(db: Pick<Db, 'shiftTypes' | 'holidays'>, startDate: string, endDate: string): Slot[] {
+// A schedule's included shift types, in shift-type definition order (data
+// predating the field includes every shift type).
+export function includedShiftTypes(
+  db: Pick<Db, 'shiftTypes'>, schedule: { shiftTypeIds?: string[] | null }
+): ShiftType[] {
+  const ids = schedule.shiftTypeIds;
+  if (!Array.isArray(ids)) return db.shiftTypes;
+  return db.shiftTypes.filter((s) => ids.includes(s.id));
+}
+
+// The slots a schedule over this range has: every due shift of its included
+// shift types, except on non-workable holidays (the org is closed: no shifts
+// that day). Holidays recur, so each rule resolves to concrete dates within
+// the range.
+export function scheduleSlots(
+  db: Pick<Db, 'shiftTypes' | 'holidays'>,
+  schedule: { startDate: string; endDate: string; shiftTypeIds?: string[] | null }
+): Slot[] {
+  const { startDate, endDate } = schedule;
   const closedHolidays = new Set(
     holidayDatesInRange((db.holidays || []).filter((h) => !h.workable), startDate, endDate).map((o) => o.date)
   );
-  return buildSlots(db.shiftTypes, startDate, endDate).filter((s) => !closedHolidays.has(s.date));
+  return buildSlots(includedShiftTypes(db, schedule), startDate, endDate).filter((s) => !closedHolidays.has(s.date));
 }
 
 // Users the admin marked as schedulable for this block (older schedules
@@ -348,7 +363,7 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
       `Open shift: ${st ? st.name : slot.shiftTypeId} on ${slot.date} — no one available. Consider outside help or reassigning.`
     );
   }
-  const shiftDates = new Set(scheduleSlots(db, schedule.startDate, schedule.endDate).map((s) => s.date));
+  const shiftDates = new Set(scheduleSlots(db, schedule).map((s) => s.date));
   for (const u of includedUsers(db, schedule)) {
     // A shift ceiling below someone's minimum lowers their minimum — the cap
     // is a hard rule, so don't warn about a floor they aren't allowed to reach.
@@ -434,10 +449,13 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
   return { counts, warnings };
 }
 
-export function generateSchedule(db: Db, { startDate, endDate, userIds }: { startDate: string; endDate: string; userIds?: string[] }) {
+export function generateSchedule(
+  db: Db, { startDate, endDate, userIds, shiftTypeIds }: { startDate: string; endDate: string; userIds?: string[]; shiftTypeIds?: string[] }
+) {
   const employees = includedUsers(db, { userIds });
   const shiftById = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
-  const slots = scheduleSlots(db, startDate, endDate);
+  const shiftTypes = includedShiftTypes(db, { shiftTypeIds });
+  const slots = scheduleSlots(db, { startDate, endDate, shiftTypeIds });
 
   // Slots are processed one day at a time; the order *within* each day is
   // decided per-day, by run urgency, just before that day is filled (see the
@@ -448,7 +466,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
     if (!slotsByDate.has(slot.date)) slotsByDate.set(slot.date, []);
     slotsByDate.get(slot.date).push(slot);
   }
-  const typeIndex: Record<string, number> = Object.fromEntries(db.shiftTypes.map((s, i) => [s.id, i]));
+  const typeIndex: Record<string, number> = Object.fromEntries(shiftTypes.map((s, i) => [s.id, i]));
 
   // Affordability check, per vacation year: when someone's must-off days in
   // this block falling in one vacation year outnumber that year's balance,
@@ -773,12 +791,12 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   // then ungrouped types. A run continuation therefore always claims its
   // holder before any other type can poach them. Ties within a class rotate
   // daily so list position never decides who goes first long-term.
-  const nTypes = Math.max(1, db.shiftTypes.length);
+  const nTypes = Math.max(1, shiftTypes.length);
   const dayIndexOf = (date: string) =>
     Math.round((new Date(date + 'T00:00:00').getTime() - new Date(startDate + 'T00:00:00').getTime()) / 86400000);
   for (const [date, daySlots] of slotsByDate) {
     const urgency: Record<string, number> = {};
-    for (const t of db.shiftTypes) {
+    for (const t of shiftTypes) {
       if (!isGrouped(t)) { urgency[t.id] = 3; continue; }
       const { min, max } = runBounds(t);
       let best = 2; // no continuable run -> a new run starts today
@@ -1050,7 +1068,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   }
 
   const draft: ScheduleDraft = {
-    startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id),
+    startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id), shiftTypeIds,
     assignments, unfilled, vacationCharges,
   };
   const { counts: finalCounts, warnings } = summarizeSchedule(db, draft);

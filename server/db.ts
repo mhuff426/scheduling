@@ -123,6 +123,9 @@ export function normalizeDb(loaded: Db): Db {
   // Per-day vacation years: legacy per-schedule charge counts become dated
   // `legacy` charges, and elected vacation moves to the start year.
   for (const s of loaded.schedules || []) {
+    // Included shift types: a schedule from before they were chosen includes
+    // every shift type (as the MySQL migration does).
+    s.shiftTypeIds ??= loaded.shiftTypes.map((st) => st.id);
     const legacy: LegacySchedule = s;
     Object.assign(legacy, migrateLegacySettlement(legacy));
     delete legacy.vacationCharged;

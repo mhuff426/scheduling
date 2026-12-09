@@ -3,7 +3,7 @@
 // (migrateToVacationYears) writes, and the weight-to-standby mapping the
 // shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { legacySettlementRows, standbyFromWeight } from './schema.js';
+import { includedShiftTypeRows, legacySettlementRows, standbyFromWeight } from './schema.js';
 import { vacationYearOf } from '../shared/settlement.js';
 
 // ---- per-day vacation years migration: no year balance changes for a New-Year-spanning schedule
@@ -53,6 +53,25 @@ import { vacationYearOf } from '../shared/settlement.js';
   assert.strictEqual(standbyFromWeight(null), false, 'blank (automatic) weight = counting');
   assert.strictEqual(standbyFromWeight(1), false, 'weight 1 = counting');
   assert.strictEqual(standbyFromWeight(2.5), false, 'any other positive weight = counting');
+}
+
+// ---- included shift types migration: existing schedules include every shift
+// type that exists at migration, in definition order; schedules that already
+// have included shift types are left alone (so a rerun adds nothing)
+{
+  const schedules = [{ id: 'sch-old' }, { id: 'sch-new' }, { id: 'sch-older' }];
+  const shiftTypes = [{ id: 'day' }, { id: 'night' }, { id: 'standby' }]; // ordered by position
+  const existing = [{ schedule_id: 'sch-new' }];
+  assert.deepStrictEqual(includedShiftTypeRows(schedules, existing, shiftTypes), [
+    ['sch-old', 'day', 0], ['sch-old', 'night', 1], ['sch-old', 'standby', 2],
+    ['sch-older', 'day', 0], ['sch-older', 'night', 1], ['sch-older', 'standby', 2],
+  ]);
+  assert.deepStrictEqual(
+    includedShiftTypeRows(schedules, [{ schedule_id: 'sch-old' }, { schedule_id: 'sch-new' }, { schedule_id: 'sch-older' }], shiftTypes),
+    [],
+    'nothing left to migrate'
+  );
+  assert.deepStrictEqual(includedShiftTypeRows([], [], shiftTypes), [], 'no schedules');
 }
 
 console.log('All schema tests passed.');

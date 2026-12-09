@@ -154,6 +154,10 @@ export interface ScheduleDraft {
   startDate: string;
   endDate: string;
   userIds: string[];
+  // The schedule's included shift types (GLOSSARY.md): a shift type left out
+  // has no shifts in it. Absent only on data predating the field, read as
+  // every shift type (see includedShiftTypes).
+  shiftTypeIds?: string[];
   assignments: Assignment[];
   unfilled: Slot[];
   counts?: Record<string, number>;
