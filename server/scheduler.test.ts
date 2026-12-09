@@ -1,7 +1,8 @@
 // Smoke test: tsx server/scheduler.test.ts
 import assert from 'assert';
+import { buildSlots } from '../shared/slots.js';
 import {
-  generateSchedule, buildSlots,
+  generateSchedule,
   computeCaps, preferenceStandings, DEMOTED_CLAIM,
   isGrouped, runBounds, effectiveMaximums,
   recoveryNeed, effectiveMinimums,
