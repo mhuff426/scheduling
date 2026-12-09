@@ -100,16 +100,21 @@ test('blank Required clears back to no floor (placeholder dash) after reload', a
   await expect(requiredInput(firstRosterRow(page))).toHaveValue('');
 });
 
-test('Generate-Schedule form has no global min/max shift inputs', async ({ page }) => {
+test('Build-schedule modal has no global min/max shift inputs', async ({ page, request }) => {
+  const d = new Date();
+  const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const cadence = { anchorDate: today, lengthUnit: 'weeks', lengthValue: 2 };
+  await request.post('/api/test/reset', { data: { ...SEED, settings: { ...SEED.settings, cadence } } });
   await gotoAdmin(page);
-  const gen = generateCard(page);
-  await expect(gen).toBeVisible();
+  await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
+  const modal = page.getByRole('dialog', { name: 'Build schedule' });
   // The old global generation inputs are gone — they were replaced by the
   // per-employee Required/Max columns in the roster.
-  await expect(gen.locator('label', { hasText: 'Minimum shifts per employee' })).toHaveCount(0);
-  await expect(gen.locator('label', { hasText: 'Maximum shifts per employee' })).toHaveCount(0);
-  await expect(gen.locator('label', { hasText: /Minimum shifts/ })).toHaveCount(0);
-  await expect(gen.locator('label', { hasText: /Maximum shifts/ })).toHaveCount(0);
+  for (let step = 0; step < 3; step++) {
+    await expect(modal.locator('label', { hasText: /Minimum shifts/ })).toHaveCount(0);
+    await expect(modal.locator('label', { hasText: /Maximum shifts/ })).toHaveCount(0);
+    if (step < 2) await modal.getByRole('button', { name: 'Next' }).click();
+  }
 });
 
 test('employee Time-Off screen no longer shows the old "desired shifts" input', async ({ page }) => {

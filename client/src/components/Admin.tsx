@@ -3,6 +3,7 @@ import { api } from '../api';
 import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, upcomingBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
 import RoleMultiSelect from './RoleMultiSelect';
+import BuildScheduleModal from './BuildScheduleModal';
 import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { versionOf, settingsVersion } from '../versions';
@@ -760,77 +761,28 @@ function RolesManager({ db, act }: Props) {
 
 function GenerateSchedule({ db, act }: Props) {
   const cadence = db.settings.cadence;
-  const blocks = cadence ? upcomingBlocks(cadence, todayYmd(), 5) : [];
-  const [form, setForm] = useState<any>(() => ({
-    blockIndex: blocks.length > 0 ? blocks[0].index : 0,
-  }));
-  const set = (k: string) => (e: any) => setForm((prev: any) => ({ ...prev, [k]: e.target.value }));
-  const [busy, setBusy] = useState(false);
-  // Everyone is in the block by default; the admin unchecks people (any role,
-  // manager included) who shouldn't be scheduled.
-  const [included, setIncluded] = useState(() => new Set<string>(db.users.map((u) => u.id)));
-  const toggle = (id: string) => {
-    const next = new Set(included);
-    next.has(id) ? next.delete(id) : next.add(id);
-    setIncluded(next);
-  };
-
-  const submit = async (e: any) => {
-    e.preventDefault();
-    setBusy(true);
-    await act(() => api.createSchedule({
-      blockIndex: Number(form.blockIndex),
-      userIds: [...included],
-    }));
-    setBusy(false);
-  };
+  const [building, setBuilding] = useState(false);
 
   return (
     <AdminSection id="generate" title="✨ Generate Schedule">
       <p className="muted small">
-        Fills every shift in the range. Vacation days are never scheduled over; preferred-off days are
-        avoided when coverage allows; each employee is pushed toward their required shift count (set per
-        person in the roster).
+        Fills every shift of the included shift types in the block. Vacation days are never scheduled over;
+        preferred-off days are avoided when coverage allows; each employee is pushed toward their required
+        shift count (set per person in the roster).
       </p>
       {!cadence ? (
         <p className="muted small">Set a schedule cadence in Settings first.</p>
       ) : (
-        <form onSubmit={submit}>
-          <div className="form-grid">
-            <label>
-              Schedule block
-              <select value={form.blockIndex} onChange={set('blockIndex')}>
-                {blocks.map((b) => {
-                  const alreadyGenerated = db.schedules.some((s) => s.startDate === b.startDate);
-                  return (
-                    <option key={b.index} value={b.index} disabled={alreadyGenerated}>
-                      {prettyDate(b.startDate)} → {prettyDate(b.endDate)}{alreadyGenerated ? ' — already generated' : ''}
-                    </option>
-                  );
-                })}
-              </select>
-            </label>
-          </div>
-          <div className="include-list">
-            <div className="muted small" style={{ width: '100%' }}>Who can be scheduled in this block:</div>
-            {db.users.map((u) => (
-              <label key={u.id} className="include-item">
-                <input
-                  type="checkbox"
-                  checked={included.has(u.id)}
-                  onChange={() => toggle(u.id)}
-                />
-                <span className="dot" style={{ background: safeBg(u.color) }} /> {u.name}
-              </label>
-            ))}
-          </div>
-          <button className="btn primary" type="submit" disabled={busy}>
-            {busy ? 'Generating…' : 'Generate schedule'}
-          </button>
-        </form>
+        <button className="btn primary" type="button" onClick={() => setBuilding(true)}>Build schedule</button>
       )}
       {db.schedules.length > 0 && (
         <p className="muted small">{db.schedules.length} schedule{db.schedules.length > 1 ? 's' : ''} created so far — view them on the Schedule tab.</p>
+      )}
+      {/* Mounted only while open, so closing the modal discards its draft. */}
+      {building && cadence && (
+        <BuildScheduleModal
+          db={db} act={act} blocks={upcomingBlocks(cadence, todayYmd(), 5)} onClose={() => setBuilding(false)}
+        />
       )}
     </AdminSection>
   );

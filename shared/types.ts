@@ -167,6 +167,17 @@ export interface ScheduleDraft {
   preferenceStats?: PreferenceStats;
 }
 
+// What the build-schedule modal sends on Run (POST /api/schedules): the
+// block, the included shift types and the included people.
+export interface BuildPerson {
+  userId: string;
+}
+export interface BuildScheduleRequest {
+  blockIndex: number;
+  shiftTypeIds: string[];
+  people: BuildPerson[];
+}
+
 export interface Schedule extends ScheduleDraft {
   id: string;
   createdAt: string;

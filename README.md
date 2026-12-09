@@ -29,7 +29,8 @@ no passwords). Admins see the extra Admin tab.
   weekday), and headcount per occurrence. Overnight shifts (end ≤ start) roll to the next day.
 - **Roster** — add employees and set each person's vacation days per year (editable inline).
 - **Settings** — the maximum number of people who may take vacation on the same day.
-- **Generate Schedule** — start date, end date, and a minimum number of shifts per employee.
+- **Generate Schedule** — **Build schedule** opens a step-by-step modal: pick a schedule block and
+  the shift types it includes, then who is included, then confirm and Run.
 
 **My Time Off tab** — click days on the calendar to tag them:
 - 🏖️ **Vacation** — you absolutely cannot work. Spends one of your yearly vacation days and is

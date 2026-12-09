@@ -8,6 +8,7 @@ import {
 } from '../../../shared/settlement.js';
 import { safeBg, CHIP_INK } from '../contrast';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
+import { includedShiftTypes } from '../../../shared/slots.js';
 import type { AppState, Assignment, Holiday, Schedule, Slot, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
@@ -162,7 +163,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
         {view !== 'list' && (
           <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
             <option value="">All shift types</option>
-            {db.shiftTypes.map((s) => (
+            {includedShiftTypes(db, schedule).map((s) => (
               <option key={s.id} value={s.id}>{s.name}</option>
             ))}
           </select>
