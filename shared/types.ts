@@ -133,6 +133,14 @@ export interface ContractorShift extends Slot {
   label: string | null;
 }
 
+// Who holds a seat, as an admin reassign names its source and target: a
+// person, a contractor (by label; as a source, a left-out label means any
+// contractor shift on the seat), or no one (open).
+export type SeatHolder =
+  | { kind: 'person'; userId: string }
+  | { kind: 'contractor'; label?: string | null }
+  | { kind: 'open' };
+
 // A person's extra-day election for one schedule: vacation days elected per
 // vacation year (keyed by the year, e.g. "2026"), plus incentive days.
 export interface ExtraElection {
