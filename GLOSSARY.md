@@ -15,6 +15,17 @@ _Avoid_: Period, cycle
 **Selectable window**:
 The current schedule block and the next four: the only blocks a schedule may be built for.
 
+**Included shift types**:
+The shift types chosen for a schedule when it is built. A shift type left out has no shifts in that schedule.
+
+**Contractor shift**:
+One seat on a shift held by a contractor who isn't a person in the system, so the generator leaves it alone. It is labelled with the contractor's name, or "Contractor" when none is given. Only admins mark or release contractor shifts, before or after the schedule is built. A contractor shift is never traded and never affects settlement.
+_Avoid_: Prefilled shift, outside cover, external shift
+
+**Rebuild**:
+Replacing the schedule of a block that hasn't started with a newly built one, starting from the old schedule's choices. Everything the old schedule held is discarded: its trades, extra-day elections and vacation charges.
+_Avoid_: Regenerate
+
 ## Settlement
 
 **Settlement**:
@@ -30,7 +41,7 @@ A shift a person holds that doesn't count toward their required shifts or their 
 _Avoid_: Weight 0, zero-weight shift
 
 **Required shifts**:
-How many counting shifts a person owes in one schedule: their personal requirement, lowered to their shift maximum when that is smaller.
+How many counting shifts a person owes in one schedule: the requirement set for them on that schedule, lowered to their shift maximum when that is smaller. A new schedule starts from the person's usual requirement, and the admin may change it for that schedule only while building it.
 _Avoid_: Minimum, required floor, quota
 
 **Must-off day**:
@@ -91,7 +102,7 @@ The most overnight shifts in a row the generator will assign a person. An admin 
 _Avoid_: Night cap
 
 **Shift maximum**:
-The most counting shifts the generator will assign a person in one schedule. A person may go over it by choosing to pick up or trade for more shifts.
+The most counting shifts the generator will assign a person in one schedule, set for them on that schedule (starting from their usual maximum, which may be none). A person may go over it by choosing to pick up or trade for more shifts.
 _Avoid_: Max cap, ceiling
 
 **Unaffordable must-off day**:
