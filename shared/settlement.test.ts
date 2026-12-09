@@ -1,7 +1,7 @@
 // Smoke test: tsx shared/settlement.test.ts
 import assert from 'assert';
 import {
-  countingShifts, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
+  countingShifts, standbyLock, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
   vacationYearOf, vacationYearsOf, yearBalance, electedVacation, electedVacationInYear, electedYears, shortfallCharges, giveaway, applyElectionCut, migrateLegacySettlement,
 } from './settlement.js';
 import type { Assignment, Schedule, ShiftType, VacationCharge, VacationChargeCause } from './types.js';
@@ -31,6 +31,19 @@ const shiftTypes = [day, standby, evening];
   assert.strictEqual(countingShifts({ shiftTypes }, schedule, 'a'), 2, 'day + evening count; standby and the deleted type do not');
   assert.strictEqual(countingShifts({ shiftTypes }, schedule, 'b'), 1);
   assert.strictEqual(countingShifts({ shiftTypes }, schedule, 'nobody'), 0);
+}
+
+// ---- standby lock: once someone holds a shift of the type in a saved
+// schedule, its standby setting can't change (ADR 0005)
+{
+  const saved = (...assignments: Assignment[]) => ({ schedules: [{ assignments }] });
+  assert.strictEqual(standbyLock({ schedules: [] }, standby), null, 'never scheduled: not locked');
+  assert.strictEqual(standbyLock(saved(A('a', '2026-06-01', 'day')), standby), null, 'only its own shifts lock it');
+  assert.strictEqual(
+    standbyLock(saved(A('a', '2026-06-01', 'day'), A('a', '2026-06-02', 'standby')), standby),
+    'standby is already scheduled; make a new shift type to change standby.',
+    'held in a saved schedule: locked, with the reason'
+  );
 }
 
 // ---- shift maximum: absent, invalid or non-positive override = no maximum

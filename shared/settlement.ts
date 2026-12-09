@@ -10,24 +10,21 @@ import type { Assignment, ExtraElection, ShiftType, User, VacationCharge } from 
 // maximum when its shift type exists and isn't standby. Shifts of a deleted
 // shift type (undefined) don't count.
 export function isCountingShiftType(st: Pick<ShiftType, 'standby'> | undefined): boolean {
-  return !!st && st.standby !== true;
+  return !!st && !st.standby;
 }
 
-// A shift type is scheduled once any saved schedule (past, current or
-// future) has a person on a shift of that type. Unfilled slots don't count,
-// and neither does a generated schedule that hasn't been saved: pass only
-// saved schedules. Once scheduled, its standby setting is locked (ADR 0005),
-// so past schedules keep meaning what they meant when they were worked.
-export function isShiftTypeScheduled(
+// Whether a shift type's standby setting is locked: the reason it can't
+// change, or null when it can. It locks once the shift type is scheduled —
+// any saved schedule (past, current or future) has a person on a shift of
+// that type — so past schedules keep meaning what they meant when they were
+// worked (ADR 0005). Unfilled slots don't count, and neither does a generated
+// schedule that hasn't been saved: pass only saved schedules.
+export function standbyLock(
   data: { schedules: { assignments: Assignment[] }[] },
-  shiftTypeId: string
-): boolean {
-  return data.schedules.some((s) => s.assignments.some((a) => a.shiftTypeId === shiftTypeId && !!a.userId));
-}
-
-// Why standby can't change on a scheduled shift type.
-export function standbyLockedReason(st: Pick<ShiftType, 'name'>): string {
-  return `${st.name} is already scheduled; make a new shift type to change standby.`;
+  st: Pick<ShiftType, 'id' | 'name'>
+): string | null {
+  const scheduled = data.schedules.some((s) => s.assignments.some((a) => a.shiftTypeId === st.id && !!a.userId));
+  return scheduled ? `${st.name} is already scheduled; make a new shift type to change standby.` : null;
 }
 
 // Counting shifts one person holds in a schedule (standby excluded).

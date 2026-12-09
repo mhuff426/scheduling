@@ -327,6 +327,22 @@ export function legacySettlementRows(
   return { charges, vacation };
 }
 
+// Run a migration's row copy on one connection in one transaction: committed
+// if `fn` resolves, rolled back (and rethrown) if it throws.
+async function inTransaction(pool: Pool, fn: (conn: PoolConnection) => Promise<void>): Promise<void> {
+  const conn = await pool.getConnection();
+  try {
+    await conn.beginTransaction();
+    await fn(conn);
+    await conn.commit();
+  } catch (e) {
+    await conn.rollback().catch(() => {});
+    throw e;
+  } finally {
+    conn.release();
+  }
+}
+
 // Per-day vacation years (#37): the old per-schedule charge counts
 // (schedule_vacation_charged) become dated `legacy` charges on each
 // schedule's start date, and each election's vacation days move to the
@@ -338,9 +354,7 @@ async function migrateToVacationYears(pool: Pool): Promise<void> {
   const oldCharges = await tableExists(pool, 'schedule_vacation_charged');
   const oldElections = await columnExists(pool, 'schedule_extra_elections', 'vacation');
   if (!oldCharges && !oldElections) return;
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
+  await inTransaction(pool, async (conn) => {
     const [schedRows] = await conn.query('SELECT `id`, `start_date` FROM `schedules`');
     const [chargeRows] = oldCharges
       ? await conn.query('SELECT `schedule_id`, `user_id`, `days` FROM `schedule_vacation_charged` ORDER BY `schedule_id`, `user_id`')
@@ -363,13 +377,7 @@ async function migrateToVacationYears(pool: Pool): Promise<void> {
         [vacation]
       );
     }
-    await conn.commit();
-  } catch (e) {
-    await conn.rollback().catch(() => {});
-    throw e;
-  } finally {
-    conn.release();
-  }
+  });
   if (oldCharges) await pool.query('DROP TABLE `schedule_vacation_charged`');
   if (oldElections) await pool.query('ALTER TABLE `schedule_extra_elections` DROP COLUMN `vacation`');
 }
@@ -389,20 +397,12 @@ export function standbyFromWeight(weight: number | null | undefined): boolean {
 async function migrateWeightToStandby(pool: Pool): Promise<void> {
   if (!(await columnExists(pool, 'shift_types', 'weight'))) return;
   await ensureColumn(pool, 'shift_types', 'standby', '`standby` BOOLEAN NOT NULL DEFAULT FALSE');
-  const [rows] = await pool.query('SELECT `id`, `weight` FROM `shift_types`');
-  const conn = await pool.getConnection();
-  try {
-    await conn.beginTransaction();
+  await inTransaction(pool, async (conn) => {
+    const [rows] = await conn.query('SELECT `id`, `weight` FROM `shift_types`');
     for (const r of rows as { id: string; weight: number | null }[]) {
       await conn.query('UPDATE `shift_types` SET `standby` = ? WHERE `id` = ?', [standbyFromWeight(r.weight) ? 1 : 0, r.id]);
     }
-    await conn.commit();
-  } catch (e) {
-    await conn.rollback().catch(() => {});
-    throw e;
-  } finally {
-    conn.release();
-  }
+  });
   await pool.query('ALTER TABLE `shift_types` DROP COLUMN `weight`');
 }
 

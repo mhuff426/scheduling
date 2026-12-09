@@ -513,7 +513,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
     }
   }
 
-  const counts = gmap<number>(employees.map((u) => [u.id, 0])); // counting shifts
+  const countingShifts = gmap<number>(employees.map((u) => [u.id, 0])); // per person
   const overnights = gmap<number>(employees.map((u) => [u.id, 0]));
   const held = gmap<Assignment[]>(employees.map((u) => [u.id, []])); // assignments per user
   const heldByDate = gmap<Get<Assignment>>(employees.map((u) => [u.id, gmap<Assignment>()])); // date -> assignment
@@ -524,7 +524,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   // Eligibility goes through the shared module with the generator's policy,
   // reading each person's shifts from the live indexes above.
   const heldView = gmap<HeldShifts>(
-    employees.map((u) => [u.id, indexedHeldShifts(u.id, { list: held, byDate: heldByDate, counts })])
+    employees.map((u) => [u.id, indexedHeldShifts(u.id, { list: held, byDate: heldByDate, counts: countingShifts })])
   );
   const factsView = gmap<DayFacts>(
     employees.map((u) => [u.id, {
@@ -544,7 +544,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   const give = (a: Assignment, u: User) => {
     a.userId = u.id;
     const st = shiftById[a.shiftTypeId];
-    if (isCountingShiftType(st)) counts.set(u.id, counts.get(u.id) + 1);
+    if (isCountingShiftType(st)) countingShifts.set(u.id, countingShifts.get(u.id) + 1);
     if (isOvernight(st)) overnights.set(u.id, overnights.get(u.id) + 1);
     held.get(u.id).push(a);
     heldByDate.get(u.id).set(a.date, a);
@@ -556,7 +556,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   const take = (a: Assignment) => {
     const u = a.userId;
     const st = shiftById[a.shiftTypeId];
-    if (isCountingShiftType(st)) counts.set(u, counts.get(u) - 1);
+    if (isCountingShiftType(st)) countingShifts.set(u, countingShifts.get(u) - 1);
     if (isOvernight(st)) overnights.set(u, overnights.get(u) - 1);
     held.set(u, held.get(u).filter((x) => x !== a));
     heldByDate.get(u).delete(a.date);
@@ -581,16 +581,16 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   ]));
   const fullRequired = gmap<number>(employees.map((u) => [u.id, requiredShifts(u)]));
 
-  // Live: reads current `counts`, so it tracks the schedule as it fills in.
+  // Live: reads current `countingShifts`, so it tracks the schedule as it fills in.
   const predictedCharge = (uid: string) =>
     shortfallCharges({
       required: fullRequired.get(uid),
-      counting: counts.get(uid),
+      counting: countingShifts.get(uid),
       mustOffDates: mustOffDates.get(uid),
       yearBalance: yearBalanceOf(uid),
     }).length;
   const atRiskNow = (uid: string) =>
-    mustOffCount.get(uid) > 0 && canBeCharged.get(uid) && counts.get(uid) < fullRequired.get(uid);
+    mustOffCount.get(uid) > 0 && canBeCharged.get(uid) && countingShifts.get(uid) < fullRequired.get(uid);
 
   // Date-level approximation of "could this person legally work something
   // between fromDate and the end of the block" — the coarse hard gates that
@@ -627,7 +627,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
   // first" mean "most urgent among those who can still be saved," rather than
   // "most hopeless wins."
   const slack = (uid: string, date: string) =>
-    Math.max(0, schedulableRemaining(uid, date) - Math.max(0, effMin.get(uid) - counts.get(uid)));
+    Math.max(0, schedulableRemaining(uid, date) - Math.max(0, effMin.get(uid) - countingShifts.get(uid)));
 
   // A person's own predicted charge outranks their own preference — never
   // anyone else's. Used ONLY in the greedy comparator's tier-1 claim check;
@@ -734,8 +734,8 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
           return holWorked.get(a.id) - holWorked.get(b.id);
       }
       if (A.sticky !== B.sticky) return A.sticky - B.sticky;
-      const underMinA = counts.get(a.id) < effMin.get(a.id) ? 0 : 1;
-      const underMinB = counts.get(b.id) < effMin.get(b.id) ? 0 : 1;
+      const underMinA = countingShifts.get(a.id) < effMin.get(a.id) ? 0 : 1;
+      const underMinB = countingShifts.get(b.id) < effMin.get(b.id) ? 0 : 1;
       if (underMinA !== underMinB) return (underMinA - underMinB) * needDir;
       // Charge-avoidance tiebreak: whoever has the least slack toward their
       // own minimum (tightest remaining runway) goes first — ties fall
@@ -749,14 +749,14 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
       if (A.rec !== B.rec) return A.rec - B.rec;
       if (A.typeCnt !== B.typeCnt) return A.typeCnt - B.typeCnt;
       if (A.lookahead !== B.lookahead) return A.lookahead - B.lookahead;
-      const underTgtA = counts.get(a.id) < target.get(a.id) ? 0 : 1;
-      const underTgtB = counts.get(b.id) < target.get(b.id) ? 0 : 1;
+      const underTgtA = countingShifts.get(a.id) < target.get(a.id) ? 0 : 1;
+      const underTgtB = countingShifts.get(b.id) < target.get(b.id) ? 0 : 1;
       if (underTgtA !== underTgtB) return (underTgtA - underTgtB) * needDir;
       if (A.stCnt !== B.stCnt) return A.stCnt - B.stCnt; // rotate standby duty
       if (slotOvernight && overnights.get(a.id) !== overnights.get(b.id))
         return overnights.get(a.id) - overnights.get(b.id);
-      if (slotCounts && counts.get(a.id) !== counts.get(b.id))
-        return counts.get(a.id) - counts.get(b.id);
+      if (slotCounts && countingShifts.get(a.id) !== countingShifts.get(b.id))
+        return countingShifts.get(a.id) - countingShifts.get(b.id);
       const ia = (employees.indexOf(a) + rotation) % employees.length;
       const ib = (employees.indexOf(b) + rotation) % employees.length;
       return ia - ib;
@@ -835,7 +835,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
           a.userId !== u.id &&
           // Moving a standby shift can't raise anyone's count.
           isCountingShiftType(shiftById[a.shiftTypeId]) &&
-          counts.get(a.userId) > effMin.get(a.userId) &&
+          countingShifts.get(a.userId) > effMin.get(a.userId) &&
           eligible(u, a.date, shiftById[a.shiftTypeId])
       )
       .sort((a, b) => {
@@ -848,7 +848,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
         const boundA = atRunBoundary(a) ? 0 : 1;
         const boundB = atRunBoundary(b) ? 0 : 1;
         if (boundA !== boundB) return boundA - boundB;
-        return counts.get(b.userId) - counts.get(a.userId);
+        return countingShifts.get(b.userId) - countingShifts.get(a.userId);
       });
     if (donatable.length === 0) return false;
     const a = donatable[0];
@@ -913,7 +913,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
         const boundA = atRunBoundary(a) ? 0 : 1;
         const boundB = atRunBoundary(b) ? 0 : 1;
         if (boundA !== boundB) return boundA - boundB;
-        return counts.get(b.userId) - counts.get(a.userId);
+        return countingShifts.get(b.userId) - countingShifts.get(a.userId);
       });
     const candidates: Assignment[] = [];
     for (const a of ranked) {
@@ -936,8 +936,8 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
       // own fullRequired — the hard rule that a donor is never left below it
       // without a replacement). This condition also guarantees no NEW
       // predictedCharge for the donor, since predictedCharge is necessarily
-      // 0 once counts >= fullRequired.
-      if (counts.get(donorId) >= fullRequired.get(donorId)) {
+      // 0 once countingShifts >= fullRequired.
+      if (countingShifts.get(donorId) >= fullRequired.get(donorId)) {
         return true;
       }
 
@@ -981,9 +981,9 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
         return (standings[b.id] ?? 1) - (standings[a.id] ?? 1);
       });
       const atRiskIds = new Set(atRisk.map((u) => u.id));
-      const rest = employees.filter((u) => !atRiskIds.has(u.id) && counts.get(u.id) < effMin.get(u.id));
+      const rest = employees.filter((u) => !atRiskIds.has(u.id) && countingShifts.get(u.id) < effMin.get(u.id));
       for (const u of [...atRisk, ...rest]) {
-        if (counts.get(u.id) < effMin.get(u.id) && trySingleHop(u)) {
+        if (countingShifts.get(u.id) < effMin.get(u.id) && trySingleHop(u)) {
           localChanged = true;
           progressed = true;
         }
@@ -1043,7 +1043,7 @@ export function generateSchedule(db: Db, { startDate, endDate, userIds }: { star
     const worked = workedDates.get(u.id);
     for (const date of shortfallCharges({
       required: requiredShifts(u),
-      counting: counts.get(u.id),
+      counting: countingShifts.get(u.id),
       mustOffDates: mustOffDates.get(u.id).filter((d) => !worked?.has(d)),
       yearBalance: yearBalanceOf(u.id),
     })) vacationCharges.push({ userId: u.id, date, cause: 'shortfall' });
