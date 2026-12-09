@@ -183,3 +183,78 @@ test('step 2 shows overlapping away time as chips and flags people away for the 
   await button(page, 'Next').click();
   await expect(modal(page).locator('.build-summary')).not.toContainText(FLAG);
 });
+
+// Step 2: each person's Required and Max for this schedule, from their usual
+// values, with a "changed" marker and reset; Run keeps them on the schedule
+// and leaves the roster alone.
+test('step 2 edits Required and Max per person; the schedule keeps them, the roster does not change', async ({ page, request }) => {
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  const users = SEED.users.map((u) => (u.id === 'u-bea' ? { ...u, requiredShifts: 5, maxShiftsOverride: 8 } : u));
+  const res = await request.post('/api/test/reset', { data: { ...SEED, users, settings: { ...SEED.settings, cadence } } });
+  expect(res.ok()).toBeTruthy();
+
+  await openModal(page);
+  await button(page, 'Next').click();
+
+  const required = (name: string) => modal(page).getByRole('spinbutton', { name: `Required for ${name}` });
+  const max = (name: string) => modal(page).getByRole('spinbutton', { name: `Max for ${name}` });
+  const row = (name: string) => modal(page).locator('.build-person', { has: page.getByRole('checkbox', { name, exact: true }) });
+
+  // Pre-filled with the usual values (blank = none); nothing marked changed.
+  await expect(required('Bea')).toHaveValue('5');
+  await expect(max('Bea')).toHaveValue('8');
+  await expect(required('Cy')).toHaveValue('');
+  await expect(max('Cy')).toHaveValue('');
+  await expect(modal(page).getByText(/changed \(usual/)).toHaveCount(0);
+
+  // Changing a value marks it with the usual value; reset puts it back.
+  await required('Bea').fill('2');
+  await expect(row('Bea')).toContainText('changed (usual: 5)');
+  await row('Bea').getByRole('button', { name: 'Reset Required for Bea' }).click();
+  await expect(required('Bea')).toHaveValue('5');
+  await expect(row('Bea')).not.toContainText('changed');
+
+  // Blank Max is no maximum: clearing Bea's is a change from 8.
+  await max('Bea').fill('');
+  await expect(row('Bea')).toContainText('changed (usual: 8)');
+  await max('Cy').fill('3');
+  await expect(row('Cy')).toContainText('changed (usual: none)');
+
+  // Not a whole number: Next is disabled with the reason.
+  await required('Cy').fill('-1');
+  await expect(button(page, 'Next')).toBeDisabled();
+  await expect(modal(page).getByText('Required and Max must be whole numbers of 0 or more, or blank.')).toBeVisible();
+  await required('Cy').fill('4');
+  await expect(row('Cy')).toContainText('changed (usual: none)');
+
+  // An unchecked row's fields are disabled.
+  await check(page, 'Admin').uncheck();
+  await expect(required('Admin')).toBeDisabled();
+  await expect(max('Admin')).toBeDisabled();
+  await check(page, 'Admin').check();
+  await expect(required('Admin')).toBeEnabled();
+
+  // The confirmation highlights the changed values.
+  await button(page, 'Next').click();
+  const changed = modal(page).locator('.build-summary .build-changed');
+  await expect(changed).toHaveCount(3);
+  await expect(changed.filter({ hasText: 'Bea' })).toContainText('Max none (usual: 8)');
+  await expect(changed.filter({ hasText: 'Cy' }).filter({ hasText: 'Required' })).toContainText('Required 4 (usual: none)');
+  await expect(changed.filter({ hasText: 'Cy' }).filter({ hasText: 'Max' })).toContainText('Max 3 (usual: none)');
+
+  await button(page, 'Run').click();
+  await expect(modal(page)).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+
+  const state = await (await request.get('/api/state')).json();
+  expect(state.schedules[0].personValues).toEqual({
+    'u-admin': { requiredShifts: null, shiftMaximum: null },
+    'u-bea': { requiredShifts: 5, shiftMaximum: null },
+    'u-cy': { requiredShifts: 4, shiftMaximum: 3 },
+  });
+  // The roster's usual values are untouched.
+  const bea = state.users.find((u) => u.id === 'u-bea');
+  expect([bea.requiredShifts, bea.maxShiftsOverride]).toEqual([5, 8]);
+  const cy = state.users.find((u) => u.id === 'u-cy');
+  expect([cy.requiredShifts ?? null, cy.maxShiftsOverride ?? null]).toEqual([null, null]);
+});

@@ -3,7 +3,7 @@ import { api } from '../api';
 import { DOW, MONTHS, monthGrid, prettyDate, formatTime, addDays, weekStart } from '../dates';
 import { shiftTypeBreakdown } from '../shiftMath';
 import {
-  countingShifts, electedVacation, electedVacationInYear, extraDays, requiredShifts, vacationCharged,
+  countingShifts, electedVacation, electedVacationInYear, extraDays, personOnSchedule, requiredShifts, vacationCharged,
   vacationChargedInYear, vacationYearsOf,
 } from '../../../shared/settlement.js';
 import { safeBg, CHIP_INK } from '../contrast';
@@ -375,7 +375,9 @@ function ShiftBreakdownTable({ db, schedule, user, showExtras }: { db: AppState;
 // `years` is every vacation year the schedule spans (two across New Year).
 // The per-year breakdowns ("2026: 1, 2027: 2") are '' for a schedule inside
 // one vacation year, or when there's nothing to break down.
-function settlementFor(db: AppState, schedule: Schedule, user: User) {
+// Required shifts are the schedule's own (ADR 0006), not the person's usual.
+function settlementFor(db: AppState, schedule: Schedule, person: User) {
+  const user = personOnSchedule(schedule, person);
   const years = vacationYearsOf(schedule);
   const election = schedule.extraElections?.[user.id] || { vacationByYear: {}, incentive: 0 };
   const charged = vacationCharged(schedule, user.id);

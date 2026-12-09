@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { api } from '../api';
 import { prettyDate, formatTime, todayYmd } from '../dates';
-import { giveaway, vacationYearOf, yearBalance } from '../../../shared/settlement.js';
+import { giveaway, personOnSchedule, vacationYearOf, yearBalance } from '../../../shared/settlement.js';
 import type { AppState, Assignment, Schedule, Slot, SwapOption, SwapPartner, TradeOptions, User } from '../../../shared/types.js';
 import type { EligibilityWarning } from '../../../shared/confirmation.js';
 import type { Act } from '../App';
@@ -353,7 +353,7 @@ function StartTrade({ db, act, me, schedule, futureShiftsOf, slotLabel, slotKey,
   // calculation the server runs when you post and when it's claimed.
   // The day would be charged to the vacation year of the shift given away.
   const offeredSlot = shiftKey ? slotFromKey(shiftKey) : null;
-  const cost = offeredSlot ? giveaway(db, schedule, me, offeredSlot) : null;
+  const cost = offeredSlot ? giveaway(db, schedule, personOnSchedule(schedule, me), offeredSlot) : null;
   const year = cost ? cost.chargeYear : vacationYearOf(schedule.startDate);
   const available = yearBalance(db, me, year).balance;
   const needsDay = !!cost?.needsDay;
