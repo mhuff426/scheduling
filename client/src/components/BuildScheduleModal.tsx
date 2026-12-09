@@ -3,12 +3,12 @@ import { api } from '../api';
 import { MONTHS, formatTime, prettyDate } from '../dates';
 import { safeBg } from '../contrast';
 import {
-  STEPS, buildRequest, includedUserIds, isBuilt, newDraft, stepProblem,
-  type BuildDraft, type StepId,
+  STEPS, buildRequest, changedFrom, includedUserIds, isBuilt, newDraft, stepProblem, usualText,
+  type BuildDraft, type PersonDraft, type StepId, type ValueField,
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
-import type { AppState, AwayTime, ShiftType } from '../../../shared/types.js';
+import type { AppState, AwayTime, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 interface Props {
@@ -162,6 +162,8 @@ function BlockStep({ draft, update, db, blocks }: StepProps) {
 
 function PeopleStep({ draft, update, db, blocks }: StepProps) {
   const block = blocks.find((b) => b.index === draft.blockIndex);
+  const setRow = (id: string, patch: Partial<PersonDraft>) =>
+    update({ people: { ...draft.people, [id]: { ...draft.people[id], ...patch } } });
   return (
     <fieldset className="build-fieldset">
       <legend>Who can be scheduled in this block</legend>
@@ -172,17 +174,56 @@ function PeopleStep({ draft, update, db, blocks }: StepProps) {
               <input
                 type="checkbox"
                 checked={!!draft.people[u.id]?.included}
-                onChange={() => update({
-                  people: { ...draft.people, [u.id]: { ...draft.people[u.id], included: !draft.people[u.id]?.included } },
-                })}
+                onChange={() => setRow(u.id, { included: !draft.people[u.id]?.included })}
               />
               <span className="dot" style={{ background: safeBg(u.color) }} /> {u.name}
             </label>
+            <span className="build-values">
+              {(['required', 'max'] as const).map((field) => (
+                <ValueInput
+                  key={field} user={u} field={field} row={draft.people[u.id]}
+                  onChange={(text) => setRow(u.id, { [field]: text })}
+                />
+              ))}
+            </span>
             {block && <AwayChips away={awayInBlock(db, u.id, block, draft.shiftTypeIds)} />}
           </div>
         ))}
       </div>
     </fieldset>
+  );
+}
+
+const FIELD_LABEL: Record<ValueField, string> = { required: 'Required', max: 'Max' };
+const usualLabel = (user: User, field: ValueField) => usualText(user, field) || 'none';
+
+// One of a person's Required/Max fields for this schedule (blank = none),
+// marked "changed" with a reset when it differs from their usual value.
+// Disabled while the person is unchecked.
+function ValueInput({ user, field, row, onChange }: {
+  user: User; field: ValueField; row: PersonDraft; onChange: (text: string) => void;
+}) {
+  const label = `${FIELD_LABEL[field]} for ${user.name}`;
+  const changed = changedFrom(user, row, field) !== undefined;
+  return (
+    <span className="build-value">
+      <span className="muted small" aria-hidden="true">{FIELD_LABEL[field]}</span>
+      <input
+        type="number" min={0} step={1} inputMode="numeric" className="inline-num" placeholder="–"
+        aria-label={label} value={row[field]} disabled={!row.included}
+        onChange={(e) => onChange(e.target.value)}
+      />
+      {changed && (
+        <span className="build-value-changed small">
+          changed (usual: {usualLabel(user, field)})
+          {' '}
+          <button
+            type="button" className="link-btn" aria-label={`Reset ${label}`} disabled={!row.included}
+            onClick={() => onChange(usualText(user, field))}
+          >reset</button>
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -217,6 +258,10 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
   const people = db.users.filter((u) => ids.includes(u.id));
   const leftOutPeople = db.users.filter((u) => !ids.includes(u.id));
   const awayAll = block ? people.filter((u) => awayInBlock(db, u.id, block, draft.shiftTypeIds).entireBlock) : [];
+  // Each value changed from someone's usual one, highlighted below the names.
+  const changes = people.flatMap((u) => (['required', 'max'] as const)
+    .filter((field) => changedFrom(u, draft.people[u.id], field) !== undefined)
+    .map((field) => ({ user: u, field, value: draft.people[u.id][field].trim() || 'none' })));
   return (
     <dl className="build-summary">
       <dt>Block</dt>
@@ -233,6 +278,15 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
         {people.map((u) => u.name).join(', ')}
         {awayAll.length > 0 && (
           <div className="away-flag-line">Away entire block: {awayAll.map((u) => u.name).join(', ')}</div>
+        )}
+        {changes.length > 0 && (
+          <ul className="build-changes">
+            {changes.map(({ user, field, value }) => (
+              <li key={`${user.id}-${field}`} className="build-changed">
+                {user.name}: <mark>{FIELD_LABEL[field]} {value}</mark> (usual: {usualLabel(user, field)})
+              </li>
+            ))}
+          </ul>
         )}
         {leftOutPeople.length > 0 && (
           <div className="muted small">Left out: {leftOutPeople.map((u) => u.name).join(', ')}</div>
