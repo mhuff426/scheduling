@@ -85,6 +85,22 @@ test('breakdown lists shifts per type with extras picked up and a total row', as
   await expect(dated).toHaveCount(5);
 });
 
+test('standby shifts are labelled "(standby)" in the breakdown', async ({ page, request }) => {
+  const backup = { id: 's-backup', name: 'Backup', startTime: '00:00', endTime: '23:59', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, allowedRoles: [] };
+  const res = await request.post('/api/test/reset', {
+    data: {
+      ...SEED,
+      shiftTypes: [...SEED.shiftTypes, backup],
+      schedules: [{ ...schedule, assignments: [...schedule.assignments, A('u-admin', '2099-01-10', 's-backup')] }],
+      trades: [giveaway],
+    },
+  });
+  expect(res.ok()).toBeTruthy();
+  await openMyShifts(page);
+  await expect(rowFor(page, 'Backup').locator('td').first()).toContainText('(standby)');
+  await expect(rowFor(page, 'Day').locator('td').first()).not.toContainText('(standby)');
+});
+
 test('a person with no shifts sees the empty state and no breakdown table', async ({ page }) => {
   await openMyShifts(page);
   const card = page.locator('.card', { has: page.getByRole('heading', { name: /Shifts for/ }) });

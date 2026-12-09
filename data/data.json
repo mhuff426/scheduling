@@ -193,7 +193,7 @@
       "staffRequired": 1,
       "minRun": 5,
       "maxRun": 7,
-      "weight": null,
+      "standby": false,
       "allowedRoles": [
         "role-mqfthgru-kmpgr"
       ]
@@ -211,7 +211,7 @@
       "allowedRoles": [
         "role-mqfthgru-kmpgr"
       ],
-      "weight": null
+      "standby": false
     },
     {
       "id": "s-mq8tms0r-f0rjn",
@@ -226,7 +226,7 @@
       "allowedRoles": [
         "role-mqfthgru-kmpgr"
       ],
-      "weight": null
+      "standby": false
     },
     {
       "id": "s-mq8tnduo-vsog4",
@@ -238,7 +238,7 @@
       "staffRequired": 1,
       "minRun": 3,
       "maxRun": 4,
-      "weight": 0,
+      "standby": true,
       "allowedRoles": [
         "role-mqfthgru-kmpgr"
       ]
@@ -253,7 +253,7 @@
       "staffRequired": 1,
       "minRun": 2,
       "maxRun": 4,
-      "weight": null,
+      "standby": false,
       "allowedRoles": [
         "role-mqfthgru-kmpgr"
       ]
@@ -261,7 +261,6 @@
   ],
   "settings": {
     "maxVacationPerDay": 2,
-    "overnightWeight": 1,
     "cadence": {
       "anchorDate": "2026-07-01",
       "lengthUnit": "months",

@@ -50,7 +50,7 @@ export interface ShiftType {
   staffRequired: number;
   minRun?: number;
   maxRun?: number | null;
-  weight?: number | null; // null/absent = automatic; 0 = uncounted standby
+  standby: boolean; // standby shifts don't count toward required shifts or the shift maximum
   allowedRoles?: string[]; // role ids; empty/absent = anyone
   version?: number;
 }

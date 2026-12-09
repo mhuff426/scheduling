@@ -161,8 +161,8 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
   const db = mkDb();
   db.users[1].roles = ['role-cook', 'role-employee'];
   db.shiftTypes = [
-    { id: 'grill', name: 'Grill', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, allowedRoles: ['role-cook'] },
-    { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 },
+    { id: 'grill', name: 'Grill', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, allowedRoles: ['role-cook'] },
+    { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false },
   ];
   value(deleteRole(db, as(db, 'admin'), { id: 'role-cook' }));
   assert.deepStrictEqual(db.roles.map((r) => r.id), ['role-admin', 'role-employee']);

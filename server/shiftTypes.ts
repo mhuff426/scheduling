@@ -12,7 +12,7 @@ const NOT_FOUND = 'Shift type not found.';
 // Validate and normalize the shift-type fields shared by create and edit.
 // Returns { error } on failure or { fields } on success.
 export function parseShiftType(body: any): { error: string; fields?: undefined } | { error?: undefined; fields: Omit<ShiftType, 'id'> } {
-  const { name, startTime, endTime, frequency, dayOfWeek, staffRequired, minRun, maxRun, weight, allowedRoles } = body ?? {};
+  const { name, startTime, endTime, frequency, dayOfWeek, staffRequired, minRun, maxRun, standby, allowedRoles } = body ?? {};
   if (!name || typeof name !== 'string' || !name.trim()) return { error: 'Shift name is required.' };
   if (!isTime(startTime) || !isTime(endTime))
     return { error: 'Start and end times are required (HH:MM).' };
@@ -22,14 +22,11 @@ export function parseShiftType(body: any): { error: string; fields?: undefined }
   const min = Math.max(1, Number(minRun) || 1);
   const maxNum = Number(maxRun);
   const max = Number.isFinite(maxNum) && maxNum >= 1 ? Math.max(min, maxNum) : null;
-  // Fairness weight: blank = automatic (1, or the overnight default for
-  // overnight shifts). 0 is allowed and means standby duty that doesn't count
-  // toward anyone's shift count.
-  const wNum = Number(weight);
-  const w = weight === '' || weight == null || !Number.isFinite(wNum) ? null : Math.max(0, wNum);
   return {
     fields: {
-      weight: w,
+      // Standby shifts don't count toward required shifts or the shift
+      // maximum. Anything other than true means counting.
+      standby: standby === true,
       name: name.trim(),
       startTime,
       endTime,

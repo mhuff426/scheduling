@@ -12,9 +12,9 @@ import type { Assignment, Db, Schedule, ShiftType, TimeOff, User } from '../shar
 
 // Commands run as of TODAY: dates in 2099 are future, 2020 is past.
 const TODAY = '2050-01-01';
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 };
-const eve: ShiftType = { id: 'eve', name: 'Evening', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 };
-const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1 };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const eve: ShiftType = { id: 'eve', name: 'Evening', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
 
 const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User => ({
   id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', ...extra,
@@ -865,7 +865,7 @@ const tradeBlockingReason = (db: Db, slot: { date: string; shiftTypeId: string }
     [mkUser('a', 'Ann', { roles: ['role-employee', 'role-mgr'] }), mkUser('b', 'Ben')],
     [A('a', '2099-01-05', 'mgr')]
   );
-  db.shiftTypes.push({ id: 'mgr', name: 'Manager', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, allowedRoles: ['role-mgr'] });
+  db.shiftTypes.push({ id: 'mgr', name: 'Manager', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, allowedRoles: ['role-mgr'] });
   // Ben lacks role-mgr -> blocked from the manager shift.
   const err = tradeBlockingReason(db, { date: '2099-01-06', shiftTypeId: 'mgr' }, db.users[1]);
   assert.ok(err && err.includes('role'), `expected a role block, got: ${err}`);
