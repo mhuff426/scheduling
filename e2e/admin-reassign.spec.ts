@@ -9,7 +9,8 @@ import { readFileSync } from 'node:fs';
 // with `confirmedWarnings` listing their messages.
 //
 // The rules themselves are unit-tested in server/schedules.test.ts; this spec
-// keeps one confirmed reassign and one declined one, through the UI.
+// keeps one confirmed reassign and one declined one, through the UI, plus
+// handing an open shift to a contractor and releasing it.
 //
 // Runs against the isolated, seeded e2e database (reset before each test). The
 // default `request` fixture is auto-authenticated as the admin (u-admin).
@@ -86,4 +87,40 @@ test('declining the confirm dialog leaves the schedule unchanged, with no error'
   // Nothing saved.
   await page.reload();
   await expect(page.locator('.chip-open', { hasText: 'Day' })).toHaveCount(1);
+});
+
+// Contractor shifts after the build: an open seat goes to a named contractor
+// from the picker, then is released back to open.
+test('admin hands an open shift to a contractor and releases it again', async ({ page, request }) => {
+  await reset(request);
+  await page.goto('/');
+  await expect(page.locator('.cal-grid')).toBeVisible();
+  // Let the first load's fetches settle: a re-render remounts the chip's select.
+  await page.waitForLoadState('networkidle');
+
+  await page.locator('.chip-open', { hasText: 'Day' }).click();
+  await page.locator('select.chip-edit').selectOption({ label: 'Contractor…' });
+  await page.getByRole('textbox', { name: 'Contractor name' }).fill('Dana');
+  await page.getByRole('button', { name: 'Save' }).click();
+
+  const dana = page.locator('.chip-contractor', { hasText: 'Dana · Day' });
+  await expect(dana).toHaveCount(1);
+  await expect(page.locator('.chip-open', { hasText: 'Day' })).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+
+  // Saved: still there after a reload.
+  await page.reload();
+  await expect(dana).toHaveCount(1);
+  await page.waitForLoadState('networkidle');
+
+  await dana.click();
+  await page.locator('select.chip-edit').selectOption({ label: 'Release to open' });
+  await expect(page.locator('.chip-contractor')).toHaveCount(0);
+  await expect(page.locator('.chip-open', { hasText: 'Day' })).toHaveCount(1);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await page.reload();
+  await expect(page.locator('.chip-open', { hasText: 'Day' })).toHaveCount(1);
+  await expect(page.locator('.chip-contractor')).toHaveCount(0);
 });

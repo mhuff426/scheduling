@@ -9,7 +9,7 @@ import {
 import { safeBg, CHIP_INK } from '../contrast';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import { contractorLabel, contractorShiftsOf, includedShiftTypes } from '../../../shared/slots.js';
-import type { AppState, Assignment, ContractorShift, Holiday, Schedule, Slot, User } from '../../../shared/types.js';
+import type { AppState, Assignment, ContractorShift, Holiday, Schedule, SeatHolder, Slot, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 
@@ -40,8 +40,12 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
   // Filters: '' / null mean "show everything".
   const [typeFilter, setTypeFilter] = useState('');
   const [employeeFilter, setEmployeeFilter] = useState<string | null>(null);
-  // Which chip is being edited by the admin: `${date}|${shiftTypeId}|${userId or 'open'}`
+  // Which chip is being edited by the admin:
+  // `${date}|${shiftTypeId}|${userId, or o/c + the open/contractor chip's index on the day}`
   const [editKey, setEditKey] = useState<string | null>(null);
+  // The seat being handed to a contractor, whose name is being typed.
+  const [naming, setNaming] = useState<{ key: string; from: SeatHolder } | null>(null);
+  const [contractorName, setContractorName] = useState('');
 
   const userById = useMemo(
     () => Object.fromEntries(db.users.map((u) => [u.id, u])),
@@ -86,28 +90,70 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
   const openByDate: Record<string, Slot[]> = {};
   for (const s of visibleOpen) (openByDate[s.date] ||= []).push(s);
 
-  const move = async (m: any) => {
+  // Moves one seat from its holder to another (a person, a contractor, open).
+  const move = async (slot: Slot, from: SeatHolder, to: SeatHolder) => {
     setEditKey(null);
-    await act(() => api.reassign(schedule.id, m));
+    setNaming(null);
+    await act(() => api.reassign(schedule.id, { date: slot.date, shiftTypeId: slot.shiftTypeId, from, to }));
   };
+  const isEditing = (key: string) => buildsSchedules && (editKey === key || naming?.key === key);
 
-  const RoleSelect = ({ date, shiftTypeId, fromUserId }: { date: string; shiftTypeId: string; fromUserId: string | null }) => (
-    <select
-      autoFocus
-      className="chip-edit"
-      value={fromUserId || ''}
-      onChange={(e) =>
-        move({ date, shiftTypeId, fromUserId, toUserId: e.target.value || null })
-      }
-      onBlur={() => setEditKey(null)}
-    >
-      {!fromUserId && <option value="">— pick employee —</option>}
-      {db.users.map((u) => (
-        <option key={u.id} value={u.id}>{u.name}</option>
-      ))}
-      {fromUserId && <option value="">(unassign — mark open)</option>}
-    </select>
-  );
+  // The admin's picker for one seat: an employee, "Contractor…" (then a name
+  // field), or back to open. Called as a function, not rendered as a
+  // component, so the name field keeps its focus across re-renders.
+  const seatEditor = (key: string, slot: Slot, from: SeatHolder) => {
+    if (naming?.key === key) {
+      return (
+        <form
+          key={key}
+          className="chip-edit contractor-name"
+          onSubmit={(e) => {
+            e.preventDefault();
+            move(slot, naming.from, { kind: 'contractor', label: contractorName.trim() || null });
+          }}
+        >
+          <input
+            autoFocus
+            aria-label="Contractor name"
+            placeholder="Contractor"
+            maxLength={80}
+            value={contractorName}
+            onChange={(e) => setContractorName(e.target.value)}
+            onKeyDown={(e) => e.key === 'Escape' && setNaming(null)}
+          />
+          <button type="submit" className="btn sm">Save</button>
+          <button type="button" className="btn ghost sm" aria-label="Cancel" onClick={() => setNaming(null)}>✕</button>
+        </form>
+      );
+    }
+    return (
+      <select
+        key={key}
+        autoFocus
+        className="chip-edit"
+        value={from.kind === 'person' ? from.userId : '__none'}
+        onChange={(e) => {
+          const v = e.target.value;
+          if (v === '__none') return;
+          if (v === '__contractor') {
+            setContractorName('');
+            setNaming({ key, from });
+            setEditKey(null);
+          } else if (v === '__open') move(slot, from, { kind: 'open' });
+          else move(slot, from, { kind: 'person', userId: v });
+        }}
+        onBlur={() => setEditKey(null)}
+      >
+        {from.kind !== 'person' && <option value="__none">— pick employee —</option>}
+        {db.users.map((u) => (
+          <option key={u.id} value={u.id}>{u.name}</option>
+        ))}
+        {from.kind !== 'contractor' && <option value="__contractor">Contractor…</option>}
+        {from.kind === 'person' && <option value="__open">(unassign — mark open)</option>}
+        {from.kind === 'contractor' && <option value="__open">Release to open</option>}
+      </select>
+    );
+  };
 
   const [year, month] = monthCursor.split('-').map(Number);
   const weeks = monthGrid(year, month - 1);
@@ -239,9 +285,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                     const st = shiftById[a.shiftTypeId];
                     if (!st) return null;
                     const key = `${a.date}|${a.shiftTypeId}|${a.userId}`;
-                    if (buildsSchedules && editKey === key) {
-                      return <RoleSelect key={j} date={a.date} shiftTypeId={a.shiftTypeId} fromUserId={a.userId} />;
-                    }
+                    if (isEditing(key)) return seatEditor(key, a, { kind: 'person', userId: a.userId });
                     return (
                       <div
                         key={j}
@@ -257,11 +301,14 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                   {date && (contractorsByDate[date] || []).map((c, j) => {
                     const st = shiftById[c.shiftTypeId];
                     if (!st) return null;
+                    const key = `${c.date}|${c.shiftTypeId}|c${j}`;
+                    if (isEditing(key)) return seatEditor(key, c, { kind: 'contractor', label: c.label });
                     return (
                       <div
-                        key={`c${j}`}
-                        className="chip chip-contractor"
-                        title={`Contractor shift: ${contractorLabel(c)} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})`}
+                        key={key}
+                        className={`chip chip-contractor ${buildsSchedules ? 'editable' : ''}`}
+                        title={`Contractor shift: ${contractorLabel(c)} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})${buildsSchedules ? ' — click to change' : ''}`}
+                        onClick={() => buildsSchedules && setEditKey(key)}
                       >
                         {contractorLabel(c)} · {st.name}
                       </div>
@@ -270,10 +317,8 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                   {date && (openByDate[date] || []).map((s, j) => {
                     const st = shiftById[s.shiftTypeId];
                     if (!st) return null;
-                    const key = `${s.date}|${s.shiftTypeId}|open`;
-                    if (buildsSchedules && editKey === key) {
-                      return <RoleSelect key={`o${j}`} date={s.date} shiftTypeId={s.shiftTypeId} fromUserId={null} />;
-                    }
+                    const key = `${s.date}|${s.shiftTypeId}|o${j}`;
+                    if (isEditing(key)) return seatEditor(key, s, { kind: 'open' });
                     return (
                       <div
                         key={`o${j}`}
