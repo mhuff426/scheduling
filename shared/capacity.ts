@@ -3,7 +3,7 @@
 // the generator builds the schedule either way.
 
 import { isCountingShiftType, requiredShifts } from './settlement.js';
-import { scheduleSlots, withoutContractorShifts } from './slots.js';
+import { contractorShiftsOf, scheduleSlots, withoutContractorShifts } from './slots.js';
 import type { Db, PersonValues, Slot } from './types.js';
 
 export interface Capacity {
@@ -26,7 +26,7 @@ export function scheduleCapacity(
   }
 ): Capacity {
   const byId = new Map(db.shiftTypes.map((s) => [s.id, s]));
-  const seatsToFill = withoutContractorShifts(scheduleSlots(db, schedule), schedule.contractorShifts ?? [])
+  const seatsToFill = withoutContractorShifts(scheduleSlots(db, schedule), contractorShiftsOf(schedule))
     .filter((s) => isCountingShiftType(byId.get(s.shiftTypeId))).length;
   const required = Object.values(schedule.personValues)
     .reduce((sum, v) => sum + requiredShifts({ requiredShifts: v.requiredShifts, maxShiftsOverride: v.shiftMaximum }), 0);

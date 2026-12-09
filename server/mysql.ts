@@ -186,7 +186,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       const electionVacation: unknown[][] = [];
       const prefAsks: unknown[][] = [];
       db.schedules.forEach((s, i) => {
-        schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, s.version ?? 1, i]);
+        schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, s.version, i]);
         (s.userIds || []).forEach((uid, j) => {
           const v = s.personValues?.[uid];
           schedUsers.push([s.id, uid, j, v?.requiredShifts ?? null, v?.shiftMaximum ?? null]);

@@ -203,10 +203,9 @@ export interface PersonValues {
 
 // What the build-schedule modal sends on Run (POST /api/schedules): the
 // block, the included shift types, the included people with their
-// required shifts and shift maximum for this schedule (left out: the
-// person's usual values) and the contractor shifts (a blank or missing label
-// is none).
-export interface BuildPerson extends Partial<PersonValues> {
+// required shifts and shift maximum for this schedule (both required; null is
+// none) and the contractor shifts (a blank or missing label is none).
+export interface BuildPerson extends PersonValues {
   userId: string;
 }
 export interface BuildScheduleRequest {
@@ -221,7 +220,7 @@ export interface BuildScheduleRequest {
 // version the modal pre-filled from and whether the admin acknowledged what
 // the rebuild discards (see rebuildDiscards).
 export interface RebuildScheduleRequest extends Omit<BuildScheduleRequest, 'blockIndex'> {
-  version: number;
+  expectedVersion: number;
   acknowledgedDiscards: boolean;
 }
 
@@ -230,9 +229,9 @@ export interface Schedule extends ScheduleDraft {
   createdAt: string;
   // Bumped whenever anything on the schedule changes (assignments, contractor
   // shifts, its trades, extra-day elections, settlement); a Rebuild is
-  // refused when it no longer matches the version it pre-filled from. Absent
-  // only on data predating the field, read as 1.
-  version?: number;
+  // refused when it no longer matches the version it pre-filled from. Data
+  // predating the field is at 1: loading (normalizeDb, the MySQL row) fills it.
+  version: number;
 }
 
 export interface TradeResponse {

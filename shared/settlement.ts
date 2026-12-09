@@ -73,6 +73,33 @@ export function personOnSchedule<P extends SettledPerson>(
   return { ...person, requiredShifts: v?.requiredShifts ?? null, maxShiftsOverride: v?.shiftMaximum ?? null };
 }
 
+// Whether a required shifts or shift maximum value is valid for a schedule:
+// a whole number of 0 or more, or none (null).
+export const isCountOrNone = (v: unknown): v is number | null =>
+  v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
+
+// A shift maximum as a schedule keeps it: 0 is no maximum (as in the roster,
+// see shiftMaximum), so it is kept as none.
+export const keptMaximum = (max: number | null): number | null => max || null;
+
+// A person's values for a schedule from a required shifts and a shift
+// maximum as given, or null when either isn't a whole number ≥ 0 or none.
+// The one place both rules live: the Build and Rebuild commands and the
+// build modal go through it (the migration through keptMaximum).
+export function schedulePersonValues(requiredShifts: unknown, shiftMaximum: unknown): PersonValues | null {
+  if (!isCountOrNone(requiredShifts) || !isCountOrNone(shiftMaximum)) return null;
+  return { requiredShifts, shiftMaximum: keptMaximum(shiftMaximum) };
+}
+
+// A Required or Max field as typed: none when blank, a whole number ≥ 0, or
+// undefined when it is neither.
+export function countFromText(text: string): number | null | undefined {
+  const t = text.trim();
+  if (t === '') return null;
+  const n = /^\d+$/.test(t) ? Number(t) : undefined;
+  return isCountOrNone(n) ? n : undefined;
+}
+
 // The values a new schedule starts from for a person: their usual required
 // shifts and shift maximum.
 export function usualValues(person: Pick<User, 'requiredShifts' | 'maxShiftsOverride'>): PersonValues {

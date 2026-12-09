@@ -304,7 +304,7 @@ assert.deepStrictEqual(parseConfirmedWarnings(['a', 2, null, 'b']), ['a', 'b'], 
 {
   const sched = (id: string, startDate: string, endDate: string, vacationCharges: VacationCharge[] = []): Schedule => ({
     id, startDate, endDate, userIds: ['b'], assignments: [], unfilled: [], counts: {}, warnings: [],
-    createdAt: '2099-01-01T00:00:00Z', vacationCharges,
+    createdAt: '2099-01-01T00:00:00Z', version: 1, vacationCharges,
   });
   const mkDb = (vacationDays: number, mustOff: string[], schedules: Schedule[]): Db => ({
     users: [mkUser({ vacationDays })], roles: [], shiftTypes: [day], settings: { maxVacationPerDay: 2 },

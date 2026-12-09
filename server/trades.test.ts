@@ -5,6 +5,8 @@ import {
   acceptDirect, rejectDirect, claimGiveaway, cancelTrade, extraShifts,
   setExtraElection, tradeOptions, swapPartners, acceptTrade,
 } from './trades.js';
+import * as tradesModule from './trades.js';
+import { bumpVersion } from './staleness.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
 import { scheduleEligibility, TRADE_POLICY } from './eligibility.js';
 import { yearBalance } from '../shared/settlement.js';
@@ -26,7 +28,7 @@ function mkDb(users: User[], assignments: Assignment[], timeOff: TimeOff[] = [])
     id: 'sch1', startDate: '2099-01-01', endDate: '2099-01-31',
     userIds: null as any,
     assignments, unfilled: [], counts: {}, warnings: [],
-    createdAt: '2099-01-01T00:00:00Z', preferenceStats: { asks: {}, median: 0 },
+    createdAt: '2099-01-01T00:00:00Z', version: 1, preferenceStats: { asks: {}, median: 0 },
   };
   return {
     users,
@@ -1002,75 +1004,92 @@ const tradeBlockingReason = (db: Db, slot: { date: string; shiftTypeId: string }
   assert.strictEqual(open.status, 'expired');
 }
 
-// ---- every change to a schedule's trades or elections bumps its version
-// (a Rebuild pre-filled from an older version is then refused as stale);
-// a refusal that changes nothing doesn't ----
+// ---- every command that changes a schedule's trades or elections bumps its
+// version (a Rebuild pre-filled from an older version is then refused as
+// stale); one that changes nothing doesn't ----
+// Each step runs one command and checks the version went up exactly when the
+// schedule or its trades changed, so a command that mutates and forgets to
+// bump fails here. Every command trades.ts exports must have a step.
 {
   const db = mkDb(
     [mkUser('a', 'Ann', { requiredShifts: 1 }), mkUser('b', 'Ben'), mkUser('c', 'Cy')],
     [
       A('a', '2099-01-05', 'day'), A('a', '2099-01-06', 'day'), A('a', '2099-01-07', 'day'),
       A('b', '2099-01-10', 'day'), A('b', '2099-01-11', 'day'), A('c', '2099-01-12', 'day'),
+      A('a', '2099-01-13', 'day'), A('b', '2099-01-14', 'day'),
     ]
   );
   const schedule = db.schedules[0];
-  let seen = schedule.version ?? 1;
-  const bumped = (what: string) => {
-    assert.ok((schedule.version ?? 1) > seen, `${what} bumps the version`);
-    seen = schedule.version!;
+  // Everything a Rebuild would discard or regenerate: the schedule (but its
+  // version) and its trades.
+  const state = () => JSON.stringify({ ...schedule, version: 0, trades: db.trades.filter((t) => t.scheduleId === schedule.id) });
+  const ran = new Set<string>();
+  const step = <T>(command: string, what: string, expect: 'changes' | 'refused', run: () => Outcome<T>): T => {
+    ran.add(command);
+    const [before, version] = [state(), schedule.version];
+    const o = run();
+    const changed = state() !== before;
+    assert.strictEqual(schedule.version, changed ? version + 1 : version,
+      `${what}: ${changed ? 'changed the schedule, so bumps its version once' : 'changed nothing, so leaves the version'}`);
+    if (expect === 'changes') assert.ok(changed, `${what} changes the schedule`);
+    else assert.ok(!o.ok && !changed, `${what} is refused and changes nothing`);
+    return (o.ok ? o.value : undefined) as T;
   };
-  const unchanged = (what: string) => assert.strictEqual(schedule.version ?? 1, seen, `${what} leaves the version`);
   const shift = (date: string) => ({ date, shiftTypeId: 'day' });
 
-  const open = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: shift('2099-01-05') }));
-  bumped('posting a trade');
-  assert.ok(!createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: shift('2099-01-05') }).ok);
-  unchanged('a refused post');
-  value(respondToOpenTrade(db, as(db, 'b'), { tradeId: open.id, ...shift('2099-01-10') }));
-  bumped('responding');
-  value(withdrawResponse(db, as(db, 'b'), { tradeId: open.id }));
-  bumped('withdrawing a response');
-  value(respondToOpenTrade(db, as(db, 'b'), { tradeId: open.id, ...shift('2099-01-10') }));
-  bumped('responding again');
-  value(acceptOpenResponse(db, as(db, 'a'), { tradeId: open.id, responseUserId: 'b' }));
-  bumped('accepting an open swap');
+  const open = step('createTrade', 'posting a trade', 'changes', () =>
+    createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: shift('2099-01-05') }));
+  step('createTrade', 'a refused post', 'refused', () =>
+    createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: shift('2099-01-05') }));
+  step('respondToOpenTrade', 'responding', 'changes', () =>
+    respondToOpenTrade(db, as(db, 'b'), { tradeId: open.id, ...shift('2099-01-10') }));
+  step('withdrawResponse', 'withdrawing a response', 'changes', () =>
+    withdrawResponse(db, as(db, 'b'), { tradeId: open.id }));
+  step('respondToOpenTrade', 'responding again', 'changes', () =>
+    respondToOpenTrade(db, as(db, 'b'), { tradeId: open.id, ...shift('2099-01-10') }));
+  step('acceptOpenResponse', 'accepting an open swap', 'changes', () =>
+    acceptOpenResponse(db, as(db, 'a'), { tradeId: open.id, responseUserId: 'b' }));
 
-  const direct = value(createTrade(db, as(db, 'a'), {
+  const direct = step('createTrade', 'proposing a direct swap', 'changes', () => createTrade(db, as(db, 'a'), {
     scheduleId: 'sch1', type: 'direct', offered: shift('2099-01-06'), toUserId: 'b', requested: shift('2099-01-11'),
   }));
-  bumped('proposing a direct swap');
-  value(rejectDirect(db, as(db, 'b'), { tradeId: direct.id }));
-  bumped('rejecting it');
-  const direct2 = value(createTrade(db, as(db, 'a'), {
+  step('rejectDirect', 'rejecting it', 'changes', () => rejectDirect(db, as(db, 'b'), { tradeId: direct.id }));
+  const direct2 = step('createTrade', 'proposing again', 'changes', () => createTrade(db, as(db, 'a'), {
     scheduleId: 'sch1', type: 'direct', offered: shift('2099-01-06'), toUserId: 'b', requested: shift('2099-01-11'),
   }));
-  bumped('proposing again');
-  value(acceptDirect(db, as(db, 'b'), { tradeId: direct2.id }));
-  bumped('accepting a direct swap');
+  step('acceptDirect', 'accepting a direct swap', 'changes', () => acceptDirect(db, as(db, 'b'), { tradeId: direct2.id }));
+  const direct3 = step('createTrade', 'proposing a third', 'changes', () => createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct', offered: shift('2099-01-13'), toUserId: 'b', requested: shift('2099-01-14'),
+  }));
+  step('acceptTrade', 'accepting it through acceptTrade', 'changes', () => acceptTrade(db, as(db, 'b'), { tradeId: direct3.id }));
 
-  const give = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'giveaway', offered: shift('2099-01-07') }));
-  bumped('posting a giveaway');
-  value(cancelTrade(db, as(db, 'a'), { tradeId: give.id }));
-  bumped('cancelling it');
-  const give2 = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'giveaway', offered: shift('2099-01-07') }));
-  bumped('posting it again');
-  value(claimGiveaway(db, as(db, 'c'), { tradeId: give2.id }));
-  bumped('claiming a giveaway');
+  const give = step('createTrade', 'posting a giveaway', 'changes', () =>
+    createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'giveaway', offered: shift('2099-01-07') }));
+  step('cancelTrade', 'cancelling it', 'changes', () => cancelTrade(db, as(db, 'a'), { tradeId: give.id }));
+  const give2 = step('createTrade', 'posting it again', 'changes', () =>
+    createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'giveaway', offered: shift('2099-01-07') }));
+  step('claimGiveaway', 'claiming a giveaway', 'changes', () => claimGiveaway(db, as(db, 'c'), { tradeId: give2.id }));
 
-  // Ben now holds the 5th and 6th, two more than his requirement of none.
-  value(setExtraElection(db, as(db, 'b'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 1 }));
-  bumped('an extra-day election');
-  assert.ok(!setExtraElection(db, as(db, 'b'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 99 }).ok);
-  unchanged('a refused election');
+  // Ben now holds more than his requirement of none.
+  step('setExtraElection', 'an extra-day election', 'changes', () =>
+    setExtraElection(db, as(db, 'b'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 1 }));
+  step('setExtraElection', 'a refused election', 'refused', () =>
+    setExtraElection(db, as(db, 'b'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 99 }));
 
   // A refusal that expires a stale trade keeps the expiry, and the bump.
-  const stale = value(createTrade(db, as(db, 'c'), { scheduleId: 'sch1', type: 'open', offered: shift('2099-01-12') }));
-  bumped('posting');
+  const stale = step('createTrade', 'posting', 'changes', () =>
+    createTrade(db, as(db, 'c'), { scheduleId: 'sch1', type: 'open', offered: shift('2099-01-12') }));
   schedule.assignments.find((x) => x.date === '2099-01-12')!.userId = 'b';
-  seen = schedule.version ?? 1;
-  const expiring = respondToOpenTrade(db, as(db, 'a'), { tradeId: stale.id, ...shift('2099-01-11') });
-  assert.ok(persists(expiring));
-  bumped('expiring a stale trade');
+  bumpVersion(schedule); // (the admin's reassign, as it bumps)
+  const expiring = step('respondToOpenTrade', 'expiring a stale trade', 'changes', () =>
+    respondToOpenTrade(db, as(db, 'a'), { tradeId: stale.id, ...shift('2099-01-11') }));
+  assert.strictEqual(expiring, undefined, 'refused');
+  assert.strictEqual(db.trades.find((t) => t.id === stale.id)!.status, 'expired');
+
+  // Every command has a step; the rest of trades.ts's exports only read.
+  const reads = ['eligibleSwapShifts', 'tradeOptions', 'swapPartners', 'extraShifts'];
+  const commands = Object.keys(tradesModule).filter((name) => !reads.includes(name));
+  assert.deepStrictEqual(commands.filter((name) => !ran.has(name)), [], 'a command with no version step');
 }
 
 // ---- acceptTrade accepts an open swap's offer or a direct proposal ----

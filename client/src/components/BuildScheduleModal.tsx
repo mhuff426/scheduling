@@ -3,9 +3,9 @@ import { api } from '../api';
 import { DOW, MONTHS, addDays, formatTime, prettyDate, weekStart } from '../dates';
 import { safeBg } from '../contrast';
 import {
-  STEPS, buildRequest, changedFrom, includedUserIds, isBuilt, newDraft, rebuildBlock, rebuildDraft, rebuildRequest,
+  STEPS, buildRequest, changedFrom, draftBlock, includedUserIds, isBuilt, newDraft, rebuildDraft, rebuildRequest,
   removedNotice, seatsByDate, stepProblem, usualText, withBlock, withContractor, withContractorLabel, withShiftTypeToggled, withoutContractor,
-  type BuildDraft, type DraftChange, type PersonDraft, type StepId, type ValueField,
+  type BuildDraft, type DateRange, type DraftChange, type PersonDraft, type StepId, type ValueField,
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
@@ -24,16 +24,19 @@ interface Props {
 }
 
 const shiftLabel = (s: ShiftType) => `${s.name} · ${formatTime(s.startTime)}–${formatTime(s.endTime)}`;
-const blockLabel = (b: Block) => `${prettyDate(b.startDate)} → ${prettyDate(b.endDate)}`;
+const blockLabel = (b: DateRange) => `${prettyDate(b.startDate)} → ${prettyDate(b.endDate)}`;
+const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+const discardsText = (d: RebuildDiscards) =>
+  `${plural(d.trades, 'trade')}, ${plural(d.elections, 'extra-day election')} and ${plural(d.giveawayCharges, 'giveaway vacation charge')}`;
 
 // The build-schedule modal: one step at a time, Back/Next keep the draft,
 // closing discards it (it lives only in this component), and nothing is saved
 // until Run. With `rebuild` it is a Rebuild: pre-filled from that schedule,
 // its block fixed, and Run replaces it.
-export default function BuildScheduleModal({ db, act, blocks: window = [], rebuild, onClose }: Props) {
-  const blocks = rebuild ? [rebuildBlock(rebuild)] : window;
+export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onClose }: Props) {
   const [initial] = useState(() => (rebuild ? rebuildDraft(db, rebuild) : { draft: newDraft(db, blocks), notices: [] }));
   const [draft, setDraft] = useState<BuildDraft>(initial.draft);
+  const block = draftBlock(draft, blocks);
   const [stepIdx, setStepIdx] = useState(0);
   const [busy, setBusy] = useState(false);
   const [runError, setRunError] = useState('');
@@ -41,18 +44,24 @@ export default function BuildScheduleModal({ db, act, blocks: window = [], rebui
   // (or what a Rebuild's pre-fill dropped).
   const [notice, setNotice] = useState(initial.notices.join(' · '));
   // A Rebuild sends the version it pre-filled from. Refused as stale, it
-  // keeps everything entered and takes the version the refreshed data shows,
-  // so that running again (after a review) goes through.
-  const [version, setVersion] = useState(rebuild?.version ?? 1);
+  // keeps everything entered, says what changed (the refreshed discards) so
+  // the admin reviews before running again, and takes the version the
+  // refreshed data shows, so that running again goes through.
+  const [version, setVersion] = useState(rebuild?.version);
   const [acknowledged, setAcknowledged] = useState(false);
   const [adoptLatest, setAdoptLatest] = useState(false);
+  const [staleNotice, setStaleNotice] = useState('');
   const current = rebuild && (db.schedules.find((s) => s.id === rebuild.id) ?? rebuild);
   useEffect(() => {
     if (!adoptLatest || !current) return;
-    setVersion(current.version ?? 1);
+    setVersion(current.version);
     setAcknowledged(false); // what's discarded may have changed: tick again
+    setStaleNotice(
+      `Someone changed this schedule while you were rebuilding. Run now discards ${discardsText(rebuildDiscards(db, current))}. ` +
+      'Review your entries and the schedule, then run again.'
+    );
     setAdoptLatest(false);
-  }, [adoptLatest, current]);
+  }, [adoptLatest, current, db]);
   const discards = current ? rebuildDiscards(db, current) : null;
   const step = STEPS[stepIdx];
   const problem = stepProblem(step.id, draft, db)
@@ -71,10 +80,11 @@ export default function BuildScheduleModal({ db, act, blocks: window = [], rebui
   const run = async () => {
     setBusy(true);
     setRunError('');
+    setStaleNotice('');
     let stale = false;
     const ok = await act(async () => {
       try {
-        if (rebuild) await api.rebuildSchedule(rebuild.id, rebuildRequest(draft, db, version, acknowledged));
+        if (rebuild) await api.rebuildSchedule(rebuild.id, rebuildRequest(draft, db, version!, acknowledged));
         else await api.createSchedule(buildRequest(draft, db));
       } catch (e) {
         setRunError((e as Error).message);
@@ -107,9 +117,10 @@ export default function BuildScheduleModal({ db, act, blocks: window = [], rebui
         </ol>
 
         <div className="build-body">
+          {staleNotice && <p className="build-notice" role="status" data-testid="rebuild-stale">{staleNotice}</p>}
           <StepBody
             step={step.id} draft={draft} update={update} change={change} setDraft={setDraft} db={db} blocks={blocks}
-            rebuild={!!rebuild} discards={discards} acknowledged={acknowledged} setAcknowledged={setAcknowledged}
+            block={block} rebuild={!!rebuild} discards={discards} acknowledged={acknowledged} setAcknowledged={setAcknowledged}
           />
           {notice && <p className="build-notice" role="status">{notice}</p>}
         </div>
@@ -149,7 +160,8 @@ interface StepProps {
   change: (c: DraftChange) => void; // a step-1 change that may remove contractor shifts
   setDraft: (next: (d: BuildDraft) => BuildDraft) => void;
   db: AppState;
-  blocks: Block[];
+  blocks: Block[]; // a Build's selectable window
+  block: DateRange | undefined; // the draft's block (see draftBlock)
   rebuild: boolean; // a Rebuild: the block is fixed
   discards: RebuildDiscards | null; // what a Rebuild's Run discards
   acknowledged: boolean;
@@ -165,11 +177,11 @@ function StepBody(props: StepProps) {
   }
 }
 
-function BlockStep({ draft, change, db, blocks, rebuild }: StepProps) {
+function BlockStep({ draft, change, db, blocks, block, rebuild }: StepProps) {
   return (
     <>
       {rebuild ? (
-        <p>Schedule block: <strong>{blockLabel(blocks[0])}</strong> <span className="muted small">(a rebuild keeps its block)</span></p>
+        <p>Schedule block: <strong>{block && blockLabel(block)}</strong> <span className="muted small">(a rebuild keeps its block)</span></p>
       ) : <div className="form-grid">
         <label>
           Schedule block
@@ -209,8 +221,7 @@ function BlockStep({ draft, change, db, blocks, rebuild }: StepProps) {
   );
 }
 
-function PeopleStep({ draft, update, db, blocks }: StepProps) {
-  const block = blocks.find((b) => b.index === draft.blockIndex);
+function PeopleStep({ draft, update, db, block }: StepProps) {
   const setRow = (id: string, patch: Partial<PersonDraft>) =>
     update({ people: { ...draft.people, [id]: { ...draft.people[id], ...patch } } });
   return (
@@ -218,7 +229,7 @@ function PeopleStep({ draft, update, db, blocks }: StepProps) {
       <legend>Who can be scheduled in this block</legend>
       <div className="build-people">
         {db.users.map((u) => (
-          <div key={u.id} className="build-person">
+          <div key={u.id} className={`build-person ${draft.people[u.id]?.included ? '' : 'excluded'}`}>
             <label className="include-item">
               <input
                 type="checkbox"
@@ -302,8 +313,7 @@ function AwayChips({ away }: { away: AwayInBlock }) {
 // Step 3: the block as a month-style calendar (weeks as rows, Sun–Sat), each
 // day listing one line per seat of its included shifts; a seat marked as a
 // contractor shift becomes a chip with an optional name and a release ✕.
-function ContractorStep({ draft, setDraft, db, blocks }: StepProps) {
-  const block = blocks.find((b) => b.index === draft.blockIndex);
+function ContractorStep({ draft, setDraft, db, block }: StepProps) {
   if (!block) return null;
   const seats = seatsByDate(draft, db, block);
   const days: string[] = [];
@@ -370,8 +380,7 @@ function ContractorStep({ draft, setDraft, db, blocks }: StepProps) {
 
 // A warning (Run stays enabled) when there are fewer counting seats left to
 // fill than the included people's required shifts: someone will end up short.
-function CapacityWarning({ draft, db, blocks }: StepProps) {
-  const block = blocks.find((b) => b.index === draft.blockIndex);
+function CapacityWarning({ draft, db, block }: StepProps) {
   if (!block) return null;
   const request = buildRequest(draft, db);
   const { seatsToFill, required } = scheduleCapacity(db, {
@@ -379,12 +388,9 @@ function CapacityWarning({ draft, db, blocks }: StepProps) {
     endDate: block.endDate,
     shiftTypeIds: request.shiftTypeIds,
     contractorShifts: request.contractorShifts,
-    personValues: Object.fromEntries(request.people.map((p) => [
-      p.userId, { requiredShifts: p.requiredShifts ?? null, shiftMaximum: p.shiftMaximum ?? null },
-    ])),
+    personValues: Object.fromEntries(request.people.map(({ userId, ...values }) => [userId, values])),
   });
   if (seatsToFill >= required) return null;
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   return (
     <p className="build-capacity" role="status" data-testid="capacity-warning">
       ⚠ Fewer seats than required shifts: {plural(seatsToFill, 'seat')} to fill, {plural(required, 'required shift')}.
@@ -393,8 +399,7 @@ function CapacityWarning({ draft, db, blocks }: StepProps) {
   );
 }
 
-function ConfirmStep({ draft, db, blocks }: StepProps) {
-  const block = blocks.find((b) => b.index === draft.blockIndex);
+function ConfirmStep({ draft, db, block }: StepProps) {
   const types = db.shiftTypes.filter((s) => draft.shiftTypeIds.includes(s.id));
   const leftOutTypes = db.shiftTypes.filter((s) => !draft.shiftTypeIds.includes(s.id));
   const ids = includedUserIds(draft);
@@ -455,15 +460,12 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
 // understand" tick Run waits for when any count is above zero.
 function DiscardsAck({ discards, acknowledged, setAcknowledged }: StepProps) {
   if (!discards) return null;
-  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
   if (!discardsAnything(discards))
     return <p className="muted small build-discards">Rebuilding discards nothing: the schedule has no trades, extra-day elections or giveaway vacation charges.</p>;
   return (
     <div className="build-discards" data-testid="rebuild-discards">
       <p>
-        <strong>Rebuilding discards</strong> this schedule's{' '}
-        {plural(discards.trades, 'trade')}, {plural(discards.elections, 'extra-day election')} and{' '}
-        {plural(discards.giveawayCharges, 'giveaway vacation charge')}.
+        <strong>Rebuilding discards</strong> this schedule's {discardsText(discards)}.
       </p>
       <label className="include-item">
         <input type="checkbox" checked={acknowledged} onChange={(e) => setAcknowledged(e.target.checked)} />
