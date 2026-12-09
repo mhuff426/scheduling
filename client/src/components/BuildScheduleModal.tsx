@@ -9,6 +9,7 @@ import {
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
+import { scheduleCapacity } from '../../../shared/capacity.js';
 import { contractorLabel } from '../../../shared/slots.js';
 import type { AppState, AwayTime, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
@@ -126,7 +127,7 @@ function StepBody(props: StepProps) {
     case 'block': return <BlockStep {...props} />;
     case 'people': return <PeopleStep {...props} />;
     case 'contractors': return <ContractorStep {...props} />;
-    case 'confirm': return <ConfirmStep {...props} />;
+    case 'confirm': return <><CapacityWarning {...props} /><ConfirmStep {...props} /></>;
   }
 }
 
@@ -328,6 +329,31 @@ function ContractorStep({ draft, setDraft, db, blocks }: StepProps) {
         })}
       </div>
     </>
+  );
+}
+
+// A warning (Run stays enabled) when there are fewer counting seats left to
+// fill than the included people's required shifts: someone will end up short.
+function CapacityWarning({ draft, db, blocks }: StepProps) {
+  const block = blocks.find((b) => b.index === draft.blockIndex);
+  if (!block) return null;
+  const request = buildRequest(draft, db);
+  const { seatsToFill, required } = scheduleCapacity(db, {
+    startDate: block.startDate,
+    endDate: block.endDate,
+    shiftTypeIds: request.shiftTypeIds,
+    contractorShifts: request.contractorShifts,
+    personValues: Object.fromEntries(request.people.map((p) => [
+      p.userId, { requiredShifts: p.requiredShifts ?? null, shiftMaximum: p.shiftMaximum ?? null },
+    ])),
+  });
+  if (seatsToFill >= required) return null;
+  const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+  return (
+    <p className="build-capacity" role="status" data-testid="capacity-warning">
+      ⚠ Fewer seats than required shifts: {plural(seatsToFill, 'seat')} to fill, {plural(required, 'required shift')}.
+      {' '}Some people will end up with a shortfall. You can still run it.
+    </p>
   );
 }
 
