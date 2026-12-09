@@ -40,13 +40,24 @@ function value<T>(o: Outcome<T>): T {
 const reasonOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : o.refusal.reason);
 const refusalOf =(o: Outcome<unknown>) => (o.ok ? 'ok' : `${o.refusal.reason}: ${o.refusal.message}`);
 
+// The Build input with every shift type and everyone included, as the modal
+// starts out; `extra` overrides any part of it.
+type BuildInput = Parameters<typeof buildSchedule>[2];
+const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
+  blockIndex: 0,
+  shiftTypeIds: db.shiftTypes.map((s) => s.id),
+  people: db.users.map((u) => ({ userId: u.id })),
+  ...extra,
+});
+
 // ---- build: happy path ----
 {
   const db = mkDb();
-  const schedule = value(buildSchedule(db, as(db, 'admin'), { blockIndex: 0 }));
+  const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db)));
   assert.strictEqual(schedule.startDate, '2050-01-01');
   assert.strictEqual(schedule.endDate, '2050-01-14');
-  assert.deepStrictEqual(schedule.userIds, ['admin', 'a', 'b'], 'everyone included by default');
+  assert.deepStrictEqual(schedule.userIds, ['admin', 'a', 'b']);
+  assert.deepStrictEqual(schedule.shiftTypeIds, ['day']);
   assert.deepStrictEqual(db.schedules, [schedule], 'saved');
   assert.strictEqual(schedule.assignments.length + schedule.unfilled.length, 14, 'one Day slot per day');
   assert.notStrictEqual(db.meta.rotationCursor, 0, 'rotation cursor moved forward');
@@ -55,24 +66,29 @@ const refusalOf =(o: Outcome<unknown>) => (o.ok ? 'ok' : `${o.refusal.reason}: $
 // ---- build: non-admin forbidden ----
 {
   const db = mkDb();
-  assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'a'), { blockIndex: 0 })), 'forbidden: Admin access required.');
+  assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'a'), fullBuild(db))), 'forbidden: Admin access required.');
   assert.deepStrictEqual(db.schedules, []);
 }
 
 // ---- build: each refusal, in the order they're checked ----
 {
-  const build = (db: Db, input: { blockIndex: unknown; userIds?: unknown }, today = TODAY) =>
-    refusalOf(buildSchedule(db, as(db, 'admin', today), input));
+  const build = (db: Db, extra: Partial<BuildInput>, today = TODAY) =>
+    refusalOf(buildSchedule(db, as(db, 'admin', today), fullBuild(db, extra)));
 
   let db = mkDb({ settings: { maxVacationPerDay: 2, cadence: null } });
-  assert.strictEqual(build(db, { blockIndex: 0 }), 'invalid: Configure a schedule cadence in Settings first.');
+  assert.strictEqual(build(db, {}), 'invalid: Configure a schedule cadence in Settings first.');
   db = mkDb({ shiftTypes: [] });
-  assert.strictEqual(build(db, { blockIndex: 0 }), 'invalid: Configure at least one shift type first.');
+  assert.strictEqual(build(db, {}), 'invalid: Configure at least one shift type first.');
   db = mkDb();
   for (const blockIndex of [undefined, -1, 1.5, 'x'])
     assert.strictEqual(build(db, { blockIndex }), 'invalid: Pick a schedule block.', `blockIndex ${blockIndex}`);
-  assert.strictEqual(build(db, { blockIndex: 0, userIds: ['ghost'] }), 'invalid: Include at least one person in the block.');
-  assert.strictEqual(build(db, { blockIndex: 0, userIds: [] }), 'invalid: Include at least one person in the block.');
+  for (const shiftTypeIds of [undefined, [], 'day'])
+    assert.strictEqual(build(db, { shiftTypeIds }), 'invalid: Include at least one shift type.', `shiftTypeIds ${shiftTypeIds}`);
+  assert.strictEqual(build(db, { shiftTypeIds: ['day', 'gone'] }), 'invalid: A shift type in this schedule no longer exists.');
+  for (const people of [undefined, [], 'a'])
+    assert.strictEqual(build(db, { people }), 'invalid: Include at least one person in the block.', `people ${people}`);
+  assert.strictEqual(build(db, { people: [{ userId: 'a' }, { userId: 'ghost' }] }), 'invalid: A person in this schedule no longer exists.');
+  assert.strictEqual(build(db, { people: [{ userId: 'a' }, 'b'] }), 'invalid: A person in this schedule no longer exists.');
   assert.deepStrictEqual(db.schedules, [], 'nothing built');
 }
 
@@ -83,7 +99,7 @@ const refusalOf =(o: Outcome<unknown>) => (o.ok ? 'ok' : `${o.refusal.reason}: $
   const late = '2050-01-15';
   const build = (blockIndex: number) => {
     const db = mkDb();
-    return refusalOf(buildSchedule(db, as(db, 'admin', late), { blockIndex }));
+    return refusalOf(buildSchedule(db, as(db, 'admin', late), fullBuild(db, { blockIndex })));
   };
   assert.strictEqual(build(0), outside, 'a block that has ended');
   assert.strictEqual(build(1), 'ok', 'the current block');
@@ -91,29 +107,74 @@ const refusalOf =(o: Outcome<unknown>) => (o.ok ? 'ok' : `${o.refusal.reason}: $
   assert.strictEqual(build(6), outside, 'one past the window');
   // On a block's last day it is still current.
   const db = mkDb();
-  assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'admin', '2050-01-14'), { blockIndex: 0 })), 'ok');
+  assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'admin', '2050-01-14'), fullBuild(db))), 'ok');
 }
 
 // ---- build: a block that already has a schedule ----
 {
   const db = mkDb();
-  value(buildSchedule(db, as(db, 'admin'), { blockIndex: 0 }));
+  value(buildSchedule(db, as(db, 'admin'), fullBuild(db)));
   const cursor = db.meta.rotationCursor;
   assert.strictEqual(
-    refusalOf(buildSchedule(db, as(db, 'admin'), { blockIndex: 0 })),
+    refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db))),
     'invalid: A schedule for this block already exists — delete it first to regenerate.'
   );
   assert.strictEqual(db.schedules.length, 1);
   assert.strictEqual(db.meta.rotationCursor, cursor, 'cursor untouched');
-  assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'admin'), { blockIndex: 1 })), 'ok', 'the next block is free');
+  assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db, { blockIndex: 1 }))), 'ok', 'the next block is free');
 }
 
-// ---- build: only the requested, known people are included ----
+// ---- build: only the included people are scheduled ----
 {
   const db = mkDb();
-  const schedule = value(buildSchedule(db, as(db, 'admin'), { blockIndex: 0, userIds: ['a', 'ghost'] }));
-  assert.deepStrictEqual(schedule.userIds, ['a']);
+  const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people: [{ userId: 'a' }, { userId: 'a' }] })));
+  assert.deepStrictEqual(schedule.userIds, ['a'], 'a person listed twice is included once');
   assert.ok(schedule.assignments.every((x) => x.userId === 'a'));
+}
+
+// ---- build: a left-out shift type has no shifts in the schedule ----
+// Nobody may work the Night (it's role-gated to a role no one has), so a
+// built Night would be all open shifts with warnings.
+{
+  const nightOnly: ShiftType = {
+    id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null,
+    staffRequired: 1, standby: false, allowedRoles: ['role-nurse'],
+  };
+  const db = mkDb({ shiftTypes: [day, nightOnly] });
+  const both = structuredClone(db);
+  const withNight = value(buildSchedule(both, as(both, 'admin'), fullBuild(both)));
+  assert.ok(withNight.unfilled.some((s) => s.shiftTypeId === 'night'), 'built with the Night, it is open');
+  assert.ok(withNight.warnings!.some((w) => w.startsWith('Open shift: Night')));
+
+  const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { shiftTypeIds: ['day'] })));
+  assert.deepStrictEqual(schedule.shiftTypeIds, ['day']);
+  assert.ok(!schedule.assignments.some((a) => a.shiftTypeId === 'night'), 'no Night assignments');
+  assert.ok(!schedule.unfilled.some((s) => s.shiftTypeId === 'night'), 'no open Nights');
+  assert.ok(!schedule.warnings!.some((w) => w.includes('Night')), 'no Night warnings');
+  assert.strictEqual(schedule.assignments.length + schedule.unfilled.length, 14, 'one Day slot per day');
+}
+
+// ---- build: schedulable days count only included shift types ----
+// Ann needs 3 shifts; only a weekly Saturday shift is included (Sat 2050-01-01
+// and 08), and a must-off day on the 8th leaves her 1 schedulable day. Her
+// vacation charge for the 8th is explained from the included Saturdays alone:
+// counting the left-out daily Night would give 13 schedulable days.
+{
+  const sat: ShiftType = { ...day, id: 'sat', name: 'Saturday', frequency: 'weekly', dayOfWeek: 6 };
+  const nightDaily: ShiftType = { ...day, id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00' };
+  const db = mkDb({
+    users: [admin, mkUser('a', 'Ann', { requiredShifts: 3 })],
+    shiftTypes: [sat, nightDaily],
+    timeOff: [{ id: 't1', userId: 'a', date: '2050-01-08', type: 'vacation' }],
+  });
+  const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
+    shiftTypeIds: ['sat'], people: [{ userId: 'a' }],
+  })));
+  assert.deepStrictEqual(schedule.assignments.map((a) => a.date), ['2050-01-01']);
+  assert.ok(
+    schedule.warnings!.includes('Ann charged 1 vacation day: 1 unavoidable (only 1 schedulable day for 3 required).'),
+    schedule.warnings!.join('\n')
+  );
 }
 
 // ---- reassign ----
@@ -245,6 +306,17 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   assert.strictEqual(refusalOf(reassign(db, { toUserId: null })), 'invalid: Pick an employee for the open shift.');
   assert.strictEqual(refusalOf(reassign(db, { date: '2099-01-20' })), 'not_found: Open shift not found.');
   assert.strictEqual(refusalOf(reassign(db, { fromUserId: 'cy' })), 'not_found: Assignment not found.');
+}
+
+// A shift type the schedule leaves out can't be reassigned onto.
+{
+  const db = reassignDb();
+  db.schedules[0].shiftTypeIds = ['day'];
+  assert.strictEqual(
+    refusalOf(reassign(db, { ...nightShift, toUserId: 'cy' })),
+    "invalid: That shift type isn't included in this schedule."
+  );
+  value(reassign(db, { toUserId: 'cy' }));
 }
 
 // Non-admin forbidden.

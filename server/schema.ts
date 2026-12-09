@@ -141,6 +141,15 @@ export const SCHEMA_STATEMENTS: string[] = [
     PRIMARY KEY (\`schedule_id\`, \`user_id\`),
     FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
+  // A schedule's included shift types (no FK to shift_types: a deleted type
+  // stays listed, like assignments keep its id).
+  `CREATE TABLE IF NOT EXISTS \`schedule_shift_types\` (
+    \`schedule_id\` VARCHAR(64) NOT NULL,
+    \`shift_type_id\` VARCHAR(64) NOT NULL,
+    \`position\` INT NOT NULL,
+    PRIMARY KEY (\`schedule_id\`, \`shift_type_id\`),
+    FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
+  ) ${TABLE_SUFFIX}`,
   // Surrogate PK: duplicate (date, shiftTypeId) rows are legal when a shift
   // needs more than one person.
   `CREATE TABLE IF NOT EXISTS \`assignments\` (
@@ -406,6 +415,39 @@ async function migrateWeightToStandby(pool: Pool): Promise<void> {
   await pool.query('ALTER TABLE `shift_types` DROP COLUMN `weight`');
 }
 
+// The schedule_shift_types rows ([schedule, shift type, position]) that give
+// each schedule without included shift types every shift type in
+// `shiftTypes` (ordered by position). Pure, so it's testable without MySQL.
+export function includedShiftTypeRows(
+  schedules: { id: string }[], existing: { schedule_id: string }[], shiftTypes: { id: string }[]
+): [string, string, number][] {
+  const done = new Set(existing.map((r) => r.schedule_id));
+  const rows: [string, string, number][] = [];
+  for (const { id } of schedules) {
+    if (done.has(id)) continue;
+    shiftTypes.forEach((st, i) => rows.push([id, st.id, i]));
+  }
+  return rows;
+}
+
+// Included shift types (#80): every schedule built before a schedule chose
+// its shift types includes all shift types that exist at migration. A built
+// schedule always has at least one, so "has none" marks one still to migrate;
+// that makes the migration idempotent without a marker.
+async function migrateIncludedShiftTypes(pool: Pool): Promise<void> {
+  await inTransaction(pool, async (conn) => {
+    const [schedules] = await conn.query('SELECT `id` FROM `schedules` ORDER BY `position`');
+    const [existing] = await conn.query('SELECT DISTINCT `schedule_id` FROM `schedule_shift_types`');
+    const [shiftTypes] = await conn.query('SELECT `id` FROM `shift_types` ORDER BY `position`');
+    const rows = includedShiftTypeRows(
+      schedules as { id: string }[], existing as { schedule_id: string }[], shiftTypes as { id: string }[]
+    );
+    if (rows.length) {
+      await conn.query('INSERT INTO `schedule_shift_types` (`schedule_id`, `shift_type_id`, `position`) VALUES ?', [rows]);
+    }
+  });
+}
+
 async function ensureIndex(pool: Pool, table: string, index: string, ddl: string): Promise<void> {
   const [rows] = await pool.query(
     'SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1',
@@ -442,4 +484,5 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await ensureIndex(pool, 'users', 'uq_users_email', 'UNIQUE KEY `uq_users_email` (`email`)');
   await migrateToVacationYears(pool);
   await migrateWeightToStandby(pool);
+  await migrateIncludedShiftTypes(pool);
 }
