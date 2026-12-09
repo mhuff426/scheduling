@@ -124,6 +124,15 @@ export interface Assignment extends Slot {
   userId: string;
 }
 
+// One seat on a shift held by a contractor, who isn't a person in the system
+// (GLOSSARY.md). Neither an assignment nor unfilled: the generator leaves it
+// alone, and it is never traded and never settled. Like assignments, the same
+// date and shift type may appear more than once (one per seat). `label` is the
+// contractor's name; none (null) shows as "Contractor" (see contractorLabel).
+export interface ContractorShift extends Slot {
+  label: string | null;
+}
+
 // A person's extra-day election for one schedule: vacation days elected per
 // vacation year (keyed by the year, e.g. "2026"), plus incentive days.
 export interface ExtraElection {
@@ -166,6 +175,9 @@ export interface ScheduleDraft {
   personValues?: Record<string, PersonValues>;
   assignments: Assignment[];
   unfilled: Slot[];
+  // Seats held by contractors. Absent only on data predating the field, read
+  // as none.
+  contractorShifts?: ContractorShift[];
   counts?: Record<string, number>;
   warnings?: string[];
   vacationCharges?: VacationCharge[];
@@ -182,9 +194,10 @@ export interface PersonValues {
 }
 
 // What the build-schedule modal sends on Run (POST /api/schedules): the
-// block, the included shift types and the included people with their
+// block, the included shift types, the included people with their
 // required shifts and shift maximum for this schedule (left out: the
-// person's usual values).
+// person's usual values) and the contractor shifts (a blank or missing label
+// is none).
 export interface BuildPerson extends Partial<PersonValues> {
   userId: string;
 }
@@ -192,6 +205,7 @@ export interface BuildScheduleRequest {
   blockIndex: number;
   shiftTypeIds: string[];
   people: BuildPerson[];
+  contractorShifts?: (Slot & { label?: string | null })[];
 }
 
 export interface Schedule extends ScheduleDraft {

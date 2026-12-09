@@ -133,6 +133,8 @@ export function normalizeDb(loaded: Db): Db {
     s.personValues ??= Object.fromEntries(
       loaded.users.filter((u) => !s.userIds || s.userIds.includes(u.id)).map((u) => [u.id, usualValues(u)])
     );
+    // Contractor shifts: none before they existed; a blank label is none.
+    s.contractorShifts = (s.contractorShifts ?? []).map((c) => ({ ...c, label: c.label?.trim() || null }));
     const legacy: LegacySchedule = s;
     Object.assign(legacy, migrateLegacySettlement(legacy));
     delete legacy.vacationCharged;

@@ -5,7 +5,7 @@
 
 import { addDaysLocal } from './blocks.js';
 import { holidayDatesInRange } from './holidays.js';
-import type { Db, ShiftType, Slot } from './types.js';
+import type { ContractorShift, Db, ShiftType, Slot } from './types.js';
 
 const dayOfWeek = (date: string) => new Date(date + 'T00:00:00').getDay();
 
@@ -50,4 +50,28 @@ export function scheduleSlots(
     holidayDatesInRange((db.holidays || []).filter((h) => !h.workable), startDate, endDate).map((o) => o.date)
   );
   return buildSlots(includedShiftTypes(db, schedule), startDate, endDate).filter((s) => !closedHolidays.has(s.date));
+}
+
+// A schedule's contractor shifts (data predating the field has none).
+export const contractorShiftsOf = (schedule: { contractorShifts?: ContractorShift[] | null }): ContractorShift[] =>
+  schedule.contractorShifts ?? [];
+
+// What a contractor shift shows: the contractor's name, or "Contractor".
+export const contractorLabel = (c: { label?: string | null }) => c.label?.trim() || 'Contractor';
+
+// The seats left once the contractor shifts take theirs: one slot of the same
+// date and shift type removed per contractor shift.
+export function withoutContractorShifts(slots: Slot[], contractorShifts: Slot[]): Slot[] {
+  const taken = new Map<string, number>();
+  for (const c of contractorShifts) {
+    const key = `${c.date}|${c.shiftTypeId}`;
+    taken.set(key, (taken.get(key) ?? 0) + 1);
+  }
+  return slots.filter((s) => {
+    const key = `${s.date}|${s.shiftTypeId}`;
+    const n = taken.get(key) ?? 0;
+    if (n === 0) return true;
+    taken.set(key, n - 1);
+    return false;
+  });
 }

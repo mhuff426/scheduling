@@ -174,6 +174,18 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`position\` INT NOT NULL,
     FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
+  // Contractor shifts. Surrogate PK like the two above: a shift needing more
+  // than one person may have several contractor shifts. A NULL label shows
+  // as "Contractor".
+  `CREATE TABLE IF NOT EXISTS \`schedule_contractor_shifts\` (
+    \`id\` BIGINT NOT NULL AUTO_INCREMENT PRIMARY KEY,
+    \`schedule_id\` VARCHAR(64) NOT NULL,
+    \`date\` CHAR(10) NOT NULL,
+    \`shift_type_id\` VARCHAR(64) NOT NULL,
+    \`label\` VARCHAR(255) NULL,
+    \`position\` INT NOT NULL,
+    FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
+  ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`schedule_counts\` (
     \`schedule_id\` VARCHAR(64) NOT NULL,
     \`user_id\` VARCHAR(64) NOT NULL,

@@ -1,6 +1,8 @@
 // Smoke test: tsx server/schedules.test.ts
 import assert from 'assert';
 import { buildSchedule, deleteSchedule, reassignShift } from './schedules.js';
+import { summarizeSchedule } from './scheduler.js';
+import { extraDays, shortfall, yearBalance } from '../shared/settlement.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
 import type { Assignment, Db, Schedule, ShiftType, User } from '../shared/types.js';
@@ -237,6 +239,106 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
     schedule.warnings!.includes('Ann charged 1 vacation day: 1 unavoidable (only 1 schedulable day for 3 required).'),
     schedule.warnings!.join('\n')
   );
+}
+
+// ---- build: contractor shifts are neither assigned nor unfilled ----
+// A fully contracted Day gets no employee; a two-seat Evening with one seat
+// contracted gets one employee. The same seat may be contracted twice.
+{
+  const eve: ShiftType = { ...day, id: 'eve', name: 'Evening', startTime: '16:00', endTime: '23:00', staffRequired: 2 };
+  const db = mkDb({ shiftTypes: [day, eve] });
+  const contractorShifts = [
+    { date: '2050-01-02', shiftTypeId: 'day', label: 'Dana' },
+    { date: '2050-01-03', shiftTypeId: 'day' },
+    { date: '2050-01-04', shiftTypeId: 'eve', label: '  ' },
+    { date: '2050-01-05', shiftTypeId: 'eve', label: 'Eli' },
+    { date: '2050-01-05', shiftTypeId: 'eve', label: 'Eli' },
+  ];
+  const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { contractorShifts })));
+  assert.deepStrictEqual(schedule.contractorShifts, [
+    { date: '2050-01-02', shiftTypeId: 'day', label: 'Dana' },
+    { date: '2050-01-03', shiftTypeId: 'day', label: null },
+    { date: '2050-01-04', shiftTypeId: 'eve', label: null },
+    { date: '2050-01-05', shiftTypeId: 'eve', label: 'Eli' },
+    { date: '2050-01-05', shiftTypeId: 'eve', label: 'Eli' },
+  ], 'kept, blank labels as none');
+  const seatsHeld = (date: string, shiftTypeId: string) =>
+    [...schedule.assignments, ...schedule.unfilled].filter((s) => s.date === date && s.shiftTypeId === shiftTypeId).length;
+  assert.strictEqual(seatsHeld('2050-01-02', 'day'), 0, 'fully contracted Day: no employee, not open');
+  assert.strictEqual(seatsHeld('2050-01-03', 'day'), 0);
+  assert.strictEqual(seatsHeld('2050-01-04', 'eve'), 1, 'one Evening seat left to fill');
+  assert.strictEqual(seatsHeld('2050-01-05', 'eve'), 0, 'both Evening seats contracted');
+  assert.strictEqual(seatsHeld('2050-01-06', 'day'), 1, 'an uncontracted day is untouched');
+  assert.strictEqual(schedule.assignments.length + schedule.unfilled.length, 14 * 3 - 5, 'every other seat is assigned or open');
+
+  const plain = value(buildSchedule(mkDb(), as(mkDb(), 'admin'), fullBuild(mkDb())));
+  assert.deepStrictEqual(plain.contractorShifts, [], 'none given: none');
+}
+
+// ---- build: contractor shifts never count or settle ----
+// Ann owes 10 shifts and Ben 2. Contractors hold three Days; nobody is
+// credited with them, no open-shift warning names them, and dropping them
+// from the schedule changes no one's counts, shortfall, extra days or year
+// balance.
+{
+  const db = mkDb({
+    users: [admin, mkUser('a', 'Ann', { requiredShifts: 10 }), mkUser('b', 'Ben', { requiredShifts: 2 })],
+    timeOff: [{ id: 't1', userId: 'a', date: '2050-01-09', type: 'vacation' }],
+  });
+  const contracted = ['2050-01-02', '2050-01-05', '2050-01-09'];
+  const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
+    people: [{ userId: 'a' }, { userId: 'b' }],
+    contractorShifts: contracted.map((date) => ({ date, shiftTypeId: 'day', label: 'Dana' })),
+  })));
+  const held = (uid: string) => schedule.assignments.filter((x) => x.userId === uid).length;
+  assert.strictEqual(schedule.counts!.a, held('a'), "Ann's count is her assignments");
+  assert.strictEqual(schedule.counts!.b, held('b'));
+  assert.strictEqual(held('a') + held('b') + schedule.unfilled.length, 11, 'the 11 uncontracted Days');
+  assert.ok(!schedule.warnings!.some((w) => w.startsWith('Open shift') && contracted.some((d) => w.includes(d))),
+    schedule.warnings!.join('\n'));
+
+  const without = { ...structuredClone(schedule), contractorShifts: [] };
+  const dbWithout = { ...db, schedules: [without] };
+  assert.deepStrictEqual(summarizeSchedule(dbWithout, without), summarizeSchedule(db, schedule));
+  for (const u of db.users) {
+    assert.strictEqual(shortfall(db, schedule, u), shortfall(dbWithout, without, u), `${u.name} shortfall`);
+    assert.strictEqual(extraDays(db, schedule, u), extraDays(dbWithout, without, u), `${u.name} extra days`);
+    assert.deepStrictEqual(yearBalance(db, u, 2050), yearBalance(dbWithout, u, 2050), `${u.name} year balance`);
+  }
+}
+
+// ---- build: refused contractor shifts ----
+// Block 0 is 2050-01-01..14; New Year's Day is a closed holiday, and the
+// Saturday shift only runs on Saturdays (the 1st and 8th).
+{
+  const sat: ShiftType = { ...day, id: 'sat', name: 'Saturday', frequency: 'weekly', dayOfWeek: 6 };
+  const eve: ShiftType = { ...day, id: 'eve', name: 'Evening', startTime: '16:00', endTime: '23:00' };
+  const db = mkDb({
+    shiftTypes: [day, sat, eve],
+    holidays: [{ id: 'h1', name: "New Year's Day", recurrence: { type: 'yearly', month: 1, day: 1 }, workable: false }],
+  });
+  const build = (contractorShifts: unknown) =>
+    refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db, { shiftTypeIds: ['day', 'sat'], contractorShifts })));
+  const c = (date: string, shiftTypeId: string, label?: unknown) => ({ date, shiftTypeId, label });
+
+  assert.strictEqual(build([c('2050-01-02', 'eve')]),
+    'invalid: A contractor shift on 2050-01-02 is on a shift type this schedule leaves out.');
+  assert.strictEqual(build([c('2050-01-02', 'gone')]),
+    'invalid: A contractor shift on 2050-01-02 is on a shift type this schedule leaves out.');
+  assert.strictEqual(build([c('2050-01-15', 'day')]), 'invalid: A contractor shift on 2050-01-15 is outside the block.');
+  assert.strictEqual(build([c('2049-12-31', 'day')]), 'invalid: A contractor shift on 2049-12-31 is outside the block.');
+  assert.strictEqual(build([c('2050-01-01', 'day')]), 'invalid: A contractor shift on 2050-01-01 falls on a closed holiday.');
+  assert.strictEqual(build([c('2050-01-02', 'day'), c('2050-01-02', 'day')]),
+    'invalid: Day on 2050-01-02 has more contractor shifts than seats (1).');
+  assert.strictEqual(build([c('2050-01-03', 'sat')]),
+    'invalid: Saturday on 2050-01-03 has more contractor shifts than seats (0).', 'a day the shift does not run');
+  assert.strictEqual(build('x'), 'invalid: Contractor shifts must be a list.');
+  assert.strictEqual(build([{ date: '2050-01-02' }]), 'invalid: A contractor shift needs a date and a shift type.');
+  assert.strictEqual(build([c('2050-01-02', 'day', 7)]), "invalid: A contractor's name must be text.");
+  assert.strictEqual(build([c('2050-01-02', 'day', 'x'.repeat(81))]),
+    "invalid: A contractor's name can be at most 80 characters.");
+  assert.deepStrictEqual(db.schedules, [], 'nothing built');
+  assert.strictEqual(build([c('2050-01-08', 'sat', 'x'.repeat(80))]), 'ok');
 }
 
 // ---- reassign ----
