@@ -397,6 +397,11 @@ select, input {
 .build-summary dt { font-weight: 600; color: var(--muted); font-size: var(--fs-small); }
 .build-summary dd { margin: 0; }
 .build-error { color: var(--danger-fg); margin: 12px 0 0; }
+.build-people { display: flex; flex-direction: column; gap: 6px; margin: var(--form-gap) 0; }
+.build-person { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
+.away-chips { display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; }
+.chip-away { background: var(--chip-full-bg); color: var(--muted); font-weight: 500; cursor: default; }
+.away-flag, .away-flag-line { color: var(--danger-fg); font-weight: 700; font-size: var(--fs-small); }
 .build-foot { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-top: 16px; }
 .build-foot-nav { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .logged-out-msg { text-align: center; margin-top: 18vh; }

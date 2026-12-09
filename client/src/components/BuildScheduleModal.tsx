@@ -1,13 +1,14 @@
 import { useState } from 'react';
 import { api } from '../api';
-import { formatTime, prettyDate } from '../dates';
+import { MONTHS, formatTime, prettyDate } from '../dates';
 import { safeBg } from '../contrast';
 import {
   STEPS, buildRequest, includedUserIds, isBuilt, newDraft, stepProblem,
   type BuildDraft, type StepId,
 } from '../buildDraft';
+import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
-import type { AppState, ShiftType } from '../../../shared/types.js';
+import type { AppState, AwayTime, ShiftType } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 interface Props {
@@ -159,25 +160,52 @@ function BlockStep({ draft, update, db, blocks }: StepProps) {
   );
 }
 
-function PeopleStep({ draft, update, db }: StepProps) {
+function PeopleStep({ draft, update, db, blocks }: StepProps) {
+  const block = blocks.find((b) => b.index === draft.blockIndex);
   return (
     <fieldset className="build-fieldset">
       <legend>Who can be scheduled in this block</legend>
-      <div className="include-list">
+      <div className="build-people">
         {db.users.map((u) => (
-          <label key={u.id} className="include-item">
-            <input
-              type="checkbox"
-              checked={!!draft.people[u.id]?.included}
-              onChange={() => update({
-                people: { ...draft.people, [u.id]: { ...draft.people[u.id], included: !draft.people[u.id]?.included } },
-              })}
-            />
-            <span className="dot" style={{ background: safeBg(u.color) }} /> {u.name}
-          </label>
+          <div key={u.id} className="build-person">
+            <label className="include-item">
+              <input
+                type="checkbox"
+                checked={!!draft.people[u.id]?.included}
+                onChange={() => update({
+                  people: { ...draft.people, [u.id]: { ...draft.people[u.id], included: !draft.people[u.id]?.included } },
+                })}
+              />
+              <span className="dot" style={{ background: safeBg(u.color) }} /> {u.name}
+            </label>
+            {block && <AwayChips away={awayInBlock(db, u.id, block, draft.shiftTypeIds)} />}
+          </div>
         ))}
       </div>
     </fieldset>
+  );
+}
+
+const shortDate = (date: string) => {
+  const [, m, d] = date.split('-').map(Number);
+  return `${MONTHS[m - 1].slice(0, 3)} ${d}`;
+};
+const awayDates = (a: AwayTime) => (a.start === a.end ? shortDate(a.start) : `${shortDate(a.start)} – ${shortDate(a.end)}`);
+
+// A person's away time overlapping the block: one chip per stretch (the memo
+// is its tooltip), and a strong flag when it covers every day with a shift.
+// The flag only informs: the person stays checked and the admin decides.
+function AwayChips({ away }: { away: AwayInBlock }) {
+  if (away.stretches.length === 0) return null;
+  return (
+    <span className="away-chips">
+      {away.entireBlock && <span className="away-flag">Away entire block</span>}
+      {away.stretches.map((a) => (
+        <span key={a.id} className="chip chip-away" title={a.memo || undefined}>
+          ✈️ {awayDates(a)} · {a.label || 'Away'}
+        </span>
+      ))}
+    </span>
   );
 }
 
@@ -188,6 +216,7 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
   const ids = includedUserIds(draft);
   const people = db.users.filter((u) => ids.includes(u.id));
   const leftOutPeople = db.users.filter((u) => !ids.includes(u.id));
+  const awayAll = block ? people.filter((u) => awayInBlock(db, u.id, block, draft.shiftTypeIds).entireBlock) : [];
   return (
     <dl className="build-summary">
       <dt>Block</dt>
@@ -202,6 +231,9 @@ function ConfirmStep({ draft, db, blocks }: StepProps) {
       <dt>People ({people.length})</dt>
       <dd>
         {people.map((u) => u.name).join(', ')}
+        {awayAll.length > 0 && (
+          <div className="away-flag-line">Away entire block: {awayAll.map((u) => u.name).join(', ')}</div>
+        )}
         {leftOutPeople.length > 0 && (
           <div className="muted small">Left out: {leftOutPeople.map((u) => u.name).join(', ')}</div>
         )}

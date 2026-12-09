@@ -106,3 +106,80 @@ test('Run with a shift type left out builds a schedule without it', async ({ pag
   const typeFilter = page.locator('select', { has: page.locator('option', { hasText: 'All shift types' }) });
   await expect(typeFilter.locator('option')).toHaveText(['All shift types', 'Day']);
 });
+
+// Step 2 shows each person's away time overlapping the chosen block.
+test('step 2 shows overlapping away time as chips and flags people away for the whole block', async ({ page, request }) => {
+  const plus = (n: number) => {
+    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  };
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  // Block 1 is today..+13, block 2 is +14..+27.
+  const res = await request.post('/api/test/reset', {
+    data: {
+      ...SEED,
+      settings: { ...SEED.settings, cadence },
+      awayTime: [
+        { id: 'a-bea-conf', userId: 'u-bea', start: plus(2), end: plus(4), label: 'Conference', memo: 'Booked in March' },
+        { id: 'a-bea-trip', userId: 'u-bea', start: plus(12), end: plus(16), label: 'Trip' },
+        { id: 'a-bea-later', userId: 'u-bea', start: plus(40), end: plus(45), label: 'Later trip' },
+        { id: 'a-cy-leave', userId: 'u-cy', start: plus(-3), end: plus(15), label: 'Leave', memo: 'Parental leave' },
+        // Away every day but the last, which is a closed holiday: no schedulable day left.
+        { id: 'a-admin-course', userId: 'u-admin', start: plus(0), end: plus(12), label: 'Course' },
+      ],
+      holidays: [{ id: 'h-closed', name: 'Closure', workable: false, recurrence: { type: 'one-off', date: plus(13) } }],
+      // A must-off day: never shown in step 2.
+      timeOff: [{ id: 'to-bea', userId: 'u-bea', date: plus(7), type: 'vacation' }],
+    },
+  });
+  expect(res.ok()).toBeTruthy();
+
+  await openModal(page);
+  await button(page, 'Next').click();
+
+  const row = (name: string) => modal(page).locator('.build-person', { has: page.getByRole('checkbox', { name, exact: true }) });
+  const chips = (name: string) => row(name).locator('.chip-away');
+  const FLAG = 'Away entire block';
+
+  // Partly overlapping stretches show (dates and label); the one outside the
+  // block and the must-off day don't. The memo is the chip's tooltip.
+  await expect(chips('Bea')).toHaveCount(2);
+  await expect(chips('Bea').filter({ hasText: 'Conference' })).toHaveAttribute('title', 'Booked in March');
+  const short = (date: string) => {
+    const [, m, day] = date.split('-').map(Number);
+    return `${['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][m - 1]} ${day}`;
+  };
+  await expect(chips('Bea').filter({ hasText: 'Conference' })).toContainText(`${short(plus(2))} – ${short(plus(4))}`);
+  await expect(chips('Bea').filter({ hasText: 'Trip' })).toBeVisible();
+  await expect(row('Bea')).not.toContainText(FLAG);
+
+  // Cy's leave covers the whole block (starting before it): flagged, still checked.
+  await expect(chips('Cy')).toHaveCount(1);
+  await expect(chips('Cy')).toContainText('Leave');
+  await expect(chips('Cy')).toHaveAttribute('title', 'Parental leave');
+  await expect(row('Cy')).toContainText(FLAG);
+  await expect(check(page, 'Cy')).toBeChecked();
+
+  // Admin's course misses only a closed holiday, which has no shifts.
+  await expect(chips('Admin')).toHaveCount(1);
+  await expect(row('Admin')).toContainText(FLAG);
+  await expect(check(page, 'Admin')).toBeChecked();
+
+  // The confirmation carries the flags.
+  await button(page, 'Next').click();
+  await expect(modal(page).locator('.build-summary')).toContainText(`${FLAG}: Admin, Cy`);
+
+  // A different block in step 1 updates the chips and the flags.
+  await button(page, 'Back').click();
+  await button(page, 'Back').click();
+  await modal(page).getByLabel('Schedule block').selectOption({ index: 1 });
+  await button(page, 'Next').click();
+  await expect(chips('Bea')).toHaveCount(1);
+  await expect(chips('Bea')).toContainText('Trip');
+  await expect(chips('Cy')).toHaveCount(1);
+  await expect(row('Cy')).not.toContainText(FLAG);
+  await expect(chips('Admin')).toHaveCount(0);
+  await expect(row('Admin')).not.toContainText(FLAG);
+  await button(page, 'Next').click();
+  await expect(modal(page).locator('.build-summary')).not.toContainText(FLAG);
+});
