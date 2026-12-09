@@ -4,7 +4,7 @@ import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, upcomingBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
 import RoleMultiSelect from './RoleMultiSelect';
 import { safeBg } from '../contrast';
-import { yearBalance } from '../../../shared/settlement.js';
+import { yearBalance, isShiftTypeScheduled, standbyLockedReason } from '../../../shared/settlement.js';
 import { versionOf, settingsVersion } from '../versions';
 import type { AppState, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
@@ -57,6 +57,11 @@ function ShiftTypes({ db, act }: Props) {
     });
   };
   const cancelEdit = () => { setEditingId(null); setForm(BLANK_SHIFT); };
+
+  // Standby is locked once the shift type being edited is scheduled (ADR
+  // 0005): the reason, or null when it can change.
+  const editing = editingId ? db.shiftTypes.find((s) => s.id === editingId) : undefined;
+  const standbyLocked = editing && isShiftTypeScheduled(db, editing.id) ? standbyLockedReason(editing) : null;
 
   const submit = async (e: any) => {
     e.preventDefault();
@@ -132,9 +137,15 @@ function ShiftTypes({ db, act }: Props) {
         <label title="Force a switch after this many consecutive days. Blank = no cap.">
           Max run (days)<input type="number" min="1" value={form.maxRun} onChange={set('maxRun')} placeholder="—" />
         </label>
-        <label className="row" style={{ alignItems: 'center', gap: 6 }} title={STANDBY_HELP}>
-          <input type="checkbox" checked={form.standby} onChange={(e) => setForm({ ...form, standby: e.target.checked })} /> Standby
+        <label className="row" style={{ alignItems: 'center', gap: 6 }} title={standbyLocked ?? STANDBY_HELP}>
+          <input
+            type="checkbox"
+            checked={form.standby}
+            disabled={!!standbyLocked}
+            onChange={(e) => setForm({ ...form, standby: e.target.checked })}
+          /> Standby
         </label>
+        {standbyLocked && <p className="muted small">{standbyLocked}</p>}
         <div className="role-pick">
           <span className="muted small">Roles that can fill this shift</span>
           <RoleMultiSelect

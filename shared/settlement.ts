@@ -13,6 +13,23 @@ export function isCountingShiftType(st: Pick<ShiftType, 'standby'> | undefined):
   return !!st && st.standby !== true;
 }
 
+// A shift type is scheduled once any saved schedule (past, current or
+// future) has a person on a shift of that type. Unfilled slots don't count,
+// and neither does a generated schedule that hasn't been saved: pass only
+// saved schedules. Once scheduled, its standby setting is locked (ADR 0005),
+// so past schedules keep meaning what they meant when they were worked.
+export function isShiftTypeScheduled(
+  data: { schedules: { assignments: Assignment[] }[] },
+  shiftTypeId: string
+): boolean {
+  return data.schedules.some((s) => s.assignments.some((a) => a.shiftTypeId === shiftTypeId && !!a.userId));
+}
+
+// Why standby can't change on a scheduled shift type.
+export function standbyLockedReason(st: Pick<ShiftType, 'name'>): string {
+  return `${st.name} is already scheduled; make a new shift type to change standby.`;
+}
+
 // Counting shifts one person holds in a schedule (standby excluded).
 export function countingShifts(
   data: { shiftTypes: ShiftType[] },

@@ -66,3 +66,49 @@ test('an admin ticks Standby on a new shift type and it is saved as standby', as
   await expect(page.locator('.banner.error')).toHaveCount(0);
   await expect(standbyCell(name)).toHaveText('');
 });
+
+// Standby is locked once a shift type is scheduled (#74, ADR 0005). The rule
+// and its refusal are unit-tested in server/shiftTypes.test.ts; this shows the
+// admin screen working it out from the saved schedules it loads.
+test('the Standby checkbox is disabled, with the reason, for a shift type held in a saved schedule', async ({ page, request }) => {
+  const backup = { id: 's-backup', name: 'Backup', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, allowedRoles: [] };
+  const schedule = {
+    id: 'sch-2099', createdAt: '2099-01-01T00:00:00.000Z', startDate: '2099-01-01', endDate: '2099-01-31',
+    userIds: ['u-admin', 'u-bea', 'u-cy'],
+    // Bea holds a Backup shift; Evening only has an unfilled slot.
+    assignments: [{ userId: 'u-bea', date: '2099-01-05', shiftTypeId: 's-backup' }],
+    unfilled: [{ date: '2099-01-06', shiftTypeId: 's-eve' }],
+    counts: {}, warnings: [],
+  };
+  const res = await request.post('/api/test/reset', {
+    data: { ...SEED, shiftTypes: [...SEED.shiftTypes, backup], schedules: [schedule] },
+  });
+  expect(res.ok()).toBeTruthy();
+
+  await gotoAdmin(page);
+  const card = shiftTypesCard(page);
+  const standbyBox = card.getByLabel('Standby');
+  const reason = 'Backup is already scheduled; make a new shift type to change standby.';
+  const edit = (name: string) => card.locator('tbody tr', { hasText: name }).getByRole('button', { name: 'Edit' }).click();
+
+  // Scheduled: disabled, still showing its setting, with the reason.
+  await edit('Backup');
+  await expect(standbyBox).toBeChecked();
+  await expect(standbyBox).toBeDisabled();
+  await expect(card.getByText(reason)).toBeVisible();
+
+  // Every other field stays editable: a rename saves, and standby is kept.
+  await card.locator('label', { hasText: 'Name' }).locator('input').fill('On call');
+  await card.getByRole('button', { name: 'Save changes' }).click();
+  await expect(card.locator('tbody tr', { hasText: 'On call' })).toHaveCount(1);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  const state =await (await page.request.get('/api/state')).json();
+  expect(state.shiftTypes.find((s) => s.id === 's-backup')).toMatchObject({ name: 'On call', standby: true });
+
+  // Only unfilled slots, or never scheduled: enabled, no reason.
+  await edit('Evening');
+  await expect(standbyBox).toBeEnabled();
+  await expect(card.getByText(/already scheduled/)).toHaveCount(0);
+  await card.getByRole('button', { name: 'Cancel' }).click();
+  await expect(standbyBox).toBeEnabled();
+});
