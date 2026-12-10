@@ -1,19 +1,11 @@
 // Schedule generation: expands shift types into concrete slots over the date
-// range, then fills them greedily with a repair pass for minimum-shift floors.
+// range, fills them greedily day by day, repairs shortfalls (single-hop moves,
+// then bounded rescue chains) and settles vacation charges.
 //
 // Who may take a slot is decided by the eligibility module (./eligibility.ts)
-// with the generator's policy: hard rules (role, started, away time, one shift
-// a day, 8h rest), affordable must-off days, the consecutive-night limit and
-// the shift maximum all block.
-// Soft goals (in priority order):
-//   1. Every slot is filled.
-//   2. Every employee reaches their personal minimum: the schedule's minimum
-//      minus their vacation days inside the range.
-//   3. "Preferred off" days are avoided when someone else can cover.
-//   4. Employees who asked for more than the minimum get extra shifts before
-//      employees who didn't ask.
-//   5. Overnight shifts are spread evenly, and counting shifts are balanced
-//      across people. Standby shifts rotate by who has held them least.
+// with the generator's policy. The soft goals, the greedy tie-break order,
+// tunables, caveats and known gaps are written up in
+// docs/scheduler-algorithm.md; keep it in step with changes here.
 //
 // All dates are wall-clock dates at the scheduled location; the server is
 // assumed to run in (or be configured for) that location's timezone.
