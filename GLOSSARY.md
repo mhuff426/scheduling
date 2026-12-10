@@ -116,6 +116,38 @@ A day in a schedule, with at least one shift, where the person has started, isn'
 A must-off request that was taken back. It is removed outright, so the day is no longer protected and no record of the request is kept. The person who made the request can withdraw it, and so can anyone who may manage others' time off (today, an admin).
 _Avoid_: Deleted vacation request
 
+## Preferences
+
+**Preferred-off day**:
+A day a person would like off. It is honoured when someone else can cover; unlike a must-off day, it never causes a vacation charge.
+_Avoid_: Soft off
+
+**Claim strength**:
+How strongly a preferred-off day, or an unaffordable must-off day, resists being scheduled over. Weaker claims give way first.
+
+**Preference standing**:
+A person's long-run claim strength, from how many preferred-off days they asked for over recent blocks compared with everyone else. People who rarely ask rise; people who often ask sink.
+
+**Outlier cap**:
+In one block, a person's preferred-off days beyond the roster norm (by a wide margin) are demoted to a weak claim. They are not ignored.
+
+**Heavy asker**:
+A person whose preferred-off requests in a block are well above the roster's. Their preferred-off days may be taken to save someone else a vacation charge.
+
+## Generation
+
+**Run**:
+Consecutive days one person works the same shift type, kept between the shift type's shortest and longest run.
+
+**Recovery days**:
+Days off a person ideally gets after a stretch of worked days: 1 after 2–4 days, 2 after 5 or more. Coverage wins over them.
+
+**Workable holiday**:
+A holiday that still has shifts. They are shared fairly across the calendar year against how many holidays each person must work.
+
+**Open shift**:
+A seat the generator couldn't fill because no one was eligible for it.
+
 ## Access
 
 **Admin**:
