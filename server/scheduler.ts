@@ -1,6 +1,6 @@
 // Schedule generation: expands shift types into concrete slots over the date
 // range, fills them greedily day by day, repairs shortfalls (single-hop moves,
-// then bounded rescue chains) and settles vacation charges.
+// then bounded rescue chains), retries open shifts and settles vacation charges.
 //
 // Who may take a slot is decided by the eligibility module (./eligibility.ts)
 // with the generator's policy. The soft goals, the greedy tie-break order,
@@ -1044,6 +1044,15 @@ export function generateSchedule(
     }
     if (rescueProgressed) runSingleHopFixpoint();
   }
+
+  // Retry open shifts: repair can free someone for a seat no one was eligible
+  // for in the greedy pass. Each open shift goes through fillSlot again, so it
+  // is ranked by the greedy comparator and may go to someone at or above their
+  // required shifts, up to their shift maximum (eligibility blocks beyond it).
+  // A slot still with no one eligible goes back to `unfilled`. Repair doesn't
+  // run again: giving out an open shift never leaves anyone further below
+  // their required shifts.
+  for (const slot of unfilled.splice(0)) fillSlot(slot);
 
   // Settle vacation: shortfall against the person's required shifts is
   // covered by vacation charges on the must-off days that caused it, earliest

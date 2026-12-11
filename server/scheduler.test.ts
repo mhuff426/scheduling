@@ -1992,4 +1992,120 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
   }
 }
 
+// ---- open shifts are retried after repair (#96)
+{
+  // 2026-06-01 is a Monday. Each shift type runs on one weekday only.
+  const weekly = (id: string, dayOfWeek: number, allowedRoles: string[], times = ['08:00', '16:00']): ShiftType => ({
+    id, name: id, startTime: times[0], endTime: times[1], frequency: 'weekly', dayOfWeek, staffRequired: 1, standby: false, allowedRoles,
+  });
+  const noDoubleBooking = (r: { assignments: Assignment[] }) => {
+    const seen = new Set<string>();
+    for (const x of r.assignments) {
+      const k = `${x.userId}|${x.date}`;
+      assert.ok(!seen.has(k), `double-booked: ${k}`);
+      seen.add(k);
+    }
+  };
+  const holder = (r: { assignments: Assignment[] }, shiftTypeId: string) =>
+    r.assignments.find((x) => x.shiftTypeId === shiftTypeId)?.userId;
+
+  // ---- a slot no one could take in the greedy pass is filled once repair frees someone
+  {
+    // B prefers Mon and Tue off, so A (who has no preference) takes both in
+    // the greedy pass and reaches the shift maximum of 2. Only A may work
+    // Wednesday's special shift, so it is open after the greedy pass. Repair
+    // then moves one shift to B, who is below required, and that frees A for
+    // Wednesday.
+    const db = mkDb(
+      [
+        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 0, maxShiftsOverride: 2 }),
+        mkUser('b', 'B', { roles: ['r1'], requiredShifts: 1 }),
+      ],
+      [weekly('mon', 1, ['r1']), weekly('tue', 2, ['r1']), weekly('spec', 3, ['r2'])],
+      [
+        { id: 'p1', userId: 'b', date: '2026-06-01', type: 'preferred' },
+        { id: 'p2', userId: 'b', date: '2026-06-02', type: 'preferred' },
+      ]
+    );
+    const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+    assert.deepStrictEqual(r.unfilled, [], `Wednesday is filled after repair: ${JSON.stringify(r.unfilled)}`);
+    assert.strictEqual(holder(r, 'spec'), 'a');
+    assert.deepStrictEqual(r.counts, { a: 2, b: 1 });
+    noDoubleBooking(r);
+
+    // A claim only ranks people: if A, the only one eligible, prefers
+    // Wednesday off, A still gets the shift.
+    db.timeOff.push({ id: 'p3', userId: 'a', date: '2026-06-03', type: 'preferred' });
+    const r2 = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+    assert.deepStrictEqual(r2.unfilled, []);
+    assert.strictEqual(holder(r2, 'spec'), 'a');
+  }
+
+  // ---- the retry ranks with the greedy comparator: below required first
+  {
+    // Greedy pass: C takes Monday's night shift (P prefers Monday off) and E
+    // takes Monday's other night (F prefers it off). Only C and E may work
+    // the day shifts, and the nights block both of them (one shift a day on
+    // Monday, 8 h rest before Tuesday 08:00), so both day shifts are open.
+    // Repair: single-hop moves E's night to F, freeing E. A rescue chain
+    // moves C's night to P, whose shortfall would be charged (must-off day on
+    // Wednesday), and C takes Monday's open day shift in its place. Tuesday's
+    // day shift is still open, and C (1 of 2 required) and E (0 of 0) are both
+    // eligible for it now: C, below required, gets it.
+    const night = ['22:00', '06:00'];
+    const db = mkDb(
+      [
+        mkUser('e', 'E', { roles: ['rW', 'rQ'], requiredShifts: 0 }),
+        mkUser('c', 'C', { roles: ['rN', 'rQ'], requiredShifts: 2 }),
+        mkUser('p', 'P', { roles: ['rN'], requiredShifts: 1 }),
+        mkUser('f', 'F', { roles: ['rW'], requiredShifts: 1 }),
+      ],
+      [
+        weekly('n', 1, ['rN'], night), weekly('w', 1, ['rW'], night),
+        weekly('q1', 1, ['rQ']), weekly('q2', 2, ['rQ']),
+      ],
+      [
+        { id: 'p1', userId: 'p', date: '2026-06-01', type: 'preferred' },
+        { id: 'f1', userId: 'f', date: '2026-06-01', type: 'preferred' },
+        { id: 'v1', userId: 'p', date: '2026-06-03', type: 'vacation' },
+      ]
+    );
+    for (const cursor of [0, 1, 2, 3]) {
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+      assert.deepStrictEqual(r.unfilled, [], `cursor ${cursor}: ${JSON.stringify(r.unfilled)}`);
+      assert.deepStrictEqual(
+        ['n', 'w', 'q1', 'q2'].map((id) => holder(r, id)), ['p', 'f', 'c', 'c'],
+        `cursor ${cursor}: C, below required, gets Tuesday before E, at required`
+      );
+      assert.deepStrictEqual(r.vacationCharges, []);
+      noDoubleBooking(r);
+    }
+  }
+
+  // ---- the retry gives open shifts to people above required, never beyond their shift maximum
+  {
+    // As in the first case, but only A may work Wednesday's and Thursday's
+    // special shifts, and both are open after the greedy pass. Repair moves
+    // one shift to B, so A (above required) is back to 1 of a maximum of 2:
+    // the retry gives A Wednesday, and Thursday stays open.
+    const db = mkDb(
+      [
+        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 0, maxShiftsOverride: 2 }),
+        mkUser('b', 'B', { roles: ['r1'], requiredShifts: 1 }),
+      ],
+      [weekly('mon', 1, ['r1']), weekly('tue', 2, ['r1']), weekly('wed', 3, ['r2']), weekly('thu', 4, ['r2'])],
+      [
+        { id: 'p1', userId: 'b', date: '2026-06-01', type: 'preferred' },
+        { id: 'p2', userId: 'b', date: '2026-06-02', type: 'preferred' },
+      ]
+    );
+    const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
+    assert.strictEqual(holder(r, 'wed'), 'a');
+    assert.deepStrictEqual(r.unfilled, [{ date: '2026-06-04', shiftTypeId: 'thu' }], 'A is at the shift maximum');
+    assert.deepStrictEqual(r.counts, { a: 2, b: 1 });
+    noDoubleBooking(r);
+  }
+}
+
 console.log('All scheduler tests passed.');
