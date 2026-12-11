@@ -14,7 +14,7 @@ import { addDaysLocal } from '../shared/blocks.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
 import { contractorShiftsOf, includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
 import {
-  isCountingShiftType, personOnSchedule, shiftMaximum, requiredShifts, shortfall, vacationCharged,
+  isCountingShiftType, personOnSchedule, requiredShifts, shortfall, vacationCharged,
   vacationYearsOf, yearBalance, shortfallCharges,
 } from '../shared/settlement.js';
 import type {
@@ -267,13 +267,39 @@ export function mustOffInRange(db: Db, userId: string, { startDate, endDate }: {
   );
 }
 
-// Per-user shift ceiling: the per-employee maxShiftsOverride if set, else
-// unlimited. (An override of 0/blank means "no override", not "no shifts" —
-// exclude someone from the block for that.)
-export function effectiveMaximums(db: Db, people: Pick<User, 'id' | 'maxShiftsOverride'>[] = db.users): Map<string, number> {
-  const maxs = new Map<string, number>();
-  for (const u of people) maxs.set(u.id, shiftMaximum(u));
-  return maxs;
+// The generator's charge-risk model: one charge calculation, read live from
+// the schedule as it is built. Each person's shortfall against their required
+// shifts is covered by the must-off days they haven't worked (see
+// shortfallCharges), so mid-build it predicts the charges and once the build
+// is done it settles them: prediction and settlement can't disagree.
+export function chargeModel({ required, counting, mustOffDates, worked, yearBalance }: {
+  required: (uid: string) => number;
+  counting: (uid: string) => number;
+  mustOffDates: (uid: string) => string[];
+  worked: (uid: string, date: string) => boolean;
+  yearBalance: (uid: string) => (year: number) => number;
+}) {
+  // `override` asks the same question about a different shortfall.
+  const shortfallChargesOf = (uid: string, override: { required?: number; counting?: number } = {}) =>
+    shortfallCharges({
+      required: override.required ?? required(uid),
+      counting: override.counting ?? counting(uid),
+      mustOffDates: mustOffDates(uid),
+      worked: (date) => worked(uid, date),
+      yearBalance: yearBalance(uid),
+    });
+  return {
+    // Vacation days the person would be charged if the schedule ended now.
+    predictedCharge: (uid: string) => shortfallChargesOf(uid).length,
+    // Could a shortfall be charged to this person right now? True when they
+    // have an unworked must-off day in a vacation year with balance left:
+    // the same calculation, asked about a one-shift shortfall. False means
+    // any shortfall they end with is an uncovered shortfall.
+    couldBeCharged: (uid: string) => shortfallChargesOf(uid, { required: 1, counting: 0 }).length > 0,
+    // The shortfall charges for these people, each dated on its day.
+    settle: (uids: string[]): VacationCharge[] =>
+      uids.flatMap((uid) => shortfallChargesOf(uid).map((date) => ({ userId: uid, date, cause: 'shortfall' as const }))),
+  };
 }
 
 // Recomputes counts and warnings from a schedule's current assignments. Used
@@ -302,17 +328,17 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
     withoutContractorShifts(scheduleSlots(db, schedule), contractorShiftsOf(schedule)).map((s) => s.date)
   );
   for (const u of includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p))) {
-    // A shift ceiling below someone's minimum lowers their minimum — the cap
-    // is a hard rule, so don't warn about a floor they aren't allowed to reach.
-    // Vacation days charged for this schedule cover shortfall; warn only on
-    // the uncovered remainder.
+    // A shift maximum below someone's required shifts lowers their required
+    // shifts — the cap is a hard rule, so don't warn about shifts they aren't
+    // allowed to work. Vacation days charged for this schedule cover
+    // shortfall; warn only on the uncovered shortfall.
     const required = requiredShifts(u);
     const charge = vacationCharged(schedule, u.id);
     const residual = shortfall(db, schedule, u) - charge;
     if (residual > 0) {
       const covered = charge > 0 ? `, ${charge} covered by vacation day${charge === 1 ? '' : 's'}` : '';
       warnings.push(
-        `${u.name} has ${counts[u.id] || 0} of ${required} minimum shifts${covered} — ${residual} short.`
+        `${u.name} has ${counts[u.id] || 0} of ${required} required shifts${covered} — ${residual} short.`
       );
     }
     // Charge diagnostics: how much of a charge was structurally unavoidable
@@ -449,8 +475,8 @@ export function generateSchedule(
   for (const key of unaffordable) claims.set(key, STRONG_CLAIM);
   const claimOf = (userId: string, date: string) => claims.get(`${userId}|${date}`) ?? 0;
 
-  // Required shifts are the one measure of "needs shifts": the generator aims
-  // everyone at them, and settlement charges vacation only for a shortfall
+  // Required shifts are the one measure of "needs shifts": the generator works
+  // to give everyone theirs, and settlement charges vacation only for a shortfall
   // that's left at the end. Already capped at the shift maximum (the cap is
   // hard, the requirement is a goal); must-off days never lower it.
   const required = gmap<number>(employees.map((u) => [u.id, requiredShifts(u)]));
@@ -531,36 +557,19 @@ export function generateSchedule(
   // Predicts vacation charges as generation proceeds, so the greedy fill and
   // repair pass can steer toward AVOIDABLE-charge-free outcomes without
   // touching the settlement itself (below) — predictedCharge and the final
-  // settle step both call shortfallChargesOf, fed only unworked must-off
-  // days, so "predicted" and "actual" never disagree.
+  // settle step are the same chargeModel, reading the live counting shifts
+  // and held dates, so "predicted" and "actual" never disagree.
   const employeeById = gmap<User>(employees.map((u) => [u.id, u]));
   const heavy = heavyAskers(db, range);
 
-  // The one charge calculation: the person's shortfall against their full
-  // required shifts, covered by the must-off days they haven't worked. Live:
-  // reads the current counting shifts and held dates, so mid-build it is the
-  // prediction, and once the build is done it is the settlement itself.
-  const shortfallChargesOf = (uid: string) =>
-    shortfallCharges({
-      required: required.get(uid),
-      counting: countingShifts.get(uid),
-      mustOffDates: mustOffDates.get(uid),
-      worked: (date) => heldByDate.get(uid).has(date),
-      yearBalance: yearBalanceOf(uid),
-    });
-  const predictedCharge = (uid: string) => shortfallChargesOf(uid).length;
-  // Could a shortfall be charged to this person right now? True when they
-  // have an unworked must-off day in a vacation year with balance left: the
-  // same calculation as settlement, asked about a one-shift shortfall. False
-  // means any shortfall they end with is an uncovered shortfall.
-  const couldBeCharged = (uid: string) =>
-    shortfallCharges({
-      required: 1,
-      counting: 0,
-      mustOffDates: mustOffDates.get(uid),
-      worked: (date) => heldByDate.get(uid).has(date),
-      yearBalance: yearBalanceOf(uid),
-    }).length > 0;
+  const charges = chargeModel({
+    required: (uid) => required.get(uid),
+    counting: (uid) => countingShifts.get(uid),
+    mustOffDates: (uid) => mustOffDates.get(uid),
+    worked: (uid, date) => heldByDate.get(uid).has(date),
+    yearBalance: yearBalanceOf,
+  });
+  const { predictedCharge, couldBeCharged } = charges;
 
   // Date-level approximation of "could this person legally work something
   // between fromDate and the end of the block" — the coarse hard gates that
@@ -591,7 +600,7 @@ export function generateSchedule(
   // Slack: schedulable days left from `date` beyond the counting shifts still
   // needed to reach required shifts.
   // Floored at 0: once someone's required shifts are mathematically out of
-  // reach (negative raw slack), further deepening that deficit doesn't make
+  // reach (negative raw slack), further deepening that shortfall doesn't make
   // today's shift any more "theirs" to claim — it would just take a slot away
   // from someone who could still make their own number, without changing the
   // already-lost person's outcome (their shortfall is capped by settlement
@@ -673,7 +682,7 @@ export function generateSchedule(
     const { min: minRun, max: maxRun } = runBounds(st);
     // Per-candidate run signals. `sticky` = mid-run below the target (continue
     // hard), `eligible` = within the target band (continue unless someone is
-    // under their minimum), `atCap` = at the max run (rotate off). `typeCnt`
+    // below their required shifts), `atCap` = at the max run (rotate off). `typeCnt`
     // and `lookahead` drive who *starts* a new run: spread the type across the
     // team, and avoid starting on someone who wants time off soon.
     const sig = gmap<Sig>(
@@ -810,8 +819,9 @@ export function generateSchedule(
   //    predicted vacation charge, tie-broken by standing, then original
   //    order), THEN the remaining below-required users in their original order
   //    — so a transfer that can prevent a charge gets first crack at a shift.
-  //  - When the single-hop transfer can't close a charge-at-risk receiver's
-  //    gap, a bounded (depth <= 3, fan-out <= 8) rescue chain is tried: pull
+  //  - When the single-hop transfer can't close the gap of a receiver with a
+  //    predicted charge, a bounded (depth <= 3, fan-out <= 8) rescue chain is
+  //    tried: pull
   //    from a donor whose day isn't a protected (modest-asker) preference,
   //    recursively finding THAT donor a replacement so nobody is left below
   //    their own required shifts without one.
@@ -866,8 +876,8 @@ export function generateSchedule(
   // post-move state; a branch that dead-ends rolls its own moves back before
   // trying the next candidate.
   // Depth (<=3) and fan-out (<=8) bound the cost of any ONE tryRescue call,
-  // but not the total across every at-risk employee and every rescue round —
-  // in a heavily oversubscribed block (many people simultaneously short),
+  // but not the total across every employee with a predicted charge and every
+  // rescue round — in a heavily oversubscribed block (many people simultaneously short),
   // that product can still be large. A shared work budget across the whole
   // rescue phase caps the aggregate cost outright: once exhausted, further
   // rescue attempts simply decline (the existing single-hop pass and
@@ -961,15 +971,15 @@ export function generateSchedule(
     while (localChanged) {
       localChanged = false;
       const chargeSnapshot = gmap<number>(employees.map((u) => [u.id, predictedCharge(u.id)]));
-      const atRisk = employees.filter((u) => chargeSnapshot.get(u.id) > 0);
-      atRisk.sort((a, b) => {
+      const predictedCharged = employees.filter((u) => chargeSnapshot.get(u.id) > 0);
+      predictedCharged.sort((a, b) => {
         const byCharge = chargeSnapshot.get(b.id) - chargeSnapshot.get(a.id);
         if (byCharge !== 0) return byCharge;
         return (standings[b.id] ?? 1) - (standings[a.id] ?? 1);
       });
-      const atRiskIds = new Set(atRisk.map((u) => u.id));
-      const rest = employees.filter((u) => !atRiskIds.has(u.id) && countingShifts.get(u.id) < required.get(u.id));
-      for (const u of [...atRisk, ...rest]) {
+      const predictedChargedIds = new Set(predictedCharged.map((u) => u.id));
+      const rest = employees.filter((u) => !predictedChargedIds.has(u.id) && countingShifts.get(u.id) < required.get(u.id));
+      for (const u of [...predictedCharged, ...rest]) {
         if (countingShifts.get(u.id) < required.get(u.id) && trySingleHop(u)) {
           localChanged = true;
           progressed = true;
@@ -986,8 +996,8 @@ export function generateSchedule(
   // that makes no progress would otherwise force a full extra fixpoint
   // re-scan of everyone, and a sweep is far more expensive per employee than
   // a single-hop attempt (bounded recursive search vs. one filter+sort). Each
-  // round tries every still-at-risk employee (worst-to-best charge, standing
-  // breaks ties) once; a productive round re-runs single-hop (a rescue can
+  // round tries every employee still with a predicted charge (worst-to-best
+  // charge, standing breaks ties) once; a productive round re-runs single-hop (a rescue can
   // free up a fresh donor for someone else) and loops, capped defensively at
   // employees.length + 1 rounds.
   let rescueRounds = 0;
@@ -996,13 +1006,13 @@ export function generateSchedule(
     rescueRounds++;
     rescueProgressed = false;
     const chargeSnapshot = gmap<number>(employees.map((u) => [u.id, predictedCharge(u.id)]));
-    const atRisk = employees.filter((u) => chargeSnapshot.get(u.id) > 0);
-    atRisk.sort((a, b) => {
+    const predictedCharged = employees.filter((u) => chargeSnapshot.get(u.id) > 0);
+    predictedCharged.sort((a, b) => {
       const byCharge = chargeSnapshot.get(b.id) - chargeSnapshot.get(a.id);
       if (byCharge !== 0) return byCharge;
       return (standings[b.id] ?? 1) - (standings[a.id] ?? 1);
     });
-    for (const u of atRisk) {
+    for (const u of predictedCharged) {
       if (predictedCharge(u.id) > 0) {
         const before = totalPredictedCharge();
         if (tryRescue(u, 0, new Set()) && totalPredictedCharge() < before) {
@@ -1013,7 +1023,7 @@ export function generateSchedule(
     if (rescueProgressed) runSingleHopFixpoint();
   }
 
-  // Settle vacation: shortfall against the FULL personal requirement is
+  // Settle vacation: shortfall against the person's required shifts is
   // covered by vacation charges on the must-off days that caused it, earliest
   // first, each dated on its day and limited by that day's vacation-year
   // balance (never negative). A must-off day the person ended up working
@@ -1021,10 +1031,7 @@ export function generateSchedule(
   // cause any shortfall, so it is never charged — otherwise the charge could
   // land in a different vacation year from the day actually taken off.
   // Same calculation as the charge-risk model's prediction.
-  const vacationCharges: VacationCharge[] = [];
-  for (const u of employees) {
-    for (const date of shortfallChargesOf(u.id)) vacationCharges.push({ userId: u.id, date, cause: 'shortfall' });
-  }
+  const vacationCharges: VacationCharge[] = charges.settle(employees.map((u) => u.id));
 
   const draft: ScheduleDraft = {
     startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id), shiftTypeIds, personValues, contractorShifts,

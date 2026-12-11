@@ -51,7 +51,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Slot** | One seat to fill: a date and a shift type. A shift needing 3 people on a day is 3 slots. |
 | **Claim** | The claim strength of a person on one date: 0 for no preference, otherwise the strength of their preferred-off or unaffordable must-off day. Code: `claimOf`. |
 | **Effective claim** | A person's claim, set to 0 when they are themselves at risk of a vacation charge: no slack left, and a shortfall could be charged. Code: `effectiveClaim`, `atRiskNow`. |
-| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 9) uses, so the prediction and the settled charges can't disagree. Code: `predictedCharge` (via `shortfallChargesOf`), and `couldBeCharged`, which asks the same calculation whether one shift of shortfall would be charged. |
+| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 9) uses, so the prediction and the settled charges can't disagree. Code: `chargeModel` in `server/scheduler.ts`: `predictedCharge`, `settle` (step 9), and `couldBeCharged`, which asks the same calculation whether one shift of shortfall would be charged. |
 | **Slack** | How many schedulable days a person has left, from this date to the end of the block, beyond what they still need to reach their required shifts. Lower slack means more urgent. |
 | **Run urgency** | How a day's slots are ordered before they are filled: runs below their minimum first, ungrouped shift types last. |
 | **Single-hop repair** | Moving one counting shift directly from someone above their required shifts to someone below theirs. Code: `trySingleHop`. |
@@ -158,10 +158,10 @@ The generator takes each person's year balance before this block for each vacati
 ### 4. Required shifts and maximums
 
 ```
-aim = min( required shifts, shift maximum )      (requiredShifts in shared/settlement.ts)
+required shifts = min( requirement set for the schedule, shift maximum )      (requiredShifts in shared/settlement.ts)
 ```
 
-The generator aims each person at their **required shifts**, already capped at their shift maximum. Must-off days never lower the aim. So someone with 10 required shifts and 2 affordable must-off days is aimed at 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 9) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
+The generator works to give each person their **required shifts**, already capped at their shift maximum. Must-off days never lower them. So someone with 10 required shifts and 2 affordable must-off days still needs 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 9) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
 
 The greedy tiers, slack, single-hop repair, rescue chains and the charge-risk model all use this same number.
 
@@ -227,7 +227,7 @@ and moves the best one.
 These only run after single-hop repair has finished. Each round takes everyone still with `predictedCharge > 0`, worst first, and calls `tryRescue`:
 
 - **Candidates:** any counting shift held by someone else, not on a protected day and not already used in this chain. They are sorted run-boundary first, then donor with the most counting shifts, and the first **8** the receiver is eligible for are tried.
-- The shift is moved. If the donor is still at or above their **full required shifts**, the move is accepted.
+- The shift is moved. If the donor is still at or above their **required shifts**, the move is accepted.
 - Otherwise the donor needs a replacement: an open shift they're eligible for, or, recursively, a rescue for the donor (up to **depth 3**).
 - A branch that dead-ends is rolled back. One budget of **1,200** calls is shared across the whole rescue phase.
 
@@ -235,7 +235,7 @@ A round that lowers the total predicted charge triggers single-hop repair again 
 
 ### 9. Settle vacation
 
-For each person: shortfall = full required shifts − counting shifts. `shortfallCharges` (`shared/settlement.ts`) covers it with must-off days the person **did not work**, earliest first. Each charge is dated on its day, and a charge is skipped when that day's vacation year has no balance left. Every charge here has cause `shortfall`.
+For each person: shortfall = required shifts − counting shifts. `shortfallCharges` (`shared/settlement.ts`) covers it with must-off days the person **did not work**, earliest first. Each charge is dated on its day, and a charge is skipped when that day's vacation year has no balance left. Every charge here has cause `shortfall`.
 
 ### 10. Summary and warnings
 
@@ -274,7 +274,7 @@ The same function runs after admin reassigns.
 
 ## Caveats: intentional but surprising
 
-- **Must-off days cost vacation only when they cause a shortfall.** The generator aims everyone at their required shifts, so someone with 2 affordable must-off days who can be given enough work elsewhere in the block is charged nothing. They are charged only for a shortfall left at the end, and only on must-off days they didn't work.
+- **Must-off days cost vacation only when they cause a shortfall.** The generator works to give everyone their required shifts, so someone with 2 affordable must-off days who can be given enough work elsewhere in the block is charged nothing. They are charged only for a shortfall left at the end, and only on must-off days they didn't work.
 - **Preferences outrank required shifts in the greedy pass.** Claim is tier 1 and required shifts is tier 5. A person with no preference on a date beats someone below their required shifts who prefers that date off. The repair passes may later move shifts the other way.
 - **Your own risk of a charge overrides your own preferred-off day, never anyone else's.** Once someone has no slack left and could be charged, they can be scheduled on their own preferred-off day to save the charge. Before that, a must-off day doesn't weaken their preferred-off days at all: someone with no claim on the date works it instead.
 - **When seats run short, a shortfall that would be charged is filled before one that wouldn't.** Between two people below their required shifts with the same slack, the one whose shortfall would cost vacation gets the seat, and the other is left with an uncovered shortfall (fewer shifts, no charge). Repair doesn't undo this: it never takes a shift from someone below their required shifts.

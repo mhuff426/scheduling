@@ -613,7 +613,7 @@ const openWarningOn = (s: Schedule, date: string) => s.warnings!.some((w) => w.s
   const schedule = value(reassign(db, { date: '2099-01-05', from: person('bea'), to: contractor('Dana') }));
   assert.deepStrictEqual(seatsOn(schedule, '2099-01-05', 'day'), { people: [], contractors: ['Dana'], open: 0 });
   assert.strictEqual(schedule.counts!.bea, 1);
-  assert.ok(schedule.warnings!.includes('Bea has 1 of 2 minimum shifts — 1 short.'), schedule.warnings!.join('\n'));
+  assert.ok(schedule.warnings!.includes('Bea has 1 of 2 required shifts — 1 short.'), schedule.warnings!.join('\n'));
 }
 
 // A contractor shift → open; with two on the seat, the named one is released.
