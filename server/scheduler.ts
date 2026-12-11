@@ -552,8 +552,8 @@ export function generateSchedule(
   // Predicts vacation charges as generation proceeds, so the greedy fill and
   // repair pass can steer toward AVOIDABLE-charge-free outcomes without
   // touching the settlement itself (below) — predictedCharge and the final
-  // settle step both call settlement's vacationCharge, so "predicted" and
-  // "actual" never disagree.
+  // settle step both call shortfallChargesOf, fed only unworked must-off
+  // days, so "predicted" and "actual" never disagree.
   const employeeById = gmap<User>(employees.map((u) => [u.id, u]));
   const heavy = heavyAskers(db, range);
   const mustOffCount = gmap<number>(employees.map((u) => [u.id, mustOffDates.get(u.id).length]));
@@ -564,14 +564,19 @@ export function generateSchedule(
   ]));
   const fullRequired = gmap<number>(employees.map((u) => [u.id, requiredShifts(u)]));
 
-  // Live: reads current `countingShifts`, so it tracks the schedule as it fills in.
-  const predictedCharge = (uid: string) =>
+  // The one charge calculation: the person's shortfall against their full
+  // required shifts, covered by the must-off days they haven't worked. Live:
+  // reads the current counting shifts and held dates, so mid-build it is the
+  // prediction, and once the build is done it is the settlement itself.
+  const shortfallChargesOf = (uid: string) =>
     shortfallCharges({
       required: fullRequired.get(uid),
       counting: countingShifts.get(uid),
       mustOffDates: mustOffDates.get(uid),
+      worked: (date) => heldByDate.get(uid).has(date),
       yearBalance: yearBalanceOf(uid),
-    }).length;
+    });
+  const predictedCharge = (uid: string) => shortfallChargesOf(uid).length;
   const atRiskNow = (uid: string) =>
     mustOffCount.get(uid) > 0 && canBeCharged.get(uid) && countingShifts.get(uid) < fullRequired.get(uid);
 
@@ -1016,20 +1021,10 @@ export function generateSchedule(
   // (possible once their must-off days were unaffordable) didn't
   // cause any shortfall, so it is never charged — otherwise the charge could
   // land in a different vacation year from the day actually taken off.
+  // Same calculation as the charge-risk model's prediction.
   const vacationCharges: VacationCharge[] = [];
-  const workedDates = new Map<string, Set<string>>();
-  for (const a of assignments) {
-    if (!workedDates.has(a.userId)) workedDates.set(a.userId, new Set());
-    workedDates.get(a.userId)!.add(a.date);
-  }
   for (const u of employees) {
-    const worked = workedDates.get(u.id);
-    for (const date of shortfallCharges({
-      required: requiredShifts(u),
-      counting: countingShifts.get(u.id),
-      mustOffDates: mustOffDates.get(u.id).filter((d) => !worked?.has(d)),
-      yearBalance: yearBalanceOf(u.id),
-    })) vacationCharges.push({ userId: u.id, date, cause: 'shortfall' });
+    for (const date of shortfallChargesOf(u.id)) vacationCharges.push({ userId: u.id, date, cause: 'shortfall' });
   }
 
   const draft: ScheduleDraft = {

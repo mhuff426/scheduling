@@ -127,8 +127,8 @@ const shiftTypes = [day, standby, evening];
 
 // ---- shortfall charges: must-off days earliest first, each vacation year's balance its own limit
 {
-  const charge = (required: number, counting: number, mustOffDates: string[], balances: Record<number, number>) =>
-    shortfallCharges({ required, counting, mustOffDates, yearBalance: (y) => balances[y] ?? 0 });
+  const charge = (required: number, counting: number, mustOffDates: string[], balances: Record<number, number>, workedDates: string[] = []) =>
+    shortfallCharges({ required, counting, mustOffDates, worked: (d) => workedDates.includes(d), yearBalance: (y) => balances[y] ?? 0 });
   const days = ['2026-06-03', '2026-06-01', '2026-06-02'];
   assert.deepStrictEqual(charge(5, 3, days, { 2026: 9 }), ['2026-06-01', '2026-06-02'], 'capped by the shortfall, earliest first');
   assert.deepStrictEqual(charge(5, 2, ['2026-06-02'], { 2026: 9 }), ['2026-06-02'], 'capped by the must-off days that caused it');
@@ -136,6 +136,10 @@ const shiftTypes = [day, standby, evening];
   assert.deepStrictEqual(charge(5, 6, days, { 2026: 9 }), [], 'no shortfall -> no charge');
   assert.deepStrictEqual(charge(5, 2, [], { 2026: 9 }), [], 'no must-off days -> no charge');
   assert.deepStrictEqual(charge(5, 2, days, { 2026: -3 }), [], 'a negative balance charges nothing');
+  // A must-off day the person worked caused no shortfall, so it is never charged
+  // and doesn't use up the balance an unworked day could have used.
+  assert.deepStrictEqual(charge(5, 2, days, { 2026: 1 }, ['2026-06-01']), ['2026-06-02'], 'a worked must-off day is skipped');
+  assert.deepStrictEqual(charge(5, 2, days, { 2026: 9 }, days), [], 'every must-off day worked -> no charge');
 
   // The schedule 28 Dec 2026 - 10 Jan 2027, must-off days 30 Dec and 3 Jan, shortfall 1.
   const newYear = ['2027-01-03', '2026-12-30'];
