@@ -49,13 +49,12 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | Term | Meaning |
 |---|---|
 | **Slot** | One seat to fill: a date and a shift type. A shift needing 3 people on a day is 3 slots. |
-| **Fill target** | The counting shifts the generator tries to give a person: their required shifts less the must-off days they can afford, and never above their shift maximum. Code: `effMin` (and `target`, which holds the same value). |
 | **Claim** | The claim strength of a person on one date: 0 for no preference, otherwise the strength of their preferred-off or unaffordable must-off day. Code: `claimOf`. |
 | **Effective claim** | A person's claim, set to 0 when they are themselves at risk of a vacation charge. Code: `effectiveClaim`. |
 | **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 9) uses, so the prediction and the settled charges can't disagree. Code: `predictedCharge` (via `shortfallChargesOf`), `atRiskNow`. |
-| **Slack** | How many schedulable days a person has left, from this date to the end of the block, beyond what they still need to reach their fill target. Lower slack means more urgent. |
+| **Slack** | How many schedulable days a person has left, from this date to the end of the block, beyond what they still need to reach their required shifts. Lower slack means more urgent. |
 | **Run urgency** | How a day's slots are ordered before they are filled: runs below their minimum first, ungrouped shift types last. |
-| **Single-hop repair** | Moving one counting shift directly from someone above their fill target to someone below it. Code: `trySingleHop`. |
+| **Single-hop repair** | Moving one counting shift directly from someone above their required shifts to someone below theirs. Code: `trySingleHop`. |
 | **Rescue chain** | A bounded, recursive move: take a shift from a donor, then find that donor a replacement, and so on. Used only to prevent vacation charges. Code: `tryRescue`. |
 | **Protected day** | A donor's full-strength preferred-off day, from someone who isn't a heavy asker. Rescue chains never take a shift on it. |
 | **Rotation cursor** | A counter that carries over between builds, so exact ties don't always go to the same people. Code: `db.meta.rotationCursor`. |
@@ -110,7 +109,7 @@ The comment at the top of `scheduler.ts` lists the goals in a different order fr
 2. **Respect claims:** don't schedule people on their preferred-off or unaffordable must-off days, unless they are at risk of a charge themselves.
 3. **Holiday fairness** on workable holidays.
 4. **Keep runs going** until they reach their minimum length.
-5. **Reach fill targets** (reversed for standby slots).
+5. **Reach required shifts** (reversed for standby slots).
 6. **Charge avoidance:** whoever has the least slack goes first.
 7. **Run shape:** continue runs within their range, and rotate people off at the maximum.
 8. **Recovery days.**
@@ -118,7 +117,7 @@ The comment at the top of `scheduler.ts` lists the goals in a different order fr
 10. **Balance:** standby duty, overnight shifts and counting shifts.
 11. **Rotation** breaks exact ties.
 
-After the greedy pass, the repair passes push hardest on fill targets and vacation charges, at the cost of goals 3 and 7–10.
+After the greedy pass, the repair passes push hardest on required shifts and vacation charges, at the cost of goals 3 and 7–10.
 
 ---
 
@@ -128,7 +127,7 @@ After the greedy pass, the repair passes push hardest on fill targets and vacati
 flowchart TD
   A[1. Build slots<br/>drop closed holidays + contractor seats] --> B[2. Affordability<br/>unaffordable must-offs become strong claims]
   B --> C[3. Preference claims<br/>outlier cap x standing]
-  C --> D[4. Fill targets + shift maximums]
+  C --> D[4. Required shifts, capped at shift maximums]
   D --> E[5. Seed holiday counts from other schedules]
   E --> F[6. Greedy fill, day by day<br/>slots ordered by run urgency, candidates by tie-break list]
   F --> G[7. Single-hop repair to a fixpoint]
@@ -155,15 +154,15 @@ The generator takes each person's year balance before this block for each vacati
 - **Claim** of a full-strength preferred-off day = the person's standing. Demoted days = 0.25, unaffordable must-off days = 2.0, and every other day = 0.
 - **Heavy askers** (`heavyAskers`) use the same exclude-self mean and SD, with a threshold of 2 SD.
 
-### 4. Fill targets and maximums
+### 4. Required shifts and maximums
 
 ```
-fill target = min( max(0, required shifts − affordable must-off days in block), shift maximum )
+aim = min( required shifts, shift maximum )      (requiredShifts in shared/settlement.ts)
 ```
 
-The generator aims each person at their **fill target**, not their required shifts. The gap between the two is the affordable must-off days, which settlement later covers with vacation charges. So someone with 10 required shifts and 2 affordable must-off days is aimed at 8, and charged 2 vacation days. Unaffordable must-off days don't lower the fill target, because the person may still end up working them.
+The generator aims each person at their **required shifts**, already capped at their shift maximum. Must-off days never lower the aim. So someone with 10 required shifts and 2 affordable must-off days is aimed at 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 9) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
 
-The charge-risk model (step 7) uses the **full** required shifts instead. See [Known gaps](#known-gaps) item 4: the fill target is to be removed, so that the generator aims everyone at their required shifts.
+The greedy tiers, slack, single-hop repair, rescue chains and the charge-risk model all use this same number.
 
 ### 5. Holiday seeding
 
@@ -188,30 +187,29 @@ For each slot, `fillSlot` takes every eligible person and sorts them. The first 
 | 2 | *Workable holidays only:* below `holidaysRequiredPerYear` | those still owing holidays |
 | 3 | *Workable holidays only:* holidays worked this year | fewest |
 | 4 | Mid-run below `minRun` (grouped types) | the person continuing the run |
-| 5 | Below fill target | below target first on counting slots; **at or above** target first on standby slots |
+| 5 | Below required shifts | below required first on counting slots; **at or above** required first on standby slots |
 | 6 | Slack | least slack |
 | 7 | Inside the run range (grouped types) | the person continuing the run |
 | 8 | At `maxRun` (grouped types) | anyone *not* at the cap |
 | 9 | Recovery penalty | someone who wouldn't cut into their recovery days |
 | 10 | Times held this shift type (grouped types) | fewest, to spread runs |
 | 11 | Preferred-off day within the next `minRun` days, when starting a new run | no upcoming preferred-off day |
-| 12 | Below `target` | *(never decides: `target` equals the fill target, so tier 5 has already split on it)* |
-| 13 | Times held this standby type (standby slots) | fewest |
-| 14 | Overnight shifts held (overnight slots) | fewest |
-| 15 | Counting shifts held (counting slots) | fewest |
-| 16 | Rotation: `(index in db.users + cursor) mod n` | lowest |
+| 12 | Times held this standby type (standby slots) | fewest |
+| 13 | Overnight shifts held (overnight slots) | fewest |
+| 14 | Counting shifts held (counting slots) | fewest |
+| 15 | Rotation: `(index in db.users + cursor) mod n` | lowest |
 
 The winner gets the slot and the rotation cursor moves on one. If no one is eligible, the slot goes to `unfilled`.
 
 **Effective claim:** a person's claim counts as 0 when `atRiskNow` (they have must-off days, a balance that could be charged, and fewer counting shifts than they're required to have) **and** `predictedCharge > 0`. Their own predicted charge overrides their own preference, but never anyone else's.
 
-**Slack** = schedulable days left from this date − counting shifts still needed to reach the fill target, floored at 0. Because of the floor, someone who can no longer reach their target doesn't keep winning slots away from people who still can.
+**Slack** = schedulable days left from this date − counting shifts still needed to reach required shifts, floored at 0. Because of the floor, someone who can no longer reach their required shifts doesn't keep winning slots away from people who still can.
 
 **Recovery penalty** is 1 when the person's last stretch of worked days would get fewer rest days than `recoveryNeed` asks for. Continuing the same shift type the very next day is a run, not a return from rest, so it is never penalised.
 
 ### 7. Single-hop repair
 
-`runSingleHopFixpoint` keeps looping until a full loop moves nothing. Receivers are everyone below their fill target. Those with a predicted charge go first, largest charge first, then higher standing; everyone else follows in roster order. For each receiver, `trySingleHop` considers every counting shift held by someone **above their fill target** that the receiver is eligible for. It prefers:
+`runSingleHopFixpoint` keeps looping until a full loop moves nothing. Receivers are everyone below their required shifts. Those with a predicted charge go first, largest charge first, then higher standing; everyone else follows in roster order. For each receiver, `trySingleHop` considers every counting shift held by someone strictly **above their required shifts** that the receiver is eligible for. So repair never leaves a donor below required: that would only move the shortfall, and maybe a vacation charge, to someone else. It prefers:
 
 1. dates where the receiver has a lower claim
 2. no recovery penalty for the receiver
@@ -272,11 +270,11 @@ The same function runs after admin reassigns.
 
 ## Caveats: intentional but surprising
 
-- **Affordable must-off days are charged on purpose.** The generator aims at the fill target, so someone with 2 affordable must-off days is left 2 short of their required shifts and charged 2 vacation days, even when there was work available. *Decided to change ([Known gaps](#known-gaps) item 4): must-off days should cost vacation only when they cause a shortfall.*
-- **Preferences outrank fill targets in the greedy pass.** Claim is tier 1 and fill target is tier 5. A person with no preference on a date beats someone below their target who prefers that date off. The repair passes may later move shifts the other way.
+- **Must-off days cost vacation only when they cause a shortfall.** The generator aims everyone at their required shifts, so someone with 2 affordable must-off days who can be given enough work elsewhere in the block is charged nothing. They are charged only for a shortfall left at the end, and only on must-off days they didn't work.
+- **Preferences outrank required shifts in the greedy pass.** Claim is tier 1 and required shifts is tier 5. A person with no preference on a date beats someone below their required shifts who prefers that date off. The repair passes may later move shifts the other way.
 - **Your own predicted charge overrides your own preferred-off day, never anyone else's.** Someone at risk of a charge can be scheduled on their own preferred-off day to save the charge.
-- **Standby slots go to people who don't need counting shifts.** On a standby slot, people at or above their fill target go first, so people who still need counting shifts don't lose a day to standby. Standby duty rotates by who has held that standby type least.
-- **A shift maximum below required shifts lowers the fill target.** The maximum always wins.
+- **Standby slots go to people who don't need counting shifts.** On a standby slot, people at or above their required shifts go first, so people who still need counting shifts don't lose a day to standby. Standby duty rotates by who has held that standby type least.
+- **A shift maximum below required shifts lowers the required shifts.** The maximum always wins.
 - **Rescue chains may take a heavy asker's preferred-off day, or a demoted one,** to save someone else a charge. They never take a protected day.
 - **Holiday fairness is counted by calendar year of the block's start.** A block that crosses New Year counts its January holidays toward the start year.
 - **Rotation carries over between builds.** The cursor moves on after every Build and Rebuild. On an exact tie, the cycle still follows the order of `db.users`.
@@ -285,10 +283,9 @@ The same function runs after admin reassigns.
 ## Limitations: what the algorithm can't do
 
 - **It's greedy and day by day.** No day is revisited except by the repair passes. Earlier dates get first pick of people, and the only look-ahead is a count of each person's remaining schedulable days. It finds a good schedule, not the best one. (A constraint solver is already listed under *Parked / future work* in the README.)
-- **Repair is narrow.** Single-hop moves only counting shifts, only from people above their fill target, one shift at a time. Rescue chains are capped (depth 3, fan-out 8, budget 1,200, `people + 1` rounds), so in a heavily oversubscribed block they can stop with charges that could have been avoided.
+- **Repair is narrow.** Single-hop moves only counting shifts, only from people above their required shifts, one shift at a time. Rescue chains are capped (depth 3, fan-out 8, budget 1,200, `people + 1` rounds), so in a heavily oversubscribed block they can stop with charges that could have been avoided.
 - **Open shifts are never retried.** After the greedy pass, an open shift is only filled if a rescue chain happens to give it to a donor. Single-hop repair doesn't look at open shifts.
 - **Runs and recovery days are soft in repair.** Single-hop prefers run boundaries and rested receivers, but can still split a run or cut into recovery days. Rescue chains ignore recovery days completely.
-- **The fill target subtracts every affordable must-off day**, even one on a day the person couldn't have worked anyway (away, not started, no shifts that day). That person's fill target is lower than it needs to be. Rescue chains usually make up for it, but single-hop repair stops early for them. (Goes away with [Known gaps](#known-gaps) item 4.)
 - **No record of why.** Warnings are rebuilt afterwards from the outcome. "Unresolvable without overriding protected preferred days" is an inference, not something the generator saw happen.
 - **Performance.** Every single-hop and rescue step filters and sorts the whole assignment list. That's fine for one team's block, but it will grow faster than linearly with team size and block length.
 
@@ -299,12 +296,12 @@ The same function runs after admin reassigns.
 Each item is a candidate follow-up issue. None of them is fixed here.
 
 1. ~~**`predictedCharge` over-predicts.**~~ *Fixed ([#90](https://github.com/mhuff426/scheduling/issues/90)).* It used to count every must-off day while the settle step skipped the ones the person worked. Now both go through one calculation (`shortfallChargesOf`, calling `shortfallCharges` with the person's worked days), which uses only unworked must-off days, so the prediction equals the settled charges.
-2. **Dead tier and stale goal list.** `target` holds the same value as the fill target, so tier 12 never decides anything. The `scheduler.ts` header used to list "people who asked for more than the minimum get extra shifts first", which no longer exists. The README also mentioned a "desired shift count" that no longer exists (both now point here). *The dead tier goes with item 4 ([#89](https://github.com/mhuff426/scheduling/issues/89)), which removes `target`.*
+2. **Stale goal list.** The `scheduler.ts` header used to list "people who asked for more than the minimum get extra shifts first", which no longer exists. The README also mentioned a "desired shift count" that no longer exists (both now point here). *The dead "below `target`" tier went with the fill target ([#91](https://github.com/mhuff426/scheduling/issues/91)).*
 3. **The outlier cap and heavy-asker maths are duplicated.** `heavyAskers` copies `computeCaps`'s exclude-self mean and SD with a different multiplier, so the two can drift apart. *Proposed issue: "One roster-outlier helper for the outlier cap and heavy askers."*
 4. **Required shifts and fill target are mixed.** `atRiskNow`, `predictedCharge` and rescue acceptance use full required shifts; `slack`, the greedy tier and single-hop donor eligibility use the fill target. As a result, single-hop repair can take a shift from a donor who is above their fill target but below their required shifts. That creates a vacation charge for the donor, the kind rescue chains are designed to avoid. Separately, `atRiskNow` is true from day one for anyone with a must-off day and a balance, because counting shifts start at 0, so their preferred-off claims are dropped for most of the greedy pass.
 
    **Decided ([#89](https://github.com/mhuff426/scheduling/issues/89)): required shifts are the only measure of "needs shifts".** At the end, counting shifts + vacation charges = required shifts, and must-off days cost vacation only when they cause a shortfall.
-   - **No fill target.** Greedy tier 5, slack, single-hop and rescue all use required shifts (already capped at the shift maximum). Must-off days never lower the target at the start. `effectiveMinimums`, `effMin`, `target` and tier 12 go.
+   - **No fill target.** Greedy tier 5, slack, single-hop and rescue all use required shifts (already capped at the shift maximum). Must-off days never lower the target at the start. `effectiveMinimums`, `effMin`, `target` and tier 12 go. *Done ([#91](https://github.com/mhuff426/scheduling/issues/91)), along with single-hop taking only from donors above required.*
    - **Donors keep their required shifts.** Single-hop takes only from people *above* required, and rescue acceptance is unchanged. Repair never leaves someone below required to save someone else a charge.
    - **Avoid charges first, in the greedy pass.** A new tie-break straight after slack: among people below required, whoever's shortfall would be charged goes before whoever's would be an uncovered shortfall.
    - **At risk during the greedy pass** = no slack left (raw slack ≤ 0) and chargeable. Only then is a person's own claim set aside. Repair keeps using the real predicted charge.
@@ -312,7 +309,7 @@ Each item is a candidate follow-up issue. None of them is fixed here.
    - No ADR: the glossary already says a vacation charge covers a shortfall. The change makes the generator match it.
 5. **Open shifts aren't retried after the greedy pass.** *Proposed issue: "Retry open shifts after repair."*
 6. **"History" includes later blocks.** The comment says `db.schedules` "holds only prior schedules", but it holds every other saved schedule. A later block built first counts toward holiday seeding, and toward standing (which is ordered by `createdAt`, not block date). A Rebuild also gets a fresh `createdAt`, so it becomes the "newest" block for standing. *Proposed issue: "Seed holidays and standing only from blocks before this one."*
-7. **Slack isn't reversed for standby slots.** Tier 5 reverses the fill-target need on standby slots, but tier 6 (least slack first) doesn't. When everyone eligible for a standby slot is below their fill target, the person with the *least* runway to reach it gets the standby day. That is the opposite of what standby reservation intends. *Proposed issue: "Reverse slack on standby slots."*
+7. **Slack isn't reversed for standby slots.** Tier 5 reverses the required-shifts need on standby slots, but tier 6 (least slack first) doesn't. When everyone eligible for a standby slot is below their required shifts, the person with the *least* runway to reach it gets the standby day. That is the opposite of what standby reservation intends. *Proposed issue: "Reverse slack on standby slots."*
 8. **Shortfall charges are only made at build time on `main`.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Proposed issue: link to (or open) the ADR 0004 implementation.*
 
 ### For the rest of #39
