@@ -733,6 +733,78 @@ for (const to of [person('cy'), OPEN, contractor('Dana')]) {
   assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 2 } });
 }
 
+// ---- reassign: people whose settlement changed are told ----
+const notesFor = (db: Db, uid: string) => db.notifications.filter((n) => n.userId === uid);
+const settlementNote = (changes: string) =>
+  `Your settlement on the 2099-01-01 → 2099-01-31 schedule changed after an admin reassigned a shift: ${changes}.`;
+
+// Losing a seat charges Bea: she gets one notification naming the schedule
+// and the charge's date, with no trade. Cy, whose settlement didn't change,
+// and the admin get none.
+{
+  const db = reassignDb({ requiredShifts: 2 }, {
+    timeOff: [vacation('t1', '2099-01-14'), vacation('t2', '2099-01-20')],
+  });
+  value(reassign(db, { date: '2099-01-05', from: person('bea'), to: person('cy') }));
+  const [note, ...more] = notesFor(db, 'bea');
+  assert.deepStrictEqual(more, []);
+  assert.strictEqual(note.message, settlementNote('vacation charged on 2099-01-14'));
+  assert.strictEqual(note.tradeId, undefined);
+  assert.strictEqual(note.read, false);
+  assert.deepStrictEqual(notesFor(db, 'cy'), []);
+  assert.deepStrictEqual(notesFor(db, 'admin'), []);
+}
+
+// Bystanders are told too: filling an open seat with a contractor touches
+// neither Bea nor Cy, but the re-settle drops Bea's stale charge and charges
+// Cy, who is a shift short.
+{
+  const db = reassignDb({}, { timeOff: [{ ...vacation('t1', '2099-01-14'), userId: 'cy' }] });
+  db.users.find((u) => u.id === 'cy')!.requiredShifts = 1;
+  db.schedules[0].personValues!.cy = { requiredShifts: 1, shiftMaximum: null };
+  db.schedules[0].vacationCharges = [shortfallOn('2099-01-20'), shortfallOn('2099-01-25')]; // Bea isn't short
+  value(reassign(db, { ...nightShift, to: contractor('Dana') }));
+  assert.deepStrictEqual(notesFor(db, 'bea').map((n) => n.message),
+    [settlementNote('no longer charged on 2099-01-20 and 2099-01-25')]);
+  assert.deepStrictEqual(notesFor(db, 'cy').map((n) => n.message), [settlementNote('vacation charged on 2099-01-14')]);
+  assert.deepStrictEqual(notesFor(db, 'admin'), []);
+}
+
+// A trimmed election shows before and after, in words.
+{
+  const db = reassignDb({ requiredShifts: 0 });
+  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  db.schedules[0].extraElections = { bea: { incentive: 1, vacationByYear: { 2099: 1 } } };
+  value(reassign(db, { date: '2099-01-05', from: person('bea'), to: person('cy') }));
+  value(reassign(db, { ...{ date: '2099-01-09', shiftTypeId: 'night' }, from: person('bea'), to: OPEN }));
+  assert.deepStrictEqual(notesFor(db, 'bea').map((n) => n.message), [
+    settlementNote('extra-day election trimmed from 1 incentive day and 1 vacation day in 2099 to 1 vacation day in 2099'),
+    settlementNote('extra-day election trimmed from 1 vacation day in 2099 to nothing'),
+  ]);
+}
+
+// An admin-confirmed overdrawn year: Bea is told her election was trimmed and
+// that it overdraws her year.
+{
+  const db = electedDb(2);
+  value(reassign(db, { date: '2099-01-05', from: person('bea'), to: OPEN, confirmedWarnings: [overdrawn('Bea', 2099).message] }));
+  assert.deepStrictEqual(notesFor(db, 'bea').map((n) => n.message), [settlementNote(
+    'extra-day election trimmed from 2 vacation days in 2099 to 1 vacation day in 2099; this overdraws your 2099 vacation year'
+  )]);
+}
+
+// An admin who is on the schedule isn't told about their own reassign, even
+// when it changes their own settlement.
+{
+  const db = reassignDb({}, { timeOff: [{ ...vacation('t1', '2099-01-14'), userId: 'admin' }] });
+  db.users[0] = { ...admin, requiredShifts: 1 };
+  db.schedules[0].personValues!.admin = { requiredShifts: 1, shiftMaximum: null };
+  db.schedules[0].assignments.push(A('admin', '2099-01-20', 'day'));
+  const schedule = value(reassign(db, { date: '2099-01-20', from: person('admin'), to: OPEN }));
+  assert.deepStrictEqual(chargesOf(schedule, 'admin'), [shortfallOn('2099-01-14', 'admin')]);
+  assert.deepStrictEqual(db.notifications, []);
+}
+
 // ---- reassign: contractor shifts ----
 // Every seat is exactly one of: an assignment, a contractor shift, or open.
 const seatsOn = (s: Schedule, date: string, shiftTypeId: string) => ({

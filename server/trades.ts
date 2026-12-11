@@ -18,6 +18,7 @@
 // offer) do, so dead trades stay dead.
 
 import { newId } from './db.js';
+import { notify, notifySettlementChanges } from './notifications.js';
 import { bumpVersion } from './staleness.js';
 import { summarizeSchedule, includedUsers } from './scheduler.js';
 import {
@@ -57,17 +58,6 @@ function findAssignment(schedule: Schedule, userId: string, slot: Slot) {
   return schedule.assignments.find(
     (a) => a.userId === userId && a.date === slot.date && a.shiftTypeId === slot.shiftTypeId
   );
-}
-
-function notify(db: Db, userId: string, message: string, tradeId: string) {
-  db.notifications.push({
-    id: newId('n'),
-    userId,
-    message,
-    tradeId,
-    read: false,
-    createdAt: new Date().toISOString(),
-  });
 }
 
 // A change to a trade or election is a change on its schedule: bump the
@@ -124,18 +114,25 @@ function swapStepRefusal(
   return refuseUnconfirmed(swap.warnings[party], confirmedWarnings);
 }
 
-// Swap the two assignments' owners, re-settle the whole schedule (ADR 0004)
-// and refresh its summary. Re-settling moves shortfall charges onto the
-// must-off days people now leave unworked and trims elections whose extra
-// days shrank; giveaway and legacy charges stay as they are.
-function executeSwap(db: Db, schedule: Schedule, aAssign: Assignment, bAssign: Assignment) {
-  const tmp = aAssign.userId;
-  aAssign.userId = bAssign.userId;
-  bAssign.userId = tmp;
+// Swap the offered assignment's owner with the taker's, re-settle the whole
+// schedule (ADR 0004) and refresh its summary. Re-settling moves shortfall
+// charges onto the must-off days people now leave unworked and trims
+// elections whose extra days shrank; giveaway and legacy charges stay as they
+// are. Returns a step that tells everyone but `actor` (who completed the
+// swap) whose settlement changed, for the caller to run after its own
+// notices.
+function executeSwap(
+  db: Db, schedule: Schedule, offeredAssign: Assignment, takerAssign: Assignment, actor: { id: string }
+): () => void {
+  const because = `${userName(db, offeredAssign.userId)} and ${userName(db, takerAssign.userId)} swapped shifts`;
+  const tmp = offeredAssign.userId;
+  offeredAssign.userId = takerAssign.userId;
+  takerAssign.userId = tmp;
   const settled = settleSchedule(db, schedule);
   schedule.vacationCharges = settled.vacationCharges;
   if (schedule.extraElections) schedule.extraElections = settled.extraElections;
   refreshSchedule(db, schedule);
+  return () => notifySettlementChanges(db, schedule, settled, { actorId: actor.id, because });
 }
 
 // The taker's future shifts that would form a swap against `offered` (owned
@@ -374,7 +371,7 @@ export function acceptOpenResponse(
   // The poster confirms warnings about the shift they'd take.
   const refusal = swapStepRefusal(db, schedule, myAssign, theirAssign, 'offerer', confirmedWarnings);
   if (refusal) return refusal;
-  executeSwap(db, schedule, myAssign, theirAssign);
+  const notifySettlement = executeSwap(db, schedule, myAssign, theirAssign, actor);
 
   trade.status = 'completed';
   trade.resolvedAt = new Date().toISOString();
@@ -384,6 +381,7 @@ export function acceptOpenResponse(
     if (r.userId !== responseUserId)
       notify(db, r.userId, `${actor.name}'s swap of ${slotLabel(db, trade.offered)} went to someone else.`, trade.id);
   }
+  notifySettlement();
   return ok(trade);
 }
 
@@ -408,12 +406,13 @@ export function acceptDirect(
   // confirmed theirs when sending the offer).
   const refusal = swapStepRefusal(db, schedule, fromAssign, toAssign, 'taker', confirmedWarnings);
   if (refusal) return refusal;
-  executeSwap(db, schedule, fromAssign, toAssign);
+  const notifySettlement = executeSwap(db, schedule, fromAssign, toAssign, actor);
 
   trade.status = 'completed';
   trade.resolvedAt = new Date().toISOString();
   touchSchedule(db, trade.scheduleId);
   notify(db, trade.fromUserId, `${actor.name} accepted your swap — you now work ${slotLabel(db, trade.requested!)} and they took your ${slotLabel(db, trade.offered)}.`, trade.id);
+  notifySettlement();
   return ok(trade);
 }
 

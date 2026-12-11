@@ -98,3 +98,44 @@ test('Clear all empties the inbox for the current user only', async ({ page }) =
   await expect(notifCard(page).locator('.notif-list li')).toHaveCount(1);
   await expect(notifCard(page)).toContainText('Bea notification');
 });
+
+// A notification that belongs to no trade: an admin reassign re-settles the
+// schedule and charges Bea, who is told in her Trades inbox and can dismiss it.
+test("a reassign that changes Bea's settlement notifies her, and she can dismiss it", async ({ page, request }) => {
+  const users = SEED.users.map((u) => (u.id === 'u-bea' ? { ...u, requiredShifts: 1 } : u));
+  const reset = await request.post('/api/test/reset', {
+    data: {
+      ...SEED,
+      users,
+      timeOff: [{ id: 't-bea', userId: 'u-bea', date: '2099-01-20', type: 'vacation' }],
+      schedules: [{
+        ...schedule,
+        id: 'sch-2099', startDate: '2099-01-01', endDate: '2099-01-31',
+        personValues: { 'u-bea': { requiredShifts: 1, shiftMaximum: null } },
+        assignments: [{ userId: 'u-bea', date: '2099-01-05', shiftTypeId: 's-day' }],
+      }],
+    },
+  });
+  expect(reset.ok()).toBeTruthy();
+  // The default request fixture is the admin: release Bea's only shift.
+  const moved = await request.post('/api/schedules/sch-2099/reassign', {
+    data: { date: '2099-01-05', shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-bea' }, to: { kind: 'open' } },
+  });
+  expect(moved.ok()).toBeTruthy();
+
+  const note = 'Your settlement on the 2099-01-01 → 2099-01-31 schedule changed after an admin reassigned a shift: vacation charged on 2099-01-20.';
+  await gotoTrades(page);
+  await expect(notifCard(page)).toContainText('Nothing yet'); // the admin isn't told
+  await page.locator('.user-switch select').selectOption('u-bea');
+  await page.locator('.tab', { hasText: 'Trades' }).click();
+  const items = notifCard(page).locator('.notif-list li');
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText(note);
+
+  await items.first().locator('.notif-dismiss').click();
+  await expect(notifCard(page)).toContainText('Nothing yet');
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Trades' }).click();
+  await expect(notifCard(page)).toContainText('Nothing yet');
+});

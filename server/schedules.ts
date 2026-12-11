@@ -17,6 +17,7 @@ import {
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { selectableBlocks } from '../shared/blocks.js';
 import { schedulePersonValues, settleSchedule } from '../shared/settlement.js';
+import { notifySettlementChanges } from './notifications.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
@@ -321,10 +322,12 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
 
   // Re-settle the whole schedule from its new assignments (ADR 0004):
   // shortfall charges follow who now works what, and elections that no
-  // longer fit are trimmed. Giveaway and legacy charges stay.
+  // longer fit are trimmed. Giveaway and legacy charges stay. Everyone whose
+  // settlement changed is told, the admin aside.
   const settled = settleSchedule(db, schedule);
   schedule.vacationCharges = settled.vacationCharges;
   if (schedule.extraElections) schedule.extraElections = settled.extraElections;
+  notifySettlementChanges(db, schedule, settled, { actorId: actor.id, because: 'an admin reassigned a shift' });
 
   const { counts, warnings } = summarizeSchedule(db, schedule);
   schedule.counts = counts;

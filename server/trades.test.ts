@@ -1120,6 +1120,89 @@ const optionDates = (opts: { date: string }[] | undefined) => (opts ?? []).map((
   assert.deepStrictEqual(swapPartners(db, 'sch1', 'a', bensStandby, TODAY), [], "every swap would overdraw Ben's 2099");
 }
 
+// ===== a completed swap tells everyone else whose settlement changed =====
+const swapNote = (changes: string) =>
+  `Your settlement on the 2099-01-01 → 2099-01-31 schedule changed after Ann and Ben swapped shifts: ${changes}.`;
+const notesSince = (db: Db, from: number, uid: string) =>
+  db.notifications.slice(from).filter((n) => n.userId === uid);
+
+// ---- open swap accepted by its poster: the responder and a bystander are told; the poster isn't ----
+{
+  // As in the open-swap re-settle above: Ann ends up charged on the 20th,
+  // Ben's charge on the 15th goes, and Cy is charged on the 25th.
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 1 }), mkUser('b', 'Ben', { requiredShifts: 1 }), mkUser('c', 'Cy', { requiredShifts: 1 })],
+    [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'sb')],
+    [mustOff('m1', 'a', '2099-01-20'), mustOff('m3', 'b', '2099-01-15'), mustOff('m4', 'c', '2099-01-25')]
+  );
+  db.shiftTypes.push(sb);
+  db.schedules[0].vacationCharges = [shortfallOn('b', '2099-01-15')];
+  const trade = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: { date: '2099-01-05', shiftTypeId: 'day' } }));
+  value(respondToOpenTrade(db, as(db, 'b'), { tradeId: trade.id, date: '2099-01-10', shiftTypeId: 'sb' }));
+  const from = db.notifications.length;
+  value(acceptOpenResponse(db, as(db, 'a'), { tradeId: trade.id, responseUserId: 'b' }));
+  assert.deepStrictEqual(notesSince(db, from, 'a'), [], 'Ann completed the swap: her own charge needs no notice');
+  const bens = notesSince(db, from, 'b');
+  assert.deepStrictEqual(bens.map((n) => n.message), [
+    'Ann accepted your offer — you now work Day on 2099-01-05 and they took your Standby on 2099-01-10.',
+    swapNote('no longer charged on 2099-01-15'),
+  ]);
+  assert.strictEqual(bens[1].tradeId, undefined, 'a settlement notice belongs to no trade');
+  assert.deepStrictEqual(notesSince(db, from, 'c').map((n) => n.message), [swapNote('vacation charged on 2099-01-25')]);
+}
+
+// ---- direct swap accepted by its target: the proposer's trimmed election is told; nobody else changed ----
+{
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 1 }), mkUser('b', 'Ben', { requiredShifts: 0 })],
+    [A('a', '2099-01-05', 'day'), A('a', '2099-01-06', 'day'), A('a', '2099-01-07', 'day'), A('b', '2099-01-10', 'sb')]
+  );
+  db.shiftTypes.push(sb);
+  value(setExtraElection(db, as(db, 'a'), { scheduleId: 'sch1', vacationByYear: { 2099: 1 }, incentive: 1 }));
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct',
+    offered: { date: '2099-01-07', shiftTypeId: 'day' },
+    toUserId: 'b', requested: { date: '2099-01-10', shiftTypeId: 'sb' },
+  }));
+  const from = db.notifications.length;
+  value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id }));
+  assert.deepStrictEqual(notesSince(db, from, 'a').map((n) => n.message), [
+    'Ben accepted your swap — you now work Standby on 2099-01-10 and they took your Day on 2099-01-07.',
+    swapNote('extra-day election trimmed from 1 incentive day and 1 vacation day in 2099 to 1 vacation day in 2099'),
+  ]);
+  assert.deepStrictEqual(notesSince(db, from, 'b'), []);
+}
+
+// ---- a swap that changes nobody's settlement sends no settlement notice ----
+{
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 2 }), mkUser('b', 'Ben')],
+    [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'day'), A('b', '2099-01-11', 'day')],
+    [mustOff('m1', 'a', '2099-01-20')]
+  );
+  db.schedules[0].vacationCharges = [shortfallOn('a', '2099-01-20')];
+  const trade = value(direct(db));
+  const from = db.notifications.length;
+  value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id }));
+  assert.deepStrictEqual(db.notifications.slice(from).map((n) => n.userId), ['a'], "only Ann's acceptance notice");
+}
+
+// ---- a claimed giveaway sends no settlement notices, even to a bystander whose stale charge goes ----
+{
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 0 }), mkUser('b', 'Ben'), mkUser('c', 'Cy', { requiredShifts: 0 })],
+    [A('a', '2099-01-15', 'day')]
+  );
+  db.schedules[0].vacationCharges = [shortfallOn('c', '2099-01-20')]; // Cy isn't short
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'giveaway', offered: { date: '2099-01-15', shiftTypeId: 'day' },
+  }));
+  const from = db.notifications.length;
+  value(claimGiveaway(db, as(db, 'b'), { tradeId: trade.id }));
+  assert.deepStrictEqual(db.schedules[0].vacationCharges, [], "Cy's stale charge went");
+  assert.deepStrictEqual(db.notifications.slice(from).map((n) => n.userId), ['a'], "only the giver's claim notice");
+}
+
 // ===== start date & away time gate taking a shift in a trade =====
 
 // Why `user` can't take `slot` in a trade, or null.
