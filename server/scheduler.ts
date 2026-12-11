@@ -38,7 +38,7 @@ export const STRONG_CLAIM = 2.0;
 const STANDING_MIN = 0.5;
 const STANDING_MAX = 1.25;
 const STANDING_BLEND = 0.3; // weight of the newest block in the moving average
-const HISTORY_BLOCKS = 6; // how many past blocks feed a person's standing
+const HISTORY_BLOCKS = 6; // how many earlier blocks feed a person's standing
 const MEDIAN_FLOOR = 2; // asks at or below this are neutral even on a quiet roster
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -213,14 +213,27 @@ export function heavyAskers(db: Db, block: Block, k: number = HEAVY_ASKER_STDDEV
   return heavy;
 }
 
+// The earlier blocks of the block starting `startDate`: saved schedules that
+// end before it starts, oldest block first. A later block built first isn't
+// one, whenever it was built.
+export function earlierBlocks<S extends { startDate: string; endDate: string }>(schedules: S[], startDate: string): S[] {
+  return schedules
+    .filter((s) => s.endDate < startDate)
+    .sort((a, b) => a.startDate.localeCompare(b.startDate));
+}
+
 // Long-term preference standing, derived on demand from the ask snapshots of
-// past schedules (never stored as a running counter, so deleting or
+// saved schedules (never stored as a running counter, so deleting or
 // regenerating a schedule self-corrects). 1.0 is neutral; chronic over-askers
-// sink toward 0.5, people who rarely ask drift up to 1.25.
-export function preferenceStandings(db: { users: User[]; schedules?: { createdAt: string; preferenceStats?: PreferenceStats }[] }): Record<string, number> {
-  const sorted = [...(db.schedules || [])]
-    .filter((s) => s.preferenceStats)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+// sink toward 0.5, people who rarely ask drift up to 1.25. Blocks are taken in
+// block-date order, never build order, so a Rebuild isn't the newest block.
+// Given `startDate`, only the earlier blocks of the block starting then count;
+// without it, every saved block does (someone's standing as of now).
+type StandingBlock = { startDate: string; endDate: string; preferenceStats?: PreferenceStats };
+export function preferenceStandings(db: { users: User[]; schedules?: StandingBlock[] }, startDate?: string): Record<string, number> {
+  const all = db.schedules || [];
+  const sorted = (startDate === undefined ? [...all].sort((a, b) => a.startDate.localeCompare(b.startDate)) : earlierBlocks(all, startDate))
+    .filter((s) => s.preferenceStats);
   const out: Record<string, number> = {};
   for (const u of db.users) {
     let standing = 1.0;
@@ -452,6 +465,9 @@ export function generateSchedule(
   const blockYear = Number(startDate.slice(0, 4));
   const blockYears = vacationYearsOf({ startDate, endDate });
   // Year balances (floored) before this block, per person per vacation year.
+  // Unlike holiday seeding and standing, these count every saved schedule: a
+  // balance belongs to the vacation year, so charges a later block (built
+  // first) already made count here too.
   const balances = gmap<Map<number, number>>(
     employees.map((u) => [u.id, new Map(blockYears.map((y) => [y, Math.max(0, yearBalance(db, u, y).balance)]))])
   );
@@ -469,10 +485,11 @@ export function generateSchedule(
     db.timeOff.filter((t) => t.type === 'vacation').map((t) => `${t.userId}|${t.date}`)
   );
 
-  // Preference claims: outlier caps for this block plus standing earned from
-  // past blocks (db.schedules holds only prior schedules at this point).
+  // Preference claims: outlier caps for this block plus standing earned in
+  // earlier blocks. db.schedules holds every other saved schedule, later
+  // blocks built first included, so standing is limited to earlier blocks.
   const { stats, caps } = computeCaps(db, range);
-  const standings = preferenceStandings(db);
+  const standings = preferenceStandings(db, startDate);
   const claims = preferenceClaims(db, range, caps, standings);
   for (const key of unaffordable) claims.set(key, STRONG_CLAIM);
   const claimOf = (userId: string, date: string) => claims.get(`${userId}|${date}`) ?? 0;
@@ -484,10 +501,11 @@ export function generateSchedule(
   const required = gmap<number>(employees.map((u) => [u.id, requiredShifts(u)]));
 
   // Holiday fairness (soft): only WORKABLE holidays are schedulable/counted.
-  // `holWorked` is a live counter — seeded from prior schedules in this calendar
-  // year, then kept current by give()/take() so the second holiday in a run goes
-  // to someone who hasn't worked one yet.
-  // Resolve workable holidays across the whole block year (so prior-schedule
+  // `holWorked` is a live counter — seeded from earlier blocks (ones that end
+  // before this block starts) in this calendar year, then kept current by
+  // give()/take() so the second holiday in a run goes to someone who hasn't
+  // worked one yet. A later block built first doesn't count.
+  // Resolve workable holidays across the whole block year (so earlier-block
   // seeding sees them) plus any cross-year tail of this run.
   const holYearEnd = endDate > `${blockYear}-12-31` ? endDate : `${blockYear}-12-31`;
   const holidayDates = new Set(
@@ -495,8 +513,8 @@ export function generateSchedule(
   );
   const reqHolidays = Math.max(0, Number(db.settings.holidaysRequiredPerYear) || 0);
   const holWorked = gmap<number>(employees.map((u) => [u.id, 0]));
-  for (const s of db.schedules || []) {
-    if (!s.startDate?.startsWith(String(blockYear))) continue;
+  for (const s of earlierBlocks(db.schedules || [], startDate)) {
+    if (!s.startDate.startsWith(String(blockYear))) continue;
     for (const a of s.assignments || []) {
       if (holidayDates.has(a.date) && holWorked.has(a.userId))
         holWorked.set(a.userId, holWorked.get(a.userId) + 1);

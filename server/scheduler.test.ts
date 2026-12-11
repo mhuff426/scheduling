@@ -271,6 +271,7 @@ const JULY = { startDate: '2026-07-01', endDate: '2026-07-14', userIds: null };
 {
   const mkBlock = (i: number, asks: Record<string, number>, med: number) => ({
     id: `s${i}`, createdAt: `2026-0${i}-01T00:00:00Z`,
+    startDate: `2026-0${i}-01`, endDate: `2026-0${i}-14`,
     preferenceStats: { asks, median: med },
   });
   const users = [mkUser('a', 'A')];
@@ -296,6 +297,7 @@ const JULY = { startDate: '2026-07-01', endDate: '2026-07-14', userIds: null };
   // Both A and B prefer day 1 off; A has low standing from history, B neutral.
   const history = [1, 2, 3].map((i) => ({
     id: `s${i}`, createdAt: `2026-0${i}-01T00:00:00Z`,
+    startDate: `2026-0${i}-01`, endDate: `2026-0${i}-14`,
     preferenceStats: { asks: { a: 6, b: 2 }, median: 2 },
   }));
   const db = mkDb(
@@ -306,6 +308,67 @@ const JULY = { startDate: '2026-07-01', endDate: '2026-07-14', userIds: null };
   db.schedules = history as unknown as typeof db.schedules;
   const r = generateSchedule(db, { startDate: '2026-07-01', endDate: '2026-07-01' });
   assert.strictEqual(r.assignments[0].userId, 'a', 'lower standing must be overridden first');
+}
+
+// ---- only earlier blocks shape standing
+{
+  // Both prefer 1 July off. In an earlier block (June) B asked twice the norm;
+  // in later blocks (Aug-Oct, built first) A asked three times it. Only June
+  // counts, so B has the lower standing and works the day. (Counting the later
+  // blocks would sink A to the floor instead.)
+  const stats = (id: string, startDate: string, endDate: string, asks: Record<string, number>) => ({
+    id, createdAt: '2026-05-01T00:00:00Z', startDate, endDate, preferenceStats: { asks, median: 2 },
+  });
+  const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day], [pref('a', 1), pref('b', 1)]);
+  db.schedules = [
+    stats('s-aug', '2026-08-01', '2026-08-14', { a: 6, b: 2 }),
+    stats('s-sep', '2026-09-01', '2026-09-14', { a: 6, b: 2 }),
+    stats('s-oct', '2026-10-01', '2026-10-14', { a: 6, b: 2 }),
+    stats('s-jun', '2026-06-01', '2026-06-14', { a: 2, b: 4 }),
+  ] as unknown as typeof db.schedules;
+  const r = generateSchedule(db, { startDate: '2026-07-01', endDate: '2026-07-01' });
+  assert.strictEqual(r.assignments[0].userId, 'b', "later blocks' asks must not count toward this block's standing");
+}
+
+// ---- a later block's vacation charges still reduce the balance an earlier block sees
+{
+  // A balance belongs to the vacation year, not to earlier blocks. A has 1 day
+  // for 2026, already charged by February (built first), so January's
+  // must-off day is unaffordable: A, alone, is scheduled over it.
+  const mkRun = (februaryCharged: boolean) => {
+    const db = mkDb([mkUser('a', 'A', { vacationDays: 1, requiredShifts: 7 })], [day], [
+      { id: 'm1', userId: 'a', date: '2026-01-07', type: 'vacation' },
+    ]);
+    if (februaryCharged) db.schedules.push({
+      id: 's-feb', startDate: '2026-02-01', endDate: '2026-02-14', createdAt: '', userIds: ['a'],
+      assignments: [], unfilled: [], counts: {}, warnings: [],
+      vacationCharges: [{ userId: 'a', date: '2026-02-03', cause: 'shortfall' }],
+    } as any);
+    return generateSchedule(db, { startDate: '2026-01-05', endDate: '2026-01-11' });
+  };
+  const worksThe7th = (r: ReturnType<typeof generateSchedule>) => r.assignments.some((x) => x.date === '2026-01-07');
+  assert.ok(!worksThe7th(mkRun(false)), 'with balance left, the must-off day holds');
+  assert.ok(worksThe7th(mkRun(true)), "February's charge leaves January's must-off day unaffordable");
+}
+
+// ---- standing is ordered by block date, so a Rebuild isn't the newest block
+{
+  // January was rebuilt last (newest createdAt), but it is still the oldest
+  // block: spike first, then two normal blocks -> .85 -> .895 -> .9265.
+  // (Ordered by createdAt it would be normal, normal, spike -> .85.)
+  const block = (id: string, startDate: string, createdAt: string, a: number) => ({
+    id, createdAt, startDate, endDate: startDate.replace(/-01$/, '-14'), preferenceStats: { asks: { a }, median: 2 },
+  });
+  const db = {
+    users: [mkUser('a', 'A')],
+    schedules: [
+      block('s-feb', '2026-02-01', '2026-01-20T00:00:00Z', 2),
+      block('s-mar', '2026-03-01', '2026-02-20T00:00:00Z', 2),
+      block('s-jan', '2026-01-01', '2026-03-20T00:00:00Z', 4), // rebuilt last
+    ],
+  };
+  const a = preferenceStandings(db).a;
+  assert.ok(Math.abs(a - 0.9265) < 1e-9, `standing follows block date, not build time: ${a}`);
 }
 
 // ---- generation snapshots raw asks for future standing
@@ -1199,16 +1262,16 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
   );
 }
 
-// ---- (4) holiday fairness across runs: a seeded prior schedule steers the next
+// ---- (4) holiday fairness across runs: a seeded earlier block steers the next
 {
-  // A prior schedule (same calendar year) has A working the only holiday in it.
+  // An earlier block (same calendar year) has A working the only holiday in it.
   // Generating a NEW block with one workable holiday should hand it to B.
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day]);
   db.holidays = [
     oneOff('h1', 'Past Holiday', '2026-05-04', true),
     oneOff('h2', 'Next Holiday', '2026-06-04', true),
   ];
-  // Prior schedule: A worked the 2026-05-04 holiday. (year = startDate.slice(0,4))
+  // Earlier block: A worked the 2026-05-04 holiday. (year = startDate.slice(0,4))
   db.schedules = [{
     id: 's-prior', createdAt: '2026-05-01T00:00:00Z',
     startDate: '2026-05-01', endDate: '2026-05-07',
@@ -1330,6 +1393,35 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
   assert.ok(!r.assignments.some((x) => x.date === '2026-06-03'), 'a recurring closed holiday suppresses that date');
   assert.ok(!r.unfilled.some((x) => x.date === '2026-06-03'), 'a recurring closed holiday produces no slot');
   assert.strictEqual(r.assignments.length, 4, 'the other 4 days are staffed');
+}
+
+// ---- (9) only earlier blocks seed holiday counts
+{
+  // February is built before the 15-21 January block. A worked a holiday in an
+  // earlier block (1-7 Jan); B worked two in February. February ends after
+  // January starts, so it isn't an earlier block: only A's holiday counts, and
+  // January's holiday goes to B. (Counting February would hand it to A.)
+  const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day]);
+  db.holidays = [
+    oneOff('h1', 'Early January', '2026-01-02', true),
+    oneOff('h2', 'Mid January', '2026-01-19', true),
+    oneOff('h3', 'February One', '2026-02-03', true),
+    oneOff('h4', 'February Two', '2026-02-10', true),
+  ];
+  const block = (id: string, startDate: string, endDate: string, assignments: Assignment[]) => ({
+    id, createdAt: '2025-12-01T00:00:00Z', startDate, endDate, userIds: ['a', 'b'],
+    assignments, unfilled: [], counts: {}, warnings: [],
+  });
+  db.schedules = [
+    block('s-feb', '2026-02-01', '2026-02-14', [
+      { date: '2026-02-03', shiftTypeId: 'day', userId: 'b' },
+      { date: '2026-02-10', shiftTypeId: 'day', userId: 'b' },
+    ]),
+    block('s-jan1', '2026-01-01', '2026-01-07', [{ date: '2026-01-02', shiftTypeId: 'day', userId: 'a' }]),
+  ] as unknown as typeof db.schedules;
+  const r = generateSchedule(db, { startDate: '2026-01-15', endDate: '2026-01-21' });
+  const hol = r.assignments.find((x) => x.date === '2026-01-19');
+  assert.strictEqual(hol!.userId, 'b', "February's holidays must not count toward January's seeding");
 }
 
 // ===== charge-aware rework: heavy askers =====
