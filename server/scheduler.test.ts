@@ -2,9 +2,9 @@
 import assert from 'assert';
 import { buildSlots } from '../shared/slots.js';
 import {
-  generateSchedule,
+  generateSchedule, chargeModel,
   computeCaps, preferenceStandings, DEMOTED_CLAIM,
-  isGrouped, runBounds, effectiveMaximums,
+  isGrouped, runBounds,
   recoveryNeed,
   heavyAskers, HEAVY_ASKER_STDDEV, summarizeSchedule,
 } from './scheduler.js';
@@ -363,14 +363,6 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ===== maximum shifts =====
 
-// ---- effective max resolution: per-user override, else unlimited
-{
-  const db = { users: [mkUser('a', 'A', { maxShiftsOverride: 2 }), mkUser('b', 'B')] } as Db;
-  const maxs = effectiveMaximums(db);
-  assert.strictEqual(maxs.get('a'), 2, 'override sets the ceiling');
-  assert.strictEqual(maxs.get('b'), Infinity, 'no override = unlimited');
-}
-
 // ---- a per-user max is a hard cap; uncoverable slots go open
 {
   // Old "block max is a hard cap" test: the global maxShifts: 3 is now a
@@ -402,7 +394,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   );
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
   assert.ok(Object.values(r.counts).every((c) => c === 2), `everyone hits exactly the cap: ${JSON.stringify(r.counts)}`);
-  assert.ok(!r.warnings.some((w) => w.includes('minimum shifts')), `no min warnings when capped below the floor: ${JSON.stringify(r.warnings)}`);
+  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), `no min warnings when capped below the floor: ${JSON.stringify(r.warnings)}`);
 }
 
 // ---- a high required floor beyond the cap doesn't warn (clamped to the cap)
@@ -413,7 +405,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   const db = mkDb([mkUser('a', 'A', { requiredShifts: 6, maxShiftsOverride: 2 }), mkUser('b', 'B')], [day]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
   assert.strictEqual(r.counts['a'], 2);
-  assert.ok(!r.warnings.some((w) => w.includes('minimum shifts')), 'no shortfall warning past the cap');
+  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'no shortfall warning past the cap');
 }
 
 // ===== standby shift types =====
@@ -428,7 +420,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   assert.strictEqual(r.assignments.length, 8, 'standby slots are still filled');
   assert.strictEqual(r.counts['a'], 2, `counts exclude standby: ${JSON.stringify(r.counts)}`);
   assert.strictEqual(r.counts['b'], 2, `counts exclude standby: ${JSON.stringify(r.counts)}`);
-  assert.ok(!r.warnings.some((w) => w.includes('minimum')), 'required shifts met by counting shifts only');
+  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'required shifts met by counting shifts only');
 }
 
 // ---- standby shifts don't count toward the shift maximum
@@ -578,7 +570,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
   assert.strictEqual(r.counts['a'], 3, 'works the other 3 days');
   assert.deepStrictEqual(chargedBy(r), { a: 2 }, 'the 2 must-off days are charged');
-  assert.ok(!r.warnings.some((w) => w.includes('minimum shifts')), 'covered shortfall does not warn');
+  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'covered shortfall does not warn');
 }
 
 // ---- uncovered shortfall still warns with charge-aware copy
@@ -675,6 +667,28 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.deepStrictEqual(charged, ['2026-06-03'], `charged on the unworked must-off day: ${charged}`);
 }
 
+// ---- the predicted charge equals the settled charges after working an unaffordable must-off day
+{
+  // a requires 4 and has 2 must-off days against a 1-day balance, so both are
+  // unaffordable; a worked the 2nd. At 1 counting shift a is 3 short: the
+  // worked 2nd is never charged and the unworked 3rd takes the one day of
+  // balance. The generator's prediction must say the same as its settlement,
+  // mid-build and once a reaches required shifts.
+  let counting = 1;
+  const charges = chargeModel({
+    required: () => 4,
+    counting: () => counting,
+    mustOffDates: () => ['2026-06-02', '2026-06-03'],
+    worked: (_uid, date) => date === '2026-06-02',
+    yearBalance: () => () => 1,
+  });
+  assert.deepStrictEqual(charges.settle(['a']), [{ userId: 'a', date: '2026-06-03', cause: 'shortfall' }]);
+  assert.strictEqual(charges.predictedCharge('a'), 1, 'prediction matches the one settled charge');
+  counting = 4;
+  assert.deepStrictEqual(charges.settle(['a']), [], 'nothing settled at required shifts');
+  assert.strictEqual(charges.predictedCharge('a'), 0, 'nothing predicted at required shifts');
+}
+
 // ===== per-employee required & max shifts (new feature) =====
 
 // ---- (1) per-user requiredShifts drives each person's floor independently
@@ -689,7 +703,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.ok(r.counts['a'] >= 2, `A should reach its own floor of 2, got ${r.counts['a']}`);
   assert.ok(r.counts['b'] >= 4, `B should reach its own floor of 4, got ${r.counts['b']}`);
   assert.ok(
-    !r.warnings.some((w) => /minimum shifts/.test(w)),
+    !r.warnings.some((w) => /required shifts/.test(w)),
     `both floors are satisfiable: ${JSON.stringify(r.warnings)}`
   );
 }
@@ -746,7 +760,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
   assert.strictEqual(r.counts['a'], 3, 'A works the 3 non-must-off days');
   assert.deepStrictEqual(chargedBy(r), { a: 2 }, 'the 2 must-off shortfall days are charged as vacation');
-  assert.ok(!r.warnings.some((w) => w.includes('minimum shifts')), 'charged shortfall does not also warn');
+  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'charged shortfall does not also warn');
 }
 
 // ---- (5b) vacation charge is capped by the per-user max
@@ -766,18 +780,6 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.deepStrictEqual(chargedBy(r), {}, 'no charge once the clamped floor is met');
 }
 
-// ---- (6) effectiveMaximums
-{
-  const db = mkDb(
-    [mkUser('a', 'A', { maxShiftsOverride: 4, requiredShifts: 3 }),
-     mkUser('b', 'B', { maxShiftsOverride: null, requiredShifts: 2 })],
-    [day]
-  );
-  const maxs = effectiveMaximums(db);
-  assert.strictEqual(maxs.get('a'), 4, 'set override returns the number');
-  assert.strictEqual(maxs.get('b'), Infinity, 'blank/null override returns Infinity');
-}
-
 // ---- (8) regression: desiredShifts is no longer consulted
 {
   // The removed soft target must not raise a floor or produce a warning. A has
@@ -793,13 +795,13 @@ assert.strictEqual(recoveryNeed(9), 2);
   );
 }
 
-// ===== the generator aims everyone at their required shifts (#91) =====
+// ===== the generator works to give everyone their required shifts (#91) =====
 
-// ---- affordable must-off days don't lower the aim when there's work to give
+// ---- affordable must-off days don't lower required shifts when there's work to give
 {
   // 28 days, one daily shift, 28 required shifts between them. A requires 14
-  // and has 2 affordable must-off days, with 26 other days to work: A is aimed
-  // at 14, not 12, so the must-off days cause no shortfall and cost nothing.
+  // and has 2 affordable must-off days, with 26 other days to work: A still needs
+  // 14, not 12, so the must-off days cause no shortfall and cost nothing.
   const db = mkDb(
     [mkUser('a', 'A', { requiredShifts: 14 }), mkUser('b', 'B', { requiredShifts: 5 }), mkUser('c', 'C', { requiredShifts: 9 })],
     [day],
@@ -1389,7 +1391,7 @@ const mkQuietRoster = () => {
   // 5-day block, one daily slot. D (required 3, must-off day 5, balance 5) can
   // work days 1-4; A (required 3, must-off days 1-2, balance 5) can work days
   // 3-5. Five slots cannot cover six owed shifts, so exactly one person ends
-  // short. Greedy (both aimed at 3): D takes days 1-2 alone, A wins day 3 on
+  // short. Greedy (both need 3): D takes days 1-2 alone, A wins day 3 on
   // tighter slack, day 4 is a 0-slack tie that A wins on fewer shifts, A works
   // day 5 -> A is whole and D is short 1. The only rescue for D would pull day
   // 3 or 4 from A, leaving A at 2 of 3 with a must-off and balance of its own
@@ -1610,7 +1612,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
   const r = generateSchedule(db, { startDate: O(1), endDate: O(5) });
   assert.strictEqual(r.counts['a'], 3, 'A works the other 3 days');
   assert.deepStrictEqual(chargedBy(r), { a: 2 }, `settlement formula untouched: ${JSON.stringify(chargedBy(r))}`);
-  assert.ok(!r.warnings.some((w) => w.includes('minimum shifts')), 'covered shortfall still does not warn');
+  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'covered shortfall still does not warn');
   // ...and the new diagnostic explains it as structurally unavoidable.
   const w = r.warnings.find((x) => x.includes('charged'));
   assert.ok(w, `a charge diagnostic must accompany the charge: ${JSON.stringify(r.warnings)}`);

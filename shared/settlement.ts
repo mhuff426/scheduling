@@ -190,13 +190,13 @@ export function yearBalance(
   return { used, earned, balance: user.vacationDays + earned - used };
 }
 
-// The days charged as vacation to cover a shortfall against the full
-// required shifts: must-off days in the block the person did NOT work,
-// earliest first, one per shortfall shift, skipping a day once its vacation
-// year's balance (floored at zero) is used up. Each vacation year's balance
-// is its own limit. A worked must-off day (possible once it was unaffordable)
-// caused no shortfall, so it is never charged. The generator's charge
-// prediction and its settle step both call this, so they can't disagree.
+// The days charged as vacation to cover a shortfall against the required
+// shifts: must-off days in the block the person did NOT work, earliest
+// first, one per shortfall shift, skipping a day once its vacation year's
+// balance (floored at zero) is used up. Each vacation year's balance is its
+// own limit. A worked must-off day (possible once it was unaffordable) caused
+// no shortfall, so it is never charged. Whatever is left of the shortfall
+// once this runs out is an uncovered shortfall.
 export function shortfallCharges({ required, counting, mustOffDates, worked, yearBalance }: {
   required: number; counting: number; mustOffDates: string[];
   worked: (date: string) => boolean; yearBalance: (year: number) => number;
