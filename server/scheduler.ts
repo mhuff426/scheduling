@@ -555,6 +555,18 @@ export function generateSchedule(
       yearBalance: yearBalanceOf(uid),
     });
   const predictedCharge = (uid: string) => shortfallChargesOf(uid).length;
+  // Could a shortfall be charged to this person right now? True when they
+  // have an unworked must-off day in a vacation year with balance left: the
+  // same calculation as settlement, asked about a one-shift shortfall. False
+  // means any shortfall they end with is an uncovered shortfall.
+  const couldBeCharged = (uid: string) =>
+    shortfallCharges({
+      required: 1,
+      counting: 0,
+      mustOffDates: mustOffDates.get(uid),
+      worked: (date) => heldByDate.get(uid).has(date),
+      yearBalance: yearBalanceOf(uid),
+    }).length > 0;
   const atRiskNow = (uid: string) =>
     mustOffCount.get(uid) > 0 && canBeCharged.get(uid) && countingShifts.get(uid) < required.get(uid);
 
@@ -710,6 +722,14 @@ export function generateSchedule(
       // through to the tiers below, rotation remains the final decider.
       const slackDiff = slackOf.get(a.id) - slackOf.get(b.id);
       if (slackDiff !== 0) return slackDiff;
+      // Charged shortfall first: among people still below required, whoever's
+      // shortfall would be charged to vacation goes before whoever's would be
+      // an uncovered shortfall. Counting slots only: standby fills no seat.
+      if (slotCounts && belowReqA === 0 && belowReqB === 0) {
+        const chargeA = couldBeCharged(a.id) ? 0 : 1;
+        const chargeB = couldBeCharged(b.id) ? 0 : 1;
+        if (chargeA !== chargeB) return chargeA - chargeB;
+      }
       if (A.eligible !== B.eligible) return A.eligible - B.eligible;
       if (A.atCap !== B.atCap) return A.atCap - B.atCap;
       // Rested people before early returns: recovery outranks the desire for
