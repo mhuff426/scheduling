@@ -117,11 +117,17 @@ function swapStepRefusal(
   return refuseUnconfirmed(swap.warnings[party], confirmedWarnings);
 }
 
-// Swap the two assignments' owners and refresh the schedule's summary.
+// Swap the two assignments' owners, re-settle the whole schedule (ADR 0004)
+// and refresh its summary. Re-settling moves shortfall charges onto the
+// must-off days people now leave unworked and trims elections whose extra
+// days shrank; giveaway and legacy charges stay as they are.
 function executeSwap(db: Db, schedule: Schedule, aAssign: Assignment, bAssign: Assignment) {
   const tmp = aAssign.userId;
   aAssign.userId = bAssign.userId;
   bAssign.userId = tmp;
+  const settled = settleSchedule(db, schedule);
+  schedule.vacationCharges = settled.vacationCharges;
+  if (schedule.extraElections) schedule.extraElections = settled.extraElections;
   refreshSchedule(db, schedule);
 }
 

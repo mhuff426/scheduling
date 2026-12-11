@@ -894,6 +894,117 @@ const swapDb = (timeOff: TimeOff[]) => mkDb(
   assert.strictEqual(owner(db, '2099-01-05', 'day'), 'a', 'nothing swapped');
 }
 
+// ===== completed swaps re-settle the schedule (ADR 0004) =====
+
+const sb: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
+const shortfallOn = (userId: string, date: string) => ({ userId, date, cause: 'shortfall' as const });
+
+// ---- direct swap onto a charged must-off day: the charge moves to the next unworked one ----
+{
+  // Ben owes 3 and holds 2: a shift short, charged on his must-off 5th (his
+  // earliest). He takes Ann's 5th for his 12th evening, so still short.
+  const db = mkDb(
+    [mkUser('a', 'Ann'), mkUser('b', 'Ben', { requiredShifts: 3 })],
+    [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'day'), A('b', '2099-01-12', 'eve')],
+    [mustOff('m1', 'b', '2099-01-05'), mustOff('m2', 'b', '2099-01-08')]
+  );
+  db.schedules[0].vacationCharges = [shortfallOn('b', '2099-01-05')];
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct',
+    offered: { date: '2099-01-05', shiftTypeId: 'day' },
+    toUserId: 'b', requested: { date: '2099-01-12', shiftTypeId: 'eve' },
+  }));
+  value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id, confirmedWarnings: [offMsg('2099-01-05', 'Ben').message] }));
+  assert.deepStrictEqual(db.schedules[0].vacationCharges, [shortfallOn('b', '2099-01-08')],
+    'Ben works the 5th now, so its charge moves to his unworked 8th');
+}
+
+// ---- open swap of a counting shift for a standby one: the whole schedule re-settles ----
+{
+  // Each owes 1. Ann holds a day shift; Ben holds only a standby, so he is
+  // short and charged on his must-off 15th. Cy holds nothing and, settled
+  // from scratch, would be charged on her must-off 25th.
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 1 }), mkUser('b', 'Ben', { requiredShifts: 1 }), mkUser('c', 'Cy', { requiredShifts: 1 })],
+    [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'sb')],
+    [mustOff('m1', 'a', '2099-01-20'), mustOff('m2', 'a', '2099-01-28'), mustOff('m3', 'b', '2099-01-15'), mustOff('m4', 'c', '2099-01-25')]
+  );
+  db.shiftTypes.push(sb);
+  db.schedules[0].vacationCharges = [shortfallOn('b', '2099-01-15')];
+  const trade = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: { date: '2099-01-05', shiftTypeId: 'day' } }));
+  value(respondToOpenTrade(db, as(db, 'b'), { tradeId: trade.id, date: '2099-01-10', shiftTypeId: 'sb' }));
+  value(acceptOpenResponse(db, as(db, 'a'), { tradeId: trade.id, responseUserId: 'b' }));
+  const byPersonAndDate = (cs: { userId: string; date: string }[]) =>
+    [...cs].sort((x, y) => (x.userId + x.date).localeCompare(y.userId + y.date));
+  assert.deepStrictEqual(byPersonAndDate(db.schedules[0].vacationCharges!), [
+    shortfallOn('a', '2099-01-20'), // Ann now holds only a standby: charged on her earliest unworked must-off day
+    shortfallOn('c', '2099-01-25'), // Cy settles as from scratch too
+  ], "Ben's day shift brings him to required, so his charge goes");
+}
+
+// ---- swapping away a counting shift trims the election in the giveaway order ----
+{
+  // Ann owes 1 and holds 3 day shifts: 2 extra, elected as 1 incentive day
+  // and 1 vacation day in 2099. Giving one up for Ben's standby leaves 1.
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 1 }), mkUser('b', 'Ben')],
+    [A('a', '2099-01-05', 'day'), A('a', '2099-01-06', 'day'), A('a', '2099-01-07', 'day'), A('b', '2099-01-10', 'sb')]
+  );
+  db.shiftTypes.push(sb);
+  value(setExtraElection(db, as(db, 'a'), { scheduleId: 'sch1', vacationByYear: { 2099: 1 }, incentive: 1 }));
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct',
+    offered: { date: '2099-01-07', shiftTypeId: 'day' },
+    toUserId: 'b', requested: { date: '2099-01-10', shiftTypeId: 'sb' },
+  }));
+  value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id }));
+  assert.deepStrictEqual(db.schedules[0].extraElections!.a, { vacationByYear: { 2099: 1 }, incentive: 0 },
+    'the incentive day is cut first');
+  assert.deepStrictEqual(db.schedules[0].vacationCharges, [], 'Ann still meets required: no charge');
+}
+
+// ---- giveaway and legacy charges are untouched by a swap, and count first ----
+{
+  // Ann owes 3: one day shift plus a legacy and a giveaway charge. Swapping
+  // the day shift for a standby leaves her one short.
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 3 }), mkUser('b', 'Ben')],
+    [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'sb')],
+    [mustOff('m1', 'a', '2099-01-20'), mustOff('m2', 'a', '2099-01-25')]
+  );
+  db.shiftTypes.push(sb);
+  const fixed = [
+    { userId: 'a', date: '2099-01-01', cause: 'legacy' as const },
+    { userId: 'a', date: '2099-01-03', cause: 'giveaway' as const },
+  ];
+  db.schedules[0].vacationCharges = [...fixed];
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct',
+    offered: { date: '2099-01-05', shiftTypeId: 'day' },
+    toUserId: 'b', requested: { date: '2099-01-10', shiftTypeId: 'sb' },
+  }));
+  value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id }));
+  assert.deepStrictEqual(db.schedules[0].vacationCharges, [...fixed, shortfallOn('a', '2099-01-20')],
+    'fixed charges stay; the one shift still owed is charged on her earliest unworked must-off day');
+}
+
+// ---- a swap of two counting shifts away from anyone's must-off days changes no charges ----
+{
+  // Ann owes 2 and holds 1: charged on her must-off 20th. Ben owes nothing
+  // and elected both his extra days as incentive pay.
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 2 }), mkUser('b', 'Ben')],
+    [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'day'), A('b', '2099-01-11', 'day')],
+    [mustOff('m1', 'a', '2099-01-20'), mustOff('m2', 'a', '2099-01-25')]
+  );
+  db.schedules[0].vacationCharges = [shortfallOn('a', '2099-01-20')];
+  value(setExtraElection(db, as(db, 'b'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 2 }));
+  const trade = value(direct(db));
+  value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id }));
+  assert.deepStrictEqual(db.schedules[0].vacationCharges, [shortfallOn('a', '2099-01-20')], 'charges unchanged');
+  assert.deepStrictEqual(db.schedules[0].extraElections!.b, { vacationByYear: {}, incentive: 2 }, 'election unchanged');
+}
+
 // ===== start date & away time gate taking a shift in a trade =====
 
 // Why `user` can't take `slot` in a trade, or null.
