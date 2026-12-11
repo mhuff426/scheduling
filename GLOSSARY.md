@@ -12,6 +12,10 @@ _Avoid_: Schedule length, period settings
 One run of the cadence. A schedule covers exactly one block, and each block has at most one schedule.
 _Avoid_: Period, cycle
 
+**Earlier block**:
+A schedule block that ends before another one starts.
+_Avoid_: Prior schedule, past block, history
+
 **Selectable window**:
 The current schedule block and the next four: the only blocks a schedule may be built for.
 
