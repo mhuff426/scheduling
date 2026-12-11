@@ -148,33 +148,49 @@ function prefsInRange(db: Db, userId: string, { startDate, endDate }: { startDat
   );
 }
 
-// Outlier cap for a block: per included user, threshold = everyone else's
-// average + 4 × max(standard deviation, 1 day). Asks beyond the threshold are
-// demoted (not voided). Also returns the raw ask snapshot stored on the
-// schedule so long-term standing can be derived later.
-export function computeCaps(db: Db, { startDate, endDate, userIds }: { startDate: string; endDate: string; userIds?: string[] | null }) {
+type Block = { startDate: string; endDate: string; userIds?: string[] | null };
+
+// How many preferred-off days each included user asked for in the block.
+function askCounts(db: Db, { startDate, endDate, userIds }: Block) {
   const users = includedUsers(db, { userIds });
-  const range = { startDate, endDate };
   const asks: Record<string, number> = {};
-  for (const u of users) asks[u.id] = prefsInRange(db, u.id, range).length;
+  for (const u of users) asks[u.id] = prefsInRange(db, u.id, { startDate, endDate }).length;
+  return { users, asks };
+}
+
+// The roster figures behind the outlier cap and heavy askers: for each included
+// user, their own preferred-off ask count, plus the mean and standard deviation
+// of *everyone else's* asks in the block. The SD is floored at 1 day, so a
+// quiet roster doesn't make a 1-day difference look huge. Needs at least 2
+// people; with fewer there is no one to compare against, so it returns [].
+export function rosterFigures(db: Db, block: Block): { user: User; asks: number; mean: number; sd: number }[] {
+  const { users, asks } = askCounts(db, block);
+  if (users.length < 2) return [];
+  return users.map((u) => {
+    const others = users.filter((x) => x.id !== u.id).map((x) => asks[x.id]);
+    const mean = others.reduce((a, b) => a + b, 0) / others.length;
+    const sd = Math.sqrt(others.reduce((a, b) => a + (b - mean) ** 2, 0) / others.length);
+    return { user: u, asks: asks[u.id], mean, sd: Math.max(sd, 1) };
+  });
+}
+
+// Outlier cap for a block: per included user, threshold = everyone else's
+// average + 4 × max(standard deviation, 1 day), from rosterFigures. Asks
+// beyond the threshold are demoted (not voided). Also returns the raw ask
+// snapshot stored on the schedule so long-term standing can be derived later.
+export function computeCaps(db: Db, block: Block) {
+  const { asks } = askCounts(db, block);
   const med = median(Object.values(asks));
 
   const caps: Record<string, number> = {}; // userId -> how many of their asks keep full strength
   const warnings: string[] = [];
-  if (users.length >= 2) {
-    for (const u of users) {
-      const others = users.filter((x) => x.id !== u.id).map((x) => asks[x.id]);
-      const mean = others.reduce((a, b) => a + b, 0) / others.length;
-      const sd = Math.sqrt(
-        others.reduce((a, b) => a + (b - mean) ** 2, 0) / others.length
+  for (const { user: u, asks: n, mean, sd } of rosterFigures(db, block)) {
+    const threshold = mean + 4 * sd;
+    if (n > threshold) {
+      caps[u.id] = Math.floor(threshold);
+      warnings.push(
+        `${u.name} asked for ${n} preferred days (roster norm ${med}); the first ${caps[u.id]} kept full priority.`
       );
-      const threshold = mean + 4 * Math.max(sd, 1);
-      if (asks[u.id] > threshold) {
-        caps[u.id] = Math.floor(threshold);
-        warnings.push(
-          `${u.name} asked for ${asks[u.id]} preferred days (roster norm ${med}); the first ${caps[u.id]} kept full priority.`
-        );
-      }
     }
   }
   return { stats: { asks, median: med }, caps, warnings };
@@ -186,27 +202,13 @@ export function computeCaps(db: Db, { startDate, endDate, userIds }: { startDate
 // asker's days stay protected). Tune here.
 export const HEAVY_ASKER_STDDEV = 2;
 
-// Mirrors computeCaps's exclude-self mean/sd (with the same SD floor of 1 day,
-// so a quiet roster doesn't flag someone heavy over a 1-day difference), but
-// against a lower threshold (k standard deviations, default 2 vs caps' 4) and
-// returning a plain membership set rather than a per-user cap count.
-export function heavyAskers(db: Db, { startDate, endDate, userIds }: { startDate: string; endDate: string; userIds?: string[] | null }, k: number = HEAVY_ASKER_STDDEV): Set<string> {
-  const users = includedUsers(db, { userIds });
-  const range = { startDate, endDate };
-  const asks: Record<string, number> = {};
-  for (const u of users) asks[u.id] = prefsInRange(db, u.id, range).length;
-
+// Reads the same rosterFigures as computeCaps, but against a lower threshold
+// (k standard deviations, default 2 vs the cap's 4) and returns a plain
+// membership set rather than a per-user cap count.
+export function heavyAskers(db: Db, block: Block, k: number = HEAVY_ASKER_STDDEV): Set<string> {
   const heavy = new Set<string>();
-  if (users.length >= 2) {
-    for (const u of users) {
-      const others = users.filter((x) => x.id !== u.id).map((x) => asks[x.id]);
-      const mean = others.reduce((a, b) => a + b, 0) / others.length;
-      const sd = Math.sqrt(
-        others.reduce((a, b) => a + (b - mean) ** 2, 0) / others.length
-      );
-      const threshold = mean + k * Math.max(sd, 1);
-      if (asks[u.id] > threshold) heavy.add(u.id);
-    }
+  for (const { user, asks, mean, sd } of rosterFigures(db, block)) {
+    if (asks > mean + k * sd) heavy.add(user.id);
   }
   return heavy;
 }

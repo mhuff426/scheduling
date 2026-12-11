@@ -7,6 +7,7 @@ import {
   isGrouped, runBounds,
   recoveryNeed,
   heavyAskers, HEAVY_ASKER_STDDEV, summarizeSchedule,
+  rosterFigures,
 } from './scheduler.js';
 import {
   isOvernight, restOk, withinConsecutiveNightLimit, isAway, isBeforeStart, hasRequiredRole,
@@ -185,6 +186,42 @@ assert.ok(
 const D = (n: number) => `2026-07-${String(n).padStart(2, '0')}`; // July 2026 dates
 const pref = (uid: string, n: number): TimeOff => ({ id: `p-${uid}-${n}`, userId: uid, date: D(n), type: 'preferred' });
 const JULY = { startDate: '2026-07-01', endDate: '2026-07-14', userIds: null };
+
+// ---- roster figures: each person's asks against everyone else's mean and SD
+{
+  // a asks 5, b asks 1, c asks 3; d is left out of the block. For a the others
+  // are [1, 3]: mean 2, SD 1. For b, [5, 3]: mean 4, SD 1. For c, [5, 1]:
+  // mean 3, SD 2. d's asks count for nobody.
+  const users = [...'abcd'].map((c) => mkUser(c, c.toUpperCase()));
+  const timeOff: TimeOff[] = [];
+  for (let n = 1; n <= 5; n++) timeOff.push(pref('a', n));
+  timeOff.push(pref('b', 1));
+  for (let n = 1; n <= 3; n++) timeOff.push(pref('c', n));
+  for (let n = 1; n <= 9; n++) timeOff.push(pref('d', n));
+  const db = mkDb(users, [day], timeOff);
+  const figures = rosterFigures(db, { ...JULY, userIds: ['a', 'b', 'c'] });
+  assert.deepStrictEqual(figures, [
+    { user: users[0], asks: 5, mean: 2, sd: 1 },
+    { user: users[1], asks: 1, mean: 4, sd: 1 },
+    { user: users[2], asks: 3, mean: 3, sd: 2 },
+  ]);
+}
+
+// ---- roster figures: the SD is floored at 1 day, and one person has no roster
+{
+  // Everyone asks 2, so the others' SD is 0; it reads as 1 so a quiet roster
+  // doesn't make a 1-day difference look huge. Alone, a has no one to compare
+  // against, so there are no figures.
+  const users = [...'abc'].map((c) => mkUser(c, c.toUpperCase()));
+  const timeOff: TimeOff[] = [];
+  for (const u of users) for (let n = 1; n <= 2; n++) timeOff.push(pref(u.id, n));
+  const db = mkDb(users, [day], timeOff);
+  assert.deepStrictEqual(
+    rosterFigures(db, JULY).map((f) => [f.user.id, f.asks, f.mean, f.sd]),
+    [['a', 2, 2, 1], ['b', 2, 2, 1], ['c', 2, 2, 1]]
+  );
+  assert.deepStrictEqual(rosterFigures(db, { ...JULY, userIds: ['a'] }), []);
+}
 
 // ---- cap threshold: everyone asks 2, one asks 3 -> untouched (SD floor of 1 day)
 {
