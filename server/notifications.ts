@@ -26,11 +26,11 @@ function list(items: string[]): string {
 
 const count = (n: number, what: string) => `${n} ${what}${n === 1 ? '' : 's'}`;
 
-// An election in words: "1 incentive day and 2 vacation days in 2099", or
-// "nothing".
+// An election in words: "1 day as incentive pay and 2 vacation days in
+// 2099", or "nothing".
 function electionLabel(el: ExtraElection | undefined): string {
   const parts = [
-    ...(el?.incentive ? [count(el.incentive, 'incentive day')] : []),
+    ...(el?.incentive ? [`${count(el.incentive, 'day')} as incentive pay`] : []),
     ...electedYears(el).map((y) => `${count(electedVacationInYear(el, y), 'vacation day')} in ${y}`),
   ];
   return parts.length ? list(parts) : 'nothing';

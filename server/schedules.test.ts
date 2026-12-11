@@ -778,7 +778,7 @@ const settlementNote = (changes: string) =>
   value(reassign(db, { date: '2099-01-05', from: person('bea'), to: person('cy') }));
   value(reassign(db, { ...{ date: '2099-01-09', shiftTypeId: 'night' }, from: person('bea'), to: OPEN }));
   assert.deepStrictEqual(notesFor(db, 'bea').map((n) => n.message), [
-    settlementNote('extra-day election trimmed from 1 incentive day and 1 vacation day in 2099 to 1 vacation day in 2099'),
+    settlementNote('extra-day election trimmed from 1 day as incentive pay and 1 vacation day in 2099 to 1 vacation day in 2099'),
     settlementNote('extra-day election trimmed from 1 vacation day in 2099 to nothing'),
   ]);
 }
