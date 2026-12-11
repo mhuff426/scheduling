@@ -15,10 +15,11 @@ import { holidayDatesInRange } from '../shared/holidays.js';
 import { contractorShiftsOf, includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
 import {
   isCountingShiftType, mustOffInRange, personOnSchedule, requiredShifts, shortfall, vacationCharged,
-  vacationYearsOf, yearBalance, settlePerson, settleSchedule,
+  vacationYearsOf, yearBalance, settlePerson, settleSchedule, type Settlement,
 } from '../shared/settlement.js';
 import type {
-  Assignment, ContractorShift, Db, PersonValues, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User,
+  Assignment, ContractorShift, Db, PersonValues, PreferenceStats, Schedule, ScheduleDraft, ShiftType, Slot, TimeOff,
+  User,
 } from '../shared/types.js';
 import {
   checkEligibility, dbDayFacts, GENERATOR_POLICY, indexedHeldShifts, isAway, isOvernight, isSchedulableDay,
@@ -308,6 +309,18 @@ export function chargeModel({ required, counting, mustOffDates, worked, yearBala
     // any shortfall they end with is an uncovered shortfall.
     couldBeCharged: (uid: string) => shortfallChargesOf(uid, { required: 1, counting: 0 }).length > 0,
   };
+}
+
+// Re-settles a saved schedule after its assignments changed (ADR 0004) and
+// stores the result: its vacation charges, and its extra-day elections when
+// it keeps any. `settled` is a dry run of exactly these assignments the
+// caller already checked (a claimed giveaway's, with its charge); without
+// it the schedule is settled afresh. Returns the settlement, for callers
+// that tell people what changed.
+export function resettle(db: Db, schedule: Schedule, settled: Settlement = settleSchedule(db, schedule)): Settlement {
+  schedule.vacationCharges = settled.vacationCharges;
+  if (schedule.extraElections) schedule.extraElections = settled.extraElections;
+  return settled;
 }
 
 // Recomputes counts and warnings from a schedule's current assignments. Used

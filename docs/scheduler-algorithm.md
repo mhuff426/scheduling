@@ -100,7 +100,7 @@ Eligibility comes from `checkEligibility` in `server/eligibility.ts`, called wit
 | Consecutive-night limit (all overnight types together) | **blocks** |
 | Shift maximum (counting shifts only) | **blocks** |
 
-Other callers use other policies: admin reassign *warns* on the limits, and a trade *ignores* the night limit and the shift maximum. So a schedule can legitimately end up outside these limits after the build. Those callers also check the change for an **overdrawn year** (a dry-run settle, step 10): admin reassign warns the admin, who confirms; a swap or giveaway claim is refused, and swap pickers leave such swaps out.
+Other callers use other policies: admin reassign *warns* on the limits, and a trade *ignores* the night limit and the shift maximum. So a schedule can legitimately end up outside these limits after the build. Those callers also check the change for an **overdrawn year** (a dry-run settle, step 10): admin reassign warns the admin, who confirms; a swap or giveaway claim is refused, and the Trades screen leaves such swaps and claims out of what it offers.
 
 ### Soft goals, in the order the greedy pass actually applies them
 

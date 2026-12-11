@@ -2,7 +2,7 @@
 import assert from 'assert';
 import {
   countingShifts, standbyLock, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
-  vacationYearOf, vacationYearsOf, yearBalance, electedVacation, electedVacationInYear, electedYears, shortfallCharges, giveaway, applyElectionCut, migrateLegacySettlement,
+  vacationYearOf, vacationYearsOf, yearBalance, electedVacation, electedVacationInYear, electedYears, shortfallCharges, giveawayCost, applyElectionCut, migrateLegacySettlement,
   settleSchedule,
 } from './settlement.js';
 import type { Assignment, Schedule, ShiftType, VacationCharge, VacationChargeCause } from './types.js';
@@ -151,163 +151,98 @@ const shiftTypes = [day, standby, evening];
     "2026's balance limits 2026's days; 2027's is empty");
 }
 
-// ---- giveaway calculation
+// ---- giveaway cost: a dry run of the settlement claiming it would make (ADR 0004)
 {
   type Extra = Partial<Pick<Schedule, 'vacationCharges' | 'extraElections'>>;
   const sched = (extra: Extra = {}) => ({
-    startDate: '2099-01-01',
-    endDate: '2099-01-31',
+    id: 's1', startDate: '2099-01-01', endDate: '2099-01-31', userIds: null,
     assignments: [A('a', '2099-01-15', 'day'), A('a', '2099-01-16', 'day'), A('a', '2099-01-17', 'standby')],
     ...extra,
   });
   const giver = (o: object = {}) => ({ id: 'a', vacationDays: 5, requiredShifts: 2, ...o });
-  const calc = (schedule: ReturnType<typeof sched>, g: ReturnType<typeof giver>, shiftTypeId: string) =>
-    giveaway({ shiftTypes, schedules: [schedule] }, schedule, g, { date: '2099-01-15', shiftTypeId });
+  const calc = (schedule: ReturnType<typeof sched>, g: ReturnType<typeof giver>, shiftTypeId: string, claimerId?: string) =>
+    giveawayCost(
+      { shiftTypes, users: [g, { id: 'b', vacationDays: 5 }], timeOff: [], schedules: [schedule] },
+      schedule, 'a', { date: shiftTypeId === 'standby' ? '2099-01-17' : '2099-01-15', shiftTypeId }, claimerId
+    );
   const el = (vacationByYear: Record<string, number>, incentive = 0) => ({ a: { vacationByYear, incentive } });
 
-  // standby shift: never needs a day, nothing changes
+  // standby shift: never needs a day
   {
     const r = calc(sched(), giver(), 'standby');
     assert.strictEqual(r.needsDay, false, 'standby giveaway never needs a vacation day');
-    assert.strictEqual(r.extraAfter, 0);
-    assert.deepStrictEqual(r.balancesAfter, {}, 'nothing charged or cut');
-    assert.ok(r.canPost && r.canClaim);
+    assert.ok(r.canPost);
+    assert.deepStrictEqual(r.settlement.vacationCharges, []);
   }
   // above required: no day
   {
     const r = calc(sched(), giver({ requiredShifts: 1 }), 'day');
     assert.strictEqual(r.needsDay, false, '2 counting, 1 required: still at required after giving one');
-    assert.strictEqual(r.extraAfter, 0, '1 counting - 1 required');
-    assert.deepStrictEqual(r.balancesAfter, {});
   }
-  // at required: needs a day, which keeps extra days level
+  // at required: needs a day, charged on the shift's day
   {
-    const r = calc(sched(), giver(), 'day');
+    const r = calc(sched(), giver(), 'day', 'b');
     assert.strictEqual(r.needsDay, true, '2 counting, 2 required: giving one drops below');
     assert.strictEqual(r.chargeYear, 2099);
-    assert.strictEqual(r.extraAfter, 0, '1 counting + 1 new charge - 2 required');
-    assert.strictEqual(r.balanceBefore, 5);
-    assert.deepStrictEqual(r.balancesAfter, { 2099: 4 }, 'the vacation day comes off the year balance');
-    assert.ok(r.canPost && r.canClaim);
+    assert.ok(r.canPost);
+    assert.deepStrictEqual(r.settlement.vacationCharges, [C('a', '2099-01-15', 'giveaway')]);
+    assert.deepStrictEqual(r.settlement.people.a.overdrawnYears, []);
   }
-  // an existing charge covers the gap: no new day
+  // a giveaway or legacy charge covers the gap: no new day
   {
-    const r = calc(sched({ vacationCharges: [C('a', '2099-01-20')] }), giver(), 'day');
-    assert.strictEqual(r.needsDay, false, '1 counting + 1 charged = 2 required');
+    const r = calc(sched({ vacationCharges: [C('a', '2099-01-20', 'legacy')] }), giver(), 'day');
+    assert.strictEqual(r.needsDay, false, '1 counting + 1 legacy charge = 2 required');
   }
-  // election cut: incentive days first, then vacation days
+  // a shortfall charge doesn't: settling recomputes it, so a stale one covers nothing
+  {
+    const r = calc(sched({ vacationCharges: [C('a', '2099-01-20')] }), giver(), 'day', 'b');
+    assert.strictEqual(r.needsDay, true, '1 counting + 0 giveaway or legacy charges < 2 required');
+    assert.deepStrictEqual(r.settlement.vacationCharges, [C('a', '2099-01-15', 'giveaway')],
+      'the stale shortfall charge goes (no must-off day), the giveaway charge comes');
+  }
+  // the election is trimmed as settling trims it: incentive days first
   {
     // 2 counting, 0 required -> 2 extra; giving one leaves 1 extra; 2 elected -> cut 1
-    const r = calc(sched({ extraElections: el({ 2099: 1 }, 1) }), giver({ requiredShifts: 0 }), 'day');
-    assert.strictEqual(r.extraAfter, 1);
-    assert.deepStrictEqual(r.electionCut, { incentive: 1, vacationByYear: {} }, 'incentive cut first');
-    assert.deepStrictEqual(r.balancesAfter, {}, 'only incentive cut: no year touched');
-
-    const r2 = calc(sched({ extraElections: el({ 2099: 2 }) }), giver({ requiredShifts: 0 }), 'day');
-    assert.deepStrictEqual(r2.electionCut, { incentive: 0, vacationByYear: { 2099: 1 } }, 'then vacation');
-    assert.deepStrictEqual(r2.balancesAfter, { 2099: 6 }, '5 + 2 elected - 1 cut');
-
-    const none = calc(sched(), giver({ requiredShifts: 0 }), 'day');
-    assert.deepStrictEqual(none.electionCut, { incentive: 0, vacationByYear: {} }, 'no election -> no cut');
+    const r = calc(sched({ extraElections: el({ 2099: 1 }, 1) }), giver({ requiredShifts: 0 }), 'day', 'b');
+    assert.deepStrictEqual(r.settlement.people.a.electionAfter, { vacationByYear: { 2099: 1 }, incentive: 0 });
   }
-  // claim-time block: the balance after the day and the vacation cut would go below zero
+  // the claim is gated by the settlement: a day the year doesn't have overdraws it
   {
-    const r = calc(sched(), giver({ vacationDays: 0 }), 'day');
-    assert.deepStrictEqual(r.balancesAfter, { 2099: -1 });
-    assert.strictEqual(r.canClaim, false, 'unaffordable at claim');
-    const ok = calc(sched(), giver({ vacationDays: 1 }), 'day');
-    assert.deepStrictEqual(ok.balancesAfter, { 2099: 0 });
-    assert.strictEqual(ok.canClaim, true, 'landing exactly on zero is affordable');
-    // a vacation cut alone can block the claim
-    const cut = calc(sched({ extraElections: el({ 2099: 2 }) }), giver({ requiredShifts: 0, vacationDays: -2 }), 'day');
+    assert.deepStrictEqual(calc(sched(), giver({ vacationDays: 0 }), 'day', 'b').settlement.people.a.overdrawnYears, [2099]);
+    assert.deepStrictEqual(calc(sched(), giver({ vacationDays: 1 }), 'day', 'b').settlement.people.a.overdrawnYears, [],
+      'landing exactly on zero is affordable');
+    // a vacation trim alone can overdraw too: -2 + 2 elected - 1 trimmed
+    const cut = calc(sched({ extraElections: el({ 2099: 2 }) }), giver({ requiredShifts: 0, vacationDays: -2 }), 'day', 'b');
     assert.strictEqual(cut.needsDay, false);
-    assert.deepStrictEqual(cut.balancesAfter, { 2099: -1 }, '-2 + 2 elected - 1 cut');
-    assert.strictEqual(cut.canClaim, false);
+    assert.deepStrictEqual(cut.settlement.people.a.overdrawnYears, [2099]);
+    assert.strictEqual(cut.canPost, true, 'no day needed, so posting ignores the trim');
   }
   // posting-time refusal: a day is needed and the balance is already zero or less
   {
     assert.strictEqual(calc(sched(), giver({ vacationDays: 0 }), 'day').canPost, false, 'needs a day, none left');
     assert.strictEqual(calc(sched(), giver({ vacationDays: 1 }), 'day').canPost, true, 'needs a day, one left');
     assert.strictEqual(calc(sched(), giver({ vacationDays: 0, requiredShifts: 1 }), 'day').canPost, true, 'no day needed -> balance irrelevant');
-    // the election cut isn't considered at posting
-    const r = calc(sched({ extraElections: el({ 2099: 2 }) }), giver({ requiredShifts: 0, vacationDays: -2 }), 'day');
-    assert.strictEqual(r.canPost, true, 'no day needed, so posting ignores the cut');
   }
 }
 
-// ---- giveaway across New Year: the charge is dated on the given-away day; the cut goes earlier year first
+// ---- giveaway across New Year: the charge is dated on the given-away day
 {
   // Schedule 28 Dec 2026 - 10 Jan 2027; a holds 3 counting shifts, one in 2027.
-  const sched = (extra: Partial<Pick<Schedule, 'vacationCharges' | 'extraElections'>> = {}) => ({
-    startDate: '2026-12-28',
-    endDate: '2027-01-10',
+  const schedule = {
+    id: 's1', startDate: '2026-12-28', endDate: '2027-01-10', userIds: null,
     assignments: [A('a', '2026-12-29', 'day'), A('a', '2026-12-30', 'day'), A('a', '2027-01-05', 'day')],
-    ...extra,
-  });
-  const giver = (o: object = {}) => ({ id: 'a', vacationDays: 3, requiredShifts: 3, ...o });
-  const give = (schedule: ReturnType<typeof sched>, g: ReturnType<typeof giver>, date: string, others: object[] = []) =>
-    giveaway({ shiftTypes, schedules: [schedule, ...others] }, schedule, g, { date, shiftTypeId: 'day' });
-
-  // giving up a January shift charges 2027, whatever year the schedule starts in
-  {
-    const r = give(sched(), giver(), '2027-01-05');
-    assert.strictEqual(r.needsDay, true);
-    assert.strictEqual(r.chargeYear, 2027, 'dated on the day of the shift given away');
-    assert.deepStrictEqual(r.balancesAfter, { 2027: 2 });
-    // 2027 has nothing left: can't post, even though 2026 does
-    const spent2027 = { vacationCharges: [C('a', '2027-02-01'), C('a', '2027-02-02'), C('a', '2027-02-03')] };
-    const blocked = give(sched(), giver(), '2027-01-05', [spent2027]);
-    assert.strictEqual(blocked.balanceBefore, 0, "2027's balance");
-    assert.strictEqual(blocked.canPost, false, "2026's balance can't pay for a 2027 day");
-  }
-  // election cut: incentive first, then the earlier year as far as its balance absorbs, then the later year
-  {
-    // required 0: 3 extra, 2 after the giveaway. Elected 2026: 2, 2027: 1, incentive 1 = 4 -> cut 2.
-    const elected = { a: { vacationByYear: { 2026: 2, 2027: 1 }, incentive: 1 } };
-    const r = give(sched({ extraElections: elected }), giver({ requiredShifts: 0 }), '2026-12-30');
-    assert.deepStrictEqual(r.electionCut, { incentive: 1, vacationByYear: { 2026: 1 } }, 'incentive, then 2026');
-    assert.deepStrictEqual(r.balancesAfter, { 2026: 4 }, '3 + 2 - 1');
-    assert.ok(r.canClaim);
-
-    // 2026's balance is mostly spent (3 + 2 elected - 4 charged = 1 left).
-    const spent = {
-      extraElections: { a: { vacationByYear: { 2026: 2, 2027: 2 }, incentive: 0 } },
-      vacationCharges: ['2026-01-02', '2026-01-03', '2026-01-04', '2026-01-05'].map((d) => C('a', d, 'legacy')),
-    };
-    // required 4: 2 counting + 4 charged - 4 = 2 extra after; elected 4 -> cut 2
-    const r2 = give(sched(spent), giver({ requiredShifts: 4 }), '2026-12-30');
-    assert.strictEqual(r2.needsDay, false);
-    assert.deepStrictEqual(r2.electionCut, { incentive: 0, vacationByYear: { 2026: 1, 2027: 1 } },
-      '2026 absorbs only the 1 it has left, the rest comes from 2027');
-    assert.deepStrictEqual(r2.balancesAfter, { 2026: 0, 2027: 4 });
-    assert.ok(r2.canClaim);
-
-    // Neither year can absorb it. Allowance 0, elected 2026: 2, 2027: 1; 2026 is at -2, 2027 at 1.
-    // required 5: 2 counting + 4 charged - 5 = 1 extra after; elected 3 -> cut 2.
-    const r3 = give(
-      sched({ ...spent, extraElections: { a: { vacationByYear: { 2026: 2, 2027: 1 }, incentive: 0 } } }),
-      giver({ requiredShifts: 5, vacationDays: 0 }),
-      '2026-12-30'
-    );
-    assert.deepStrictEqual(r3.electionCut, { incentive: 0, vacationByYear: { 2027: 1, 2026: 1 } }, '2027 gives what it has, the rest from 2026');
-    assert.deepStrictEqual(r3.balancesAfter, { 2026: -3, 2027: 0 });
-    assert.strictEqual(r3.canClaim, false, 'neither year can absorb the cut');
-  }
-  // only years actually charged or cut gate the claim: an untouched, already-negative year doesn't block it
-  {
-    // 2026 is at 0 + 1 elected - 3 charged = -2; 2027 at 0 + 2 elected = 2.
-    // required 0: 3 extra, 2 after the giveaway; elected 3 -> cut 1, all from 2027 (2026 can't absorb any).
-    const spent2026 = { vacationCharges: ['2026-01-02', '2026-01-03', '2026-01-04'].map((d) => C('a', d)) };
-    const elected = sched({ extraElections: { a: { vacationByYear: { 2026: 1, 2027: 2 }, incentive: 0 } } });
-    const g = giver({ requiredShifts: 0, vacationDays: 0 });
-    for (const date of ['2026-12-30', '2027-01-05']) {
-      const r = give(elected, g, date, [spent2026]);
-      assert.strictEqual(r.needsDay, false);
-      assert.deepStrictEqual(r.electionCut, { incentive: 0, vacationByYear: { 2027: 1 } });
-      assert.deepStrictEqual(r.balancesAfter, { 2027: 1 }, `only the cut year is touched (shift on ${date})`);
-      assert.strictEqual(r.canClaim, true, `the untouched negative 2026 doesn't block (shift on ${date})`);
-    }
-  }
+  };
+  const a = { id: 'a', vacationDays: 3, requiredShifts: 3 };
+  const give = (others: object[] = []) =>
+    giveawayCost({ shiftTypes, users: [a], timeOff: [], schedules: [schedule, ...others] }, schedule, 'a',
+      { date: '2027-01-05', shiftTypeId: 'day' });
+  const r = give();
+  assert.strictEqual(r.needsDay, true);
+  assert.strictEqual(r.chargeYear, 2027, 'dated on the day of the shift given away');
+  assert.deepStrictEqual(r.settlement.vacationCharges, [C('a', '2027-01-05', 'giveaway')]);
+  // 2027 has nothing left: can't post, even though 2026 does
+  const spent2027 = { id: 's2', vacationCharges: [C('a', '2027-02-01'), C('a', '2027-02-02'), C('a', '2027-02-03')] };
+  assert.strictEqual(give([spent2027]).canPost, false, "2026's balance can't pay for a 2027 day");
 }
 
 // ---- applying an election cut: each year's elected days drop by the cut; years left at zero disappear
@@ -362,7 +297,7 @@ const dates = (charges: VacationCharge[], uid: string) => charges.filter((c) => 
   assert.deepStrictEqual(dates(r.vacationCharges, 'b'), [], 'b is at required shifts');
   assert.deepStrictEqual(r.people.a.chargesAdded, [C('a', '2099-01-10')]);
   assert.deepStrictEqual(r.people.a.chargesRemoved, []);
-  assert.deepStrictEqual(r.people.b, { chargesAdded: [], chargesRemoved: [], electionBefore: undefined, electionAfter: undefined, overdrawnYears: [] });
+  assert.deepStrictEqual(r.people.b, { chargesAdded: [], chargesRemoved: [], shortfallToCover: 0, electionBefore: undefined, electionAfter: undefined, overdrawnYears: [] });
 }
 
 // ---- giveaway and legacy charges are kept and count first; their days are never charged again
