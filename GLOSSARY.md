@@ -51,6 +51,10 @@ _Avoid_: Vacation request, hard off
 **Shortfall**:
 How many counting shifts a person is below their required shifts in a schedule.
 
+**Uncovered shortfall**:
+The part of a person's shortfall that no vacation charge covers, because they have no unworked must-off day for it or no year balance left. They simply work fewer shifts.
+_Avoid_: Unpaid shortfall, deficit
+
 **Vacation charge**:
 One vacation day taken from a person's year balance to cover a shortfall caused by a must-off day or by giving a shift away. It belongs to the vacation year of the day it covers.
 _Avoid_: Deduction, vacation used
