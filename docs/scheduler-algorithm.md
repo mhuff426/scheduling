@@ -1,6 +1,6 @@
 # How the schedule generator works
 
-`generateSchedule` (`server/scheduler.ts`) builds a schedule for one schedule block. It turns the included shift types into seats, fills them one day at a time with a greedy ranking, repairs the result so fewer people end up short, and then charges vacation for whatever shortfall remains.
+`generateSchedule` (`server/scheduler.ts`) builds a schedule for one schedule block. It turns the included shift types into seats, fills them one day at a time with a greedy ranking, repairs the result so fewer people end up short, retries the shifts still open, and then charges vacation for whatever shortfall remains.
 
 This document describes what the generator does **today**, the rules it follows, where it surprises people, and where it falls short. It is the first deliverable of #39. Changing the behaviour is out of scope here: each gap at the end is a candidate for its own issue.
 
@@ -51,7 +51,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Slot** | One seat to fill: a date and a shift type. A shift needing 3 people on a day is 3 slots. |
 | **Claim** | The claim strength of a person on one date: 0 for no preference, otherwise the strength of their preferred-off or unaffordable must-off day. Code: `claimOf`. |
 | **Effective claim** | A person's claim, set to 0 when they are themselves at risk of a vacation charge: no slack left, and a shortfall could be charged. Code: `effectiveClaim`, `atRiskNow`. |
-| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 9) uses, so the prediction and the settled charges can't disagree. Code: `chargeModel` in `server/scheduler.ts`: `predictedCharge`, `settle` (step 9), and `couldBeCharged`, which asks the same calculation whether one shift of shortfall would be charged. |
+| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 10) uses, so the prediction and the settled charges can't disagree. Code: `chargeModel` in `server/scheduler.ts`: `predictedCharge`, `settle` (step 10), and `couldBeCharged`, which asks the same calculation whether one shift of shortfall would be charged. |
 | **Slack** | How many schedulable days a person has left, from this date to the end of the block, beyond what they still need to reach their required shifts. Lower slack means more urgent. |
 | **Run urgency** | How a day's slots are ordered before they are filled: runs below their minimum first, ungrouped shift types last. |
 | **Single-hop repair** | Moving one counting shift directly from someone above their required shifts to someone below theirs. Code: `trySingleHop`. |
@@ -136,9 +136,10 @@ flowchart TD
   G --> H{8. Anyone still predicted<br/>to be charged?}
   H -- yes --> I[Rescue chains<br/>depth 3, fan-out 8, budget 1200]
   I -- progress --> G
-  I -- no progress --> J
-  H -- no --> J[9. Settle vacation<br/>shortfall charges on unworked must-off days]
-  J --> K[10. summarizeSchedule<br/>counts + warnings]
+  I -- no progress --> R
+  H -- no --> R[9. Retry open shifts<br/>greedy comparator, up to shift maximums]
+  R --> J[10. Settle vacation<br/>shortfall charges on unworked must-off days]
+  J --> K[11. summarizeSchedule<br/>counts + warnings]
 ```
 
 ### 1. Slots
@@ -163,7 +164,7 @@ The generator takes each person's year balance before this block for each vacati
 required shifts = min( requirement set for the schedule, shift maximum )      (requiredShifts in shared/settlement.ts)
 ```
 
-The generator works to give each person their **required shifts**, already capped at their shift maximum. Must-off days never lower them. So someone with 10 required shifts and 2 affordable must-off days still needs 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 9) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
+The generator works to give each person their **required shifts**, already capped at their shift maximum. Must-off days never lower them. So someone with 10 required shifts and 2 affordable must-off days still needs 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 10) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
 
 The greedy tiers, slack, single-hop repair, rescue chains and the charge-risk model all use this same number.
 
@@ -203,7 +204,7 @@ For each slot, `fillSlot` takes every eligible person and sorts them. The first 
 | 15 | Counting shifts held (counting slots) | fewest |
 | 16 | Rotation: `(index in db.users + cursor) mod n` | lowest |
 
-The winner gets the slot and the rotation cursor moves on one. If no one is eligible, the slot goes to `unfilled`.
+The winner gets the slot and the rotation cursor moves on one. If no one is eligible, the slot goes to `unfilled` as an open shift, to be tried again in step 9.
 
 **Effective claim:** a person's claim counts as 0 only when `atRiskNow`: they have **no slack left** (raw slack ≤ 0, so the schedulable days left from this date are no more than the counting shifts they still need to reach required) **and** they **could be charged** (`couldBeCharged`, the same test as tier 7: a must-off day they haven't worked, in a vacation year with balance left). Until then a missed day can still be made up later in the block, so their preferred-off days keep their full claim. Their own risk of a charge overrides their own preference, but never anyone else's. This test is for the greedy pass only; the repair passes use the real `predictedCharge` from actual counts.
 
@@ -235,11 +236,17 @@ These only run after single-hop repair has finished. Each round takes everyone s
 
 A round that lowers the total predicted charge triggers single-hop repair again and another round, up to `people + 1` rounds.
 
-### 9. Settle vacation
+### 9. Retry open shifts
+
+Repair moves shifts around, so someone who wasn't eligible for an open shift during the greedy pass may be eligible now. After the rescue chains, each open shift, in date order, goes through `fillSlot` again: it goes to the best eligible person, ranked by the same comparator as the greedy pass, and the rotation cursor moves on one. A shift that still has no one eligible stays open.
+
+Filling every slot is the first goal, so an open shift may go to someone already at or above their required shifts, up to their shift maximum (eligibility blocks beyond it). Claims only rank people here too: if the only eligible person prefers that day off, they still get the shift. Repair doesn't run again afterwards, because giving out an open shift never leaves anyone further below their required shifts.
+
+### 10. Settle vacation
 
 For each person: shortfall = required shifts − counting shifts. `shortfallCharges` (`shared/settlement.ts`) covers it with must-off days the person **did not work**, earliest first. Each charge is dated on its day, and a charge is skipped when that day's vacation year has no balance left. Every charge here has cause `shortfall`.
 
-### 10. Summary and warnings
+### 11. Summary and warnings
 
 `summarizeSchedule` recounts counting shifts and warns about:
 
@@ -290,9 +297,8 @@ The same function runs after admin reassigns.
 
 ## Limitations: what the algorithm can't do
 
-- **It's greedy and day by day.** No day is revisited except by the repair passes. Earlier dates get first pick of people, and the only look-ahead is a count of each person's remaining schedulable days. It finds a good schedule, not the best one. (A constraint solver is already listed under *Parked / future work* in the README.)
+- **It's greedy and day by day.** No day is revisited except by the repair passes and the retry of open shifts. Earlier dates get first pick of people, and the only look-ahead is a count of each person's remaining schedulable days. It finds a good schedule, not the best one. (A constraint solver is already listed under *Parked / future work* in the README.)
 - **Repair is narrow.** Single-hop moves only counting shifts, only from people above their required shifts, one shift at a time. Rescue chains are capped (depth 3, fan-out 8, budget 1,200, `people + 1` rounds), so in a heavily oversubscribed block they can stop with charges that could have been avoided.
-- **Open shifts are never retried.** After the greedy pass, an open shift is only filled if a rescue chain happens to give it to a donor. Single-hop repair doesn't look at open shifts.
 - **Runs and recovery days are soft in repair.** Single-hop prefers run boundaries and rested receivers, but can still split a run or cut into recovery days. Rescue chains ignore recovery days completely.
 - **No record of why.** Warnings are rebuilt afterwards from the outcome. "Unresolvable without overriding protected preferred days" is an inference, not something the generator saw happen.
 - **Performance.** Every single-hop and rescue step filters and sorts the whole assignment list. That's fine for one team's block, but it will grow faster than linearly with team size and block length.
@@ -301,10 +307,9 @@ The same function runs after admin reassigns.
 
 ## Known gaps
 
-Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/scheduling/issues/39). The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list, as are the duplicated outlier-cap and heavy-asker maths ([#95](https://github.com/mhuff426/scheduling/issues/95)), the unreversed slack on standby slots ([#98](https://github.com/mhuff426/scheduling/issues/98)), later blocks counting as history ([#97](https://github.com/mhuff426/scheduling/issues/97)) and the stale goal list (the `scheduler.ts` header and the README now point here). The sections above describe the resulting behaviour.
+Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/scheduling/issues/39). The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list, as are the duplicated outlier-cap and heavy-asker maths ([#95](https://github.com/mhuff426/scheduling/issues/95)), open shifts never retried after the greedy pass ([#96](https://github.com/mhuff426/scheduling/issues/96)), later blocks counting as history ([#97](https://github.com/mhuff426/scheduling/issues/97)), the unreversed slack on standby slots ([#98](https://github.com/mhuff426/scheduling/issues/98)) and the stale goal list (the `scheduler.ts` header and the README now point here). The sections above describe the resulting behaviour.
 
-1. **Open shifts aren't retried after the greedy pass.** *Decided: one retry pass after the rescue chains and before settling, ranked by the greedy comparator, up to each person's shift maximum. [#96](https://github.com/mhuff426/scheduling/issues/96).*
-2. **Shortfall charges are only made at build time.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
+1. **Shortfall charges are only made at build time.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
 
 ### For the rest of #39
 
