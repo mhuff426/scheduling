@@ -855,6 +855,36 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.strictEqual(first?.userId, 'q', `Q, already at required, takes the standby: ${JSON.stringify(r.assignments)}`);
 }
 
+// ---- standby slots go to whoever has the most slack
+{
+  // A 3-day block of standby only, so P and Q both stay below their required
+  // 1 throughout. P is away on the 3rd (slack 1 on the 1st); Q isn't (slack
+  // 2). P is first in the roster and would win an exact tie. On a standby
+  // slot the one with more runway can better afford the day: Q takes the 1st.
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
+  const db = mkDb(
+    [mkUser('p', 'P', { requiredShifts: 1 }), mkUser('q', 'Q', { requiredShifts: 1 })],
+    [standby]
+  );
+  db.awayTime.push({ id: 'aw1', userId: 'p', start: '2026-06-03', end: '2026-06-03' });
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+  const first = r.assignments.find((x) => x.date === '2026-06-01');
+  assert.strictEqual(first?.userId, 'q', `Q, with more slack, takes the standby: ${JSON.stringify(r.assignments)}`);
+}
+
+// ---- counting slots still go to whoever has the least slack
+{
+  // Same people and away day, but a counting slot: P, with less runway, takes the 1st.
+  const db = mkDb(
+    [mkUser('q', 'Q', { requiredShifts: 1 }), mkUser('p', 'P', { requiredShifts: 1 })],
+    [day]
+  );
+  db.awayTime.push({ id: 'aw1', userId: 'p', start: '2026-06-03', end: '2026-06-03' });
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+  const first = r.assignments.find((x) => x.date === '2026-06-01');
+  assert.strictEqual(first?.userId, 'p', `P, with less slack, takes the 1st: ${JSON.stringify(r.assignments)}`);
+}
+
 // ---- one seat left: the shortfall that would be charged is filled first
 {
   // A and B each require 1 and can only work the 2nd (A has an affordable
