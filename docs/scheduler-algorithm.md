@@ -282,6 +282,7 @@ The same function runs after admin reassigns.
 - **A shift maximum below required shifts lowers the required shifts.** The maximum always wins.
 - **Rescue chains may take a heavy asker's preferred-off day, or a demoted one,** to save someone else a charge. They never take a protected day.
 - **Holiday fairness is counted by calendar year of the block's start.** A block that crosses New Year counts its January holidays toward the start year.
+- **Rebuilding an earlier block doesn't refresh later ones.** A later block's holiday counts and preference standing were worked out from the earlier block as it was when the later one was built. Rebuilding the earlier block leaves them as they are.
 - **Rotation carries over between builds.** The cursor moves on after every Build and Rebuild. On an exact tie, the cycle still follows the order of `db.users`.
 - **Must-off days the person worked are never charged.** This can only happen with unaffordable ones, because affordable ones block. Charging one would put the charge in the wrong vacation year.
 
@@ -298,14 +299,13 @@ The same function runs after admin reassigns.
 
 ## Known gaps
 
-Each item is a candidate follow-up issue. The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list; the sections above describe the resulting behaviour.
+Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/scheduling/issues/39). The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list, as is the stale goal list (the `scheduler.ts` header and the README now point here). The sections above describe the resulting behaviour.
 
-1. **Stale goal list.** The `scheduler.ts` header used to list "people who asked for more than the minimum get extra shifts first", which no longer exists. The README also mentioned a "desired shift count" that no longer exists (both now point here).
-2. **The outlier cap and heavy-asker maths are duplicated.** `heavyAskers` copies `computeCaps`'s exclude-self mean and SD with a different multiplier, so the two can drift apart. *Proposed issue: "One roster-outlier helper for the outlier cap and heavy askers."*
-3. **Open shifts aren't retried after the greedy pass.** *Proposed issue: "Retry open shifts after repair."*
-4. **"History" includes later blocks.** The comment says `db.schedules` "holds only prior schedules", but it holds every other saved schedule. A later block built first counts toward holiday seeding, and toward standing (which is ordered by `createdAt`, not block date). A Rebuild also gets a fresh `createdAt`, so it becomes the "newest" block for standing. *Proposed issue: "Seed holidays and standing only from blocks before this one."*
-5. **Slack isn't reversed for standby slots.** Tier 5 reverses the required-shifts need on standby slots, but tier 6 (least slack first) doesn't. When everyone eligible for a standby slot is below their required shifts, the person with the *least* runway to reach it gets the standby day. That is the opposite of what standby reservation intends. *Proposed issue: "Reverse slack on standby slots."*
-6. **Shortfall charges are only made at build time on `main`.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Proposed issue: link to (or open) the ADR 0004 implementation.*
+1. **The outlier cap and heavy-asker maths are duplicated.** `heavyAskers` copies `computeCaps`'s exclude-self mean and SD with a different multiplier, so the two can drift apart. *Decided: one helper for the roster figures, each keeping its own multiplier. [#95](https://github.com/mhuff426/scheduling/issues/95).*
+2. **Open shifts aren't retried after the greedy pass.** *Decided: one retry pass after the rescue chains and before settling, ranked by the greedy comparator, up to each person's shift maximum. [#96](https://github.com/mhuff426/scheduling/issues/96).*
+3. **"History" includes later blocks.** The comment says `db.schedules` "holds only prior schedules", but it holds every other saved schedule. A later block built first counts toward holiday seeding, and toward standing (which is ordered by `createdAt`, not block date). A Rebuild also gets a fresh `createdAt`, so it becomes the "newest" block for standing. *Decided: only earlier blocks shape holiday seeding and standing, ordered by block date; year balances still count every schedule. [#97](https://github.com/mhuff426/scheduling/issues/97).*
+4. **Slack isn't reversed for standby slots.** Tier 5 reverses the required-shifts need on standby slots, but tier 6 (least slack first) doesn't. When everyone eligible for a standby slot is below their required shifts, the person with the *least* runway to reach it gets the standby day. That is the opposite of what standby reservation intends. *Decided: most slack first on standby slots. [#98](https://github.com/mhuff426/scheduling/issues/98).*
+5. **Shortfall charges are only made at build time.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
 
 ### For the rest of #39
 
