@@ -134,7 +134,7 @@ _Avoid_: Soft off
 How strongly a preferred-off day, or an unaffordable must-off day, resists being scheduled over. Weaker claims give way first.
 
 **Preference standing**:
-A person's long-run claim strength, from how many preferred-off days they asked for over recent blocks compared with everyone else. People who rarely ask rise; people who often ask sink.
+A person's long-run claim strength, from how many preferred-off days they asked for over their recent earlier blocks compared with everyone else. People who rarely ask rise; people who often ask sink.
 
 **Outlier cap**:
 In one block, a person's preferred-off days beyond the roster norm (by a wide margin) are demoted to a weak claim. They are not ignored.
