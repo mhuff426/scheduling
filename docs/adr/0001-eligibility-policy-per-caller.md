@@ -9,6 +9,7 @@ One eligibility module decides whether a person may take a shift. It is used by 
 | Unaffordable must-off day (recomputed live) | allowed, honoured where it can be | warn the admin, who confirms | warn the person, who confirms |
 | Consecutive-night limit | block | warn the admin, who confirms | ignored |
 | Shift maximum | block | warn the admin, who confirms | ignored |
+| Overdrawn year (ADR 0004) | doesn't arise | warn the admin, who confirms | refused |
 
 ## Consequences
 
@@ -16,3 +17,4 @@ One eligibility module decides whether a person may take a shift. It is used by 
 - Warnings are worked out on the server and returned with the eligibility answer. The reassign and trade endpoints refuse until the request says the warning was confirmed, so the client never keeps its own copy of the rules.
 - "Unaffordable" is recomputed from the year balance without the schedule's own vacation charges, so a schedule's settlement doesn't change which of its must-off days count as protected.
 - A person can now end up working a must-off day after the schedule was generated, through a trade or an admin reassign, so that schedule's settlement has to cope with it.
+- An overdrawn year is checked for the whole change, not for the person taking the shift: a dry-run settle of the schedule after it. It is usually the person giving a shift up whose election is trimmed, so the warning names them and the year. An admin reassign warns the admin, who confirms. A trade is refused: swap pickers leave such swaps out, and every swap step (offering a direct swap, responding to an open swap, and the final accept) checks again. A giveaway claim is refused too, whoever's year it would overdraw. The generator never meets it, because a schedule being built has no elections.
