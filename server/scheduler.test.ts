@@ -649,6 +649,30 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.ok(r.warnings.some((w) => w.startsWith('A has 4 of 5')), `the shortfall warns instead: ${JSON.stringify(r.warnings)}`);
 }
 
+// ---- the charge for a worked unaffordable must-off day lands on the unworked one
+{
+  // a has 2 must-offs against a 1-day balance, so both go soft. b is hard-off
+  // the 2nd, so a works it; the 3rd is a closed holiday, so a can't. a is
+  // short (8 required, 5 days): the one day of balance is charged on the 3rd —
+  // the day a actually had off — never on the worked 2nd. The charge-risk
+  // model and the settle step share this calculation.
+  const timeOff: TimeOff[] = [
+    { id: 'm1', userId: 'a', date: '2026-06-02', type: 'vacation' },
+    { id: 'm2', userId: 'a', date: '2026-06-03', type: 'vacation' },
+    { id: 'mb', userId: 'b', date: '2026-06-02', type: 'vacation' },
+  ];
+  const db = mkDb([
+    mkUser('a', 'A', { vacationDays: 1, requiredShifts: 8 }),
+    mkUser('b', 'B', { requiredShifts: 0 }),
+  ], [day], timeOff);
+  db.holidays = [{ id: 'h', name: 'Closed', workable: false, recurrence: { type: 'one-off', date: '2026-06-03' } }];
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
+  const aDates = r.assignments.filter((x) => x.userId === 'a').map((x) => x.date);
+  assert.ok(aDates.includes('2026-06-02') && !aDates.includes('2026-06-03'), `a works the 2nd, not the closed 3rd: ${aDates}`);
+  const charged = (r.vacationCharges || []).filter((c) => c.userId === 'a').map((c) => c.date);
+  assert.deepStrictEqual(charged, ['2026-06-03'], `charged on the unworked must-off day: ${charged}`);
+}
+
 // ===== per-employee required & max shifts (new feature) =====
 
 // ---- (1) per-user requiredShifts drives each person's floor independently
