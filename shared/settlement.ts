@@ -261,7 +261,7 @@ export function applyElectionCut(el: ExtraElection, cut: ExtraElection): ExtraEl
   return { vacationByYear, incentive: el.incentive - cut.incentive };
 }
 
-// Must-have-off entries a person filed inside a schedule's dates: the days a
+// The must-off days a person has inside a schedule's dates: the days a
 // shortfall charge can land on.
 export function mustOffInRange<T extends Pick<TimeOff, 'userId' | 'date' | 'type'>>(
   data: { timeOff: T[] }, userId: string, { startDate, endDate }: { startDate: string; endDate: string }

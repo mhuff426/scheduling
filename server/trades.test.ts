@@ -1032,10 +1032,13 @@ const shortfallOn = (userId: string, date: string) => ({ userId, date, cause: 's
     'fixed charges stay; the one shift still owed is charged on her earliest unworked must-off day');
 }
 
-// ---- a swap of two counting shifts away from anyone's must-off days changes no charges ----
+// ---- on an already-settled schedule, a swap of two counting shifts away from
+// anyone's must-off days changes no charges ----
 {
-  // Ann owes 2 and holds 1: charged on her must-off 20th. Ben owes nothing
-  // and elected both his extra days as incentive pay.
+  // The schedule is already settled: Ann owes 2 and holds 1, charged on her
+  // must-off 20th; Ben owes nothing and elected both his extra days as
+  // incentive pay. (On an old schedule that was never re-settled, the first
+  // swap re-settles everyone, by design: ADR 0004.)
   const db = mkDb(
     [mkUser('a', 'Ann', { requiredShifts: 2 }), mkUser('b', 'Ben')],
     [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'day'), A('b', '2099-01-11', 'day')],
@@ -1190,7 +1193,7 @@ const notesSince = (db: Db, from: number, uid: string) =>
   value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id }));
   assert.deepStrictEqual(notesSince(db, from, 'a').map((n) => n.message), [
     'Ben accepted your swap — you now work Standby on 2099-01-10 and they took your Day on 2099-01-07.',
-    swapNote('extra-day election trimmed from 1 incentive day and 1 vacation day in 2099 to 1 vacation day in 2099'),
+    swapNote('extra-day election trimmed from 1 day as incentive pay and 1 vacation day in 2099 to 1 vacation day in 2099'),
   ]);
   assert.deepStrictEqual(notesSince(db, from, 'b'), []);
 }

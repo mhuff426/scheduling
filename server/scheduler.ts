@@ -39,7 +39,7 @@ export const STRONG_CLAIM = 2.0;
 const STANDING_MIN = 0.5;
 const STANDING_MAX = 1.25;
 const STANDING_BLEND = 0.3; // weight of the newest block in the moving average
-const HISTORY_BLOCKS = 6; // how many earlier blocks feed a person's standing
+const EARLIER_BLOCKS = 6; // how many earlier blocks feed a person's standing
 const MEDIAN_FLOOR = 2; // asks at or below this are neutral even on a quiet roster
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
@@ -137,9 +137,11 @@ function median(nums: number[]) {
   return s.length % 2 ? s[mid] : (s[mid - 1] + s[mid]) / 2;
 }
 
+type Block = { startDate: string; endDate: string; userIds?: string[] | null };
+
 // Preferred-day requests a user filed inside the block, in the order they
 // originally requested them (timeOff array order = insertion order).
-function prefsInRange(db: Db, userId: string, { startDate, endDate }: { startDate: string; endDate: string }) {
+function prefsInRange(db: Db, userId: string, { startDate, endDate }: Block) {
   return db.timeOff.filter(
     (t) =>
       t.userId === userId &&
@@ -148,8 +150,6 @@ function prefsInRange(db: Db, userId: string, { startDate, endDate }: { startDat
       t.date <= endDate
   );
 }
-
-type Block = { startDate: string; endDate: string; userIds?: string[] | null };
 
 // How many preferred-off days each included user asked for in the block.
 function askCounts(db: Db, { startDate, endDate, userIds }: Block) {
@@ -224,8 +224,8 @@ export function earlierBlocks<S extends { startDate: string; endDate: string }>(
 }
 
 // Long-term preference standing, derived on demand from the ask snapshots of
-// saved schedules (never stored as a running counter, so deleting or
-// regenerating a schedule self-corrects). 1.0 is neutral; chronic over-askers
+// saved schedules (never stored as a running counter, so deleting a
+// schedule or a Rebuild self-corrects). 1.0 is neutral; chronic over-askers
 // sink toward 0.5, people who rarely ask drift up to 1.25. Blocks are taken in
 // block-date order, never build order, so a Rebuild isn't the newest block.
 // Given `startDate`, only the earlier blocks of the block starting then count;
@@ -238,7 +238,7 @@ export function preferenceStandings(db: { users: User[]; schedules?: StandingBlo
   const out: Record<string, number> = {};
   for (const u of db.users) {
     let standing = 1.0;
-    const mine = sorted.filter((s) => u.id in s.preferenceStats!.asks).slice(-HISTORY_BLOCKS);
+    const mine = sorted.filter((s) => u.id in s.preferenceStats!.asks).slice(-EARLIER_BLOCKS);
     for (const s of mine) {
       const ratio = clamp(
         s.preferenceStats!.asks[u.id] / Math.max(s.preferenceStats!.median, MEDIAN_FLOOR),
@@ -260,7 +260,7 @@ export function preferenceStandings(db: { users: User[]; schedules?: StandingBlo
 // Claim strength of each preferred day for scheduling: 0 = no preference,
 // DEMOTED_CLAIM = over-cap excess, otherwise the user's standing. Higher
 // claims are violated last.
-export function preferenceClaims(db: Db, { startDate, endDate, userIds }: { startDate: string; endDate: string; userIds?: string[] | null }, caps: Record<string, number>, standings: Record<string, number>) {
+export function preferenceClaims(db: Db, { startDate, endDate, userIds }: Block, caps: Record<string, number>, standings: Record<string, number>) {
   const claims = new Map<string, number>();
   for (const u of includedUsers(db, { userIds })) {
     const prefs = prefsInRange(db, u.id, { startDate, endDate });
@@ -271,10 +271,6 @@ export function preferenceClaims(db: Db, { startDate, endDate, userIds }: { star
   }
   return claims;
 }
-
-// Must-have-off entries a user filed inside the block (the rule lives with
-// settlement, which charges shortfalls on them).
-export { mustOffInRange };
 
 // The generator's charge-risk model: the shared settlement's per-person step
 // (settlePerson), read live from the schedule as it is built. Each person's

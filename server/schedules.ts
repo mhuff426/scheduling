@@ -12,7 +12,7 @@ import { bumpVersion, staleRefusal } from './staleness.js';
 import { generateSchedule, resettle, summarizeSchedule } from './scheduler.js';
 import { contractorSeats, contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import {
-  ADMIN_REASSIGN_POLICY, needsConfirmation, overdrawnYearWarnings, parseConfirmedWarnings, scheduleEligibility,
+  ADMIN_REASSIGN_POLICY, needsConfirmation, dryRunOverdrawWarnings, parseConfirmedWarnings, scheduleEligibility,
 } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { selectableBlocks } from '../shared/blocks.js';
@@ -306,7 +306,7 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
   // giving the seat up, whose election is trimmed) warns the admin too.
   const assignmentsAfter = schedule.assignments.filter((a) => a !== moving);
   if (to.kind === 'person') assignmentsAfter.push({ date, shiftTypeId, userId: to.userId });
-  confirming.push(...overdrawnYearWarnings(db, schedule, assignmentsAfter));
+  confirming.push(...dryRunOverdrawWarnings(db, schedule, assignmentsAfter));
   if (needsConfirmation(confirming, confirmedWarnings)) return unconfirmed(confirming);
 
   if (moving && to.kind === 'person') {

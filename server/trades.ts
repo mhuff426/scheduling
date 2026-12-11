@@ -22,7 +22,7 @@ import { notify, notifySettlementChanges } from './notifications.js';
 import { bumpVersion } from './staleness.js';
 import { summarizeSchedule, includedUsers, resettle } from './scheduler.js';
 import {
-  needsConfirmation, overdrawnYearWarnings, overdrawWarnings, scheduleEligibility, TRADE_POLICY,
+  needsConfirmation, dryRunOverdrawWarnings, settlementOverdrawWarnings, scheduleEligibility, TRADE_POLICY,
 } from './eligibility.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
 import { ok, refuse, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
@@ -97,7 +97,7 @@ function swapEligibility(db: Db, schedule: Schedule, offeredAssign: Assignment, 
   if (!forTaker.eligible) return { reason: forTaker.reason };
   const swapped = schedule.assignments.map((a) =>
     a === offeredAssign ? { ...a, userId: taker.id } : a === takerAssign ? { ...a, userId: offerer.id } : a);
-  const [overdraw] = overdrawnYearWarnings(db, schedule, swapped);
+  const [overdraw] = dryRunOverdrawWarnings(db, schedule, swapped);
   if (overdraw) return { reason: overdraw.message };
   return { reason: null, warnings: { offerer: forOfferer.warnings, taker: forTaker.warnings } };
 }
@@ -176,7 +176,7 @@ function claimCheck(db: Db, schedule: Schedule, trade: Trade, claimerId: string)
   return {
     settled,
     giverOverdrawn: !!settled.people[trade.fromUserId]?.overdrawnYears.length,
-    overdraw: overdrawWarnings(db, settled)[0] as EligibilityWarning | undefined,
+    overdraw: settlementOverdrawWarnings(db, settled)[0] as EligibilityWarning | undefined,
   };
 }
 

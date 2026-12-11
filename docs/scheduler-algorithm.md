@@ -269,7 +269,7 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 | `STRONG_CLAIM` | 2.0 | scheduler.ts | Claim of unaffordable must-off days: above any preference. |
 | `STANDING_MIN` / `STANDING_MAX` | 0.5 / 1.25 | scheduler.ts | Range of preference standing. |
 | `STANDING_BLEND` | 0.3 | scheduler.ts | Weight of each new block in standing. |
-| `HISTORY_BLOCKS` | 6 | scheduler.ts | Earlier blocks that feed standing. |
+| `EARLIER_BLOCKS` | 6 | scheduler.ts | Earlier blocks that feed standing. |
 | `MEDIAN_FLOOR` | 2 | scheduler.ts | Floor on the roster median, so a quiet roster doesn't count a few asks as heavy. |
 | Outlier cap | mean + 4 × max(sd, 1) | `computeCaps` | Where full-strength preferred-off days stop. |
 | `HEAVY_ASKER_STDDEV` | 2 | scheduler.ts | Heavy-asker threshold: mean + 2 × max(sd, 1). |
