@@ -9,14 +9,14 @@
 
 import { newId } from './db.js';
 import { bumpVersion, staleRefusal } from './staleness.js';
-import { generateSchedule, summarizeSchedule } from './scheduler.js';
+import { generateSchedule, resettle, summarizeSchedule } from './scheduler.js';
 import { contractorSeats, contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import {
   ADMIN_REASSIGN_POLICY, needsConfirmation, overdrawnYearWarnings, parseConfirmedWarnings, scheduleEligibility,
 } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { selectableBlocks } from '../shared/blocks.js';
-import { schedulePersonValues, settleSchedule } from '../shared/settlement.js';
+import { schedulePersonValues } from '../shared/settlement.js';
 import { notifySettlementChanges } from './notifications.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import type {
@@ -324,9 +324,7 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
   // shortfall charges follow who now works what, and elections that no
   // longer fit are trimmed. Giveaway and legacy charges stay. Everyone whose
   // settlement changed is told, the admin aside.
-  const settled = settleSchedule(db, schedule);
-  schedule.vacationCharges = settled.vacationCharges;
-  if (schedule.extraElections) schedule.extraElections = settled.extraElections;
+  const settled = resettle(db, schedule);
   notifySettlementChanges(db, schedule, settled, { actorId: actor.id, because: 'an admin reassigned a shift' });
 
   const { counts, warnings } = summarizeSchedule(db, schedule);

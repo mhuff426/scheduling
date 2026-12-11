@@ -20,15 +20,15 @@
 import { newId } from './db.js';
 import { notify, notifySettlementChanges } from './notifications.js';
 import { bumpVersion } from './staleness.js';
-import { summarizeSchedule, includedUsers } from './scheduler.js';
+import { summarizeSchedule, includedUsers, resettle } from './scheduler.js';
 import {
   needsConfirmation, overdrawnYearWarnings, overdrawWarnings, scheduleEligibility, TRADE_POLICY,
 } from './eligibility.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
 import { ok, refuse, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import {
-  electedVacation, electedVacationInYear, electedYears, extraDays, giveaway, vacationYearOf,
-  personOnSchedule, settleSchedule, vacationYearsOf, yearBalance,
+  electedVacation, electedVacationInYear, electedYears, extraDays, giveawayCost, vacationYearOf,
+  personOnSchedule, vacationYearsOf, yearBalance, type Settlement,
 } from '../shared/settlement.js';
 import type {
   Assignment, ClaimOption, Db, ExtraElection, Schedule, Slot, SwapOption, SwapPartner, Trade, TradeOptions,
@@ -118,22 +118,19 @@ function swapStepRefusal(
 // schedule (ADR 0004) and refresh its summary. Re-settling moves shortfall
 // charges onto the must-off days people now leave unworked and trims
 // elections whose extra days shrank; giveaway and legacy charges stay as they
-// are. Returns a step that tells everyone but `actor` (who completed the
-// swap) whose settlement changed, for the caller to run after its own
-// notices.
-function executeSwap(
-  db: Db, schedule: Schedule, offeredAssign: Assignment, takerAssign: Assignment, actor: { id: string }
-): () => void {
-  const because = `${userName(db, offeredAssign.userId)} and ${userName(db, takerAssign.userId)} swapped shifts`;
+// are. Returns the settlement, for the caller to tell people what changed.
+function executeSwap(db: Db, schedule: Schedule, offeredAssign: Assignment, takerAssign: Assignment): Settlement {
   const tmp = offeredAssign.userId;
   offeredAssign.userId = takerAssign.userId;
   takerAssign.userId = tmp;
-  const settled = settleSchedule(db, schedule);
-  schedule.vacationCharges = settled.vacationCharges;
-  if (schedule.extraElections) schedule.extraElections = settled.extraElections;
+  const settled = resettle(db, schedule);
   refreshSchedule(db, schedule);
-  return () => notifySettlementChanges(db, schedule, settled, { actorId: actor.id, because });
+  return settled;
 }
+
+// Why a completed swap changed someone's settlement, for its notices.
+const swapped = (db: Db, offererId: string, takerId: string) =>
+  `${userName(db, offererId)} and ${userName(db, takerId)} swapped shifts`;
 
 // The taker's future shifts that would form a swap against `offered` (owned
 // by offererUserId) with no blocking reason, each marked with the warnings of
@@ -163,6 +160,40 @@ export function eligibleSwapShifts(
   return swapOptions(db, schedule, offered, offererUserId, responderUserId, 'taker', today);
 }
 
+const GIVER_CANT_AFFORD = 'The giver can no longer afford this giveaway';
+
+// A dry run of `claimerId` claiming a giveaway (ADR 0004): the settlement the
+// claim would store, and whether it overdraws anyone's year. The shift moves
+// to the claimer, and the giver is charged a vacation day, dated on the
+// shift's day, if the loss leaves them short (giveawayCost); the whole
+// schedule re-settles, so the giver's election is trimmed if their extra
+// days shrink and the claimer loses any shortfall charge their new shift
+// covers. An overdraw of the giver's year means they can't afford it (the
+// claim expires the giveaway); anyone else's (an old schedule's stale
+// election, trimmed now) refuses the claim, as a swap is refused.
+function claimCheck(db: Db, schedule: Schedule, trade: Trade, claimerId: string) {
+  const { settlement: settled } = giveawayCost(db, schedule, trade.fromUserId, trade.offered, claimerId);
+  return {
+    settled,
+    giverOverdrawn: !!settled.people[trade.fromUserId]?.overdrawnYears.length,
+    overdraw: overdrawWarnings(db, settled)[0] as EligibilityWarning | undefined,
+  };
+}
+
+// Whether the viewer can claim a giveaway: not when a hard rule blocks them
+// or the claim would overdraw anyone's year (the claim step checks again);
+// otherwise with the warnings they'd confirm.
+function claimOption(db: Db, schedule: Schedule, trade: Trade, userId: string): ClaimOption {
+  const claimer = db.users.find((u) => u.id === userId);
+  if (!claimer) return { ok: false, reason: 'User not found.', warnings: [] };
+  const r = scheduleEligibility(db, schedule, trade.offered, claimer, TRADE_POLICY);
+  if (!r.eligible) return { ok: false, reason: r.reason, warnings: [] };
+  const { giverOverdrawn, overdraw } = claimCheck(db, schedule, trade, userId);
+  if (giverOverdrawn) return { ok: false, reason: `${GIVER_CANT_AFFORD}.`, warnings: [] };
+  if (overdraw) return { ok: false, reason: overdraw.message, warnings: [] };
+  return { ok: true, reason: null, warnings: r.warnings };
+}
+
 // Everything the Trades screen needs to gate its actions for one viewer, in a
 // single read: which of their shifts can answer each open swap, and whether
 // they can claim each open giveaway.
@@ -176,11 +207,7 @@ export function tradeOptions(db: Db, scheduleId: string, userId: string, today: 
     if (t.type === 'open' && t.fromUserId !== userId) {
       respond[t.id] = eligibleSwapShifts(db, schedule, t.offered, t.fromUserId, userId, today);
     } else if (t.type === 'giveaway' && t.fromUserId !== userId) {
-      const claimer = db.users.find((u) => u.id === userId);
-      const r = claimer ? scheduleEligibility(db, schedule, t.offered, claimer, TRADE_POLICY) : null;
-      claim[t.id] = !r ? { ok: false, reason: 'User not found.', warnings: [] }
-        : r.eligible ? { ok: true, reason: null, warnings: r.warnings }
-        : { ok: false, reason: r.reason, warnings: [] };
+      claim[t.id] = claimOption(db, schedule, t, userId);
     }
   }
   return { respond, claim };
@@ -277,7 +304,7 @@ export function createTrade(
   } else if (type === 'giveaway') {
     // A vacation day is only needed when losing this shift drops the giver
     // below their requirement — and then only if they can afford it.
-    if (!giveaway(db, schedule, personOnSchedule(schedule, from), offered).canPost)
+    if (!giveawayCost(db, schedule, from.id, offered).canPost)
       return refuse(
         'invalid',
         `Giving this shift up would use a vacation day and you have none left for ${vacationYearOf(offered.date)} — you must switch shifts instead.`
@@ -371,7 +398,7 @@ export function acceptOpenResponse(
   // The poster confirms warnings about the shift they'd take.
   const refusal = swapStepRefusal(db, schedule, myAssign, theirAssign, 'offerer', confirmedWarnings);
   if (refusal) return refusal;
-  const notifySettlement = executeSwap(db, schedule, myAssign, theirAssign, actor);
+  const settled = executeSwap(db, schedule, myAssign, theirAssign);
 
   trade.status = 'completed';
   trade.resolvedAt = new Date().toISOString();
@@ -381,7 +408,8 @@ export function acceptOpenResponse(
     if (r.userId !== responseUserId)
       notify(db, r.userId, `${actor.name}'s swap of ${slotLabel(db, trade.offered)} went to someone else.`, trade.id);
   }
-  notifySettlement();
+  // Everyone else whose settlement the swap changed is told; the poster acted.
+  notifySettlementChanges(db, schedule, settled, { actorId: actor.id, because: swapped(db, trade.fromUserId, resp.userId) });
   return ok(trade);
 }
 
@@ -406,13 +434,14 @@ export function acceptDirect(
   // confirmed theirs when sending the offer).
   const refusal = swapStepRefusal(db, schedule, fromAssign, toAssign, 'taker', confirmedWarnings);
   if (refusal) return refusal;
-  const notifySettlement = executeSwap(db, schedule, fromAssign, toAssign, actor);
+  const settled = executeSwap(db, schedule, fromAssign, toAssign);
 
   trade.status = 'completed';
   trade.resolvedAt = new Date().toISOString();
   touchSchedule(db, trade.scheduleId);
   notify(db, trade.fromUserId, `${actor.name} accepted your swap — you now work ${slotLabel(db, trade.requested!)} and they took your ${slotLabel(db, trade.offered)}.`, trade.id);
-  notifySettlement();
+  // Everyone else whose settlement the swap changed is told; the target acted.
+  notifySettlementChanges(db, schedule, settled, { actorId: actor.id, because: swapped(db, trade.fromUserId, trade.toUserId!) });
   return ok(trade);
 }
 
@@ -464,32 +493,14 @@ export function claimGiveaway(
   const refusal = refuseUnconfirmed(elig.warnings, confirmedWarnings);
   if (refusal) return refusal;
 
-  // Settle on the schedule as it would stand: the shift moves to the
-  // claimer, and the giver is charged a vacation day, dated on the shift's
-  // day, if the loss drops them below required. The whole schedule then
-  // re-settles (ADR 0004): the giver's election is trimmed if their extra
-  // days shrink, and the claimer loses any shortfall charge their new shift
-  // covers. Block when it would overdraw anyone's year, as a swap is: the
-  // giver's expires the giveaway (they can't afford it); anyone else's (an old
-  // schedule's stale election, trimmed now) is refused, leaving it open.
-  const giver = db.users.find((u) => u.id === trade.fromUserId)!;
-  const { needsDay } = giveaway(db, schedule, personOnSchedule(schedule, giver), trade.offered);
-  const after = {
-    ...schedule,
-    assignments: schedule.assignments.map((a) => (a === assign ? { ...a, userId: claimer.id } : a)),
-  };
-  const settled = settleSchedule(db, after, {
-    giveawayCharges: needsDay ? [{ userId: trade.fromUserId, date: trade.offered.date, cause: 'giveaway' }] : [],
-  });
-  if (settled.people[giver.id]?.overdrawnYears.length)
-    return expireAndRefuse(db, trade, `${giver.name} can no longer cover the vacation day it requires.`,
-      'The giver can no longer afford this giveaway — it has expired.');
-  const [overdraw] = overdrawWarnings(db, settled);
+  const { settled, giverOverdrawn, overdraw } = claimCheck(db, schedule, trade, claimer.id);
+  if (giverOverdrawn)
+    return expireAndRefuse(db, trade, `${userName(db, trade.fromUserId)} can no longer cover the vacation day it requires.`,
+      `${GIVER_CANT_AFFORD} — it has expired.`);
   if (overdraw) return refuse('invalid', overdraw.message);
-  schedule.vacationCharges = settled.vacationCharges;
-  if (schedule.extraElections) schedule.extraElections = settled.extraElections;
 
   assign.userId = claimer.id;
+  resettle(db, schedule, settled);
   refreshSchedule(db, schedule);
   trade.claimedBy = claimer.id;
   trade.status = 'completed';

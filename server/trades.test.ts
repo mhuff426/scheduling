@@ -219,6 +219,23 @@ const persists = (o: Outcome<unknown>) => !o.ok && o.refusal.persist === true;
   assert.strictEqual(vacationUsed(db, 'a'), 1);
 }
 
+// ---- an old schedule's stale shortfall charge doesn't spare the giver the
+// giveaway charge: the claim settles as settling the schedule does ----
+{
+  const db = mkDb(
+    [mkUser('a', 'Ann', { vacationDays: 5, requiredShifts: 2 }), mkUser('b', 'Ben')],
+    [A('a', '2099-01-15', 'day'), A('a', '2099-01-16', 'day')]
+  );
+  // Ann works what she owes, yet still carries a shortfall charge (no must-off day behind it).
+  db.schedules[0].vacationCharges = [{ userId: 'a', date: '2099-01-20', cause: 'shortfall' }];
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'giveaway', offered: { date: '2099-01-15', shiftTypeId: 'day' },
+  }));
+  value(claimGiveaway(db, as(db, 'b'), { tradeId: trade.id }));
+  assert.deepStrictEqual(db.schedules[0].vacationCharges, [{ userId: 'a', date: '2099-01-15', cause: 'giveaway' }],
+    'the stale charge goes and the giveaway charge covers the shift she gave up');
+}
+
 // ---- broke giver: posting blocked when a day would be needed and none remain ----
 {
   const db = mkDb(
@@ -244,6 +261,8 @@ const persists = (o: Outcome<unknown>) => !o.ok && o.refusal.persist === true;
   }));
   // another schedule in the same year eats a's last day before anyone claims
   db.schedules.push({ id: 'sch2', startDate: '2099-02-01', endDate: '2099-02-07', assignments: [], unfilled: [], vacationCharges: [{ userId: 'a', date: '2099-02-01', cause: 'shortfall' }] } as unknown as Schedule);
+  assert.deepStrictEqual(tradeOptions(db, 'sch1', 'b', TODAY).claim[trade.id],
+    { ok: false, reason: 'The giver can no longer afford this giveaway.', warnings: [] }, 'not offered as claimable');
   const r = claimGiveaway(db, as(db, 'b'), { tradeId: trade!.id });
   assert.strictEqual(reasonOf(r), 'conflict', 'unaffordable claim rejected');
   assert.strictEqual(trade!.status, 'expired');
@@ -448,6 +467,9 @@ const otherSchedule = (id: string, chargeDates: string[]) => ({
     { userId: 'c', date: '2099-03-01', cause: 'shortfall' }, { userId: 'c', date: '2099-03-02', cause: 'shortfall' },
   ] });
   const trade = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'giveaway', offered: { date: '2099-01-05', shiftTypeId: 'day' } }));
+  assert.deepStrictEqual(tradeOptions(db, 'sch1', 'b', TODAY).claim[trade.id], {
+    ok: false, reason: "This would overdraw Cy's 2099 vacation year: it takes back elected vacation days already used.", warnings: [],
+  }, 'not offered as claimable, as swap pickers leave out an overdrawing swap');
   const r = claimGiveaway(db, as(db, 'b'), { tradeId: trade.id });
   assert.strictEqual(reasonOf(r), 'invalid');
   assert.ok(msg(r).includes("This would overdraw Cy's 2099 vacation year"), msg(r));

@@ -221,72 +221,6 @@ export function shortfallCharges({ required, counting, fixed = [], mustOffDates,
   return charged;
 }
 
-export interface GiveawayResult {
-  // Losing the shift drops the giver below their required shifts, so
-  // claiming it charges them one vacation day, dated on the shift's day.
-  needsDay: boolean;
-  // The vacation year that day (and so the charge) belongs to.
-  chargeYear: number;
-  // The giver's extra days once the shift (and any vacation day) settles.
-  extraAfter: number;
-  // How much of the giver's extra-day election no longer fits in
-  // extraAfter: incentive days first, then the earlier vacation year's days
-  // as far as that year's balance can absorb, the rest from the later year.
-  electionCut: ExtraElection;
-  // The charge year's balance before the giveaway.
-  balanceBefore: number;
-  // Balance afterwards of every year the giveaway touches: the charge year
-  // when a day is needed, and every year the cut takes vacation days from.
-  // Untouched years are left out.
-  balancesAfter: Record<number, number>;
-  // Posting is refused only when a day is needed and the charge year has none
-  // left (the election cut isn't considered until claim time).
-  canPost: boolean;
-  // Claiming is refused when it would push any touched year below zero; an
-  // untouched year, however negative, doesn't block it.
-  canClaim: boolean;
-}
-
-// What giving `offered` away would do to the giver's settlement. Pure: the
-// caller applies the result. Standby shifts never count, so giving
-// one away never needs a day.
-export function giveaway(
-  data: { shiftTypes: ShiftType[]; schedules?: SettledYearSchedule[] },
-  schedule: SettledSchedule & SettledYearSchedule,
-  giver: SettledPerson & Pick<User, 'vacationDays'>,
-  offered: { date: string; shiftTypeId: string }
-): GiveawayResult {
-  const losesCount = isCountingShiftType(data.shiftTypes.find((s) => s.id === offered.shiftTypeId)) ? 1 : 0;
-  const counting = countingShifts(data, schedule, giver.id) - losesCount;
-  const charged = vacationCharged(schedule, giver.id);
-  const required = requiredShifts(giver);
-  const needsDay = counting + charged < required;
-  const chargeYear = vacationYearOf(offered.date);
-  const extraAfter = Math.max(0, counting + charged + (needsDay ? 1 : 0) - required);
-
-  // Balance of a year as the giveaway stands so far. Only years actually
-  // charged or cut land in balancesAfter — those alone gate the claim.
-  const balancesAfter: Record<number, number> = {};
-  const balanceNow = (y: number) => balancesAfter[y] ?? yearBalance(data, giver, y).balance;
-  const take = (y: number, n: number) => { balancesAfter[y] = balanceNow(y) - n; };
-  const balanceBefore = balanceNow(chargeYear);
-  if (needsDay) take(chargeYear, 1);
-
-  const electionCut = electionTrim(schedule.extraElections?.[giver.id], extraAfter, balanceNow);
-  for (const y of electedYears(electionCut)) take(y, electedVacationInYear(electionCut, y));
-
-  return {
-    needsDay,
-    chargeYear,
-    extraAfter,
-    electionCut,
-    balanceBefore,
-    balancesAfter,
-    canPost: !(needsDay && balanceBefore <= 0),
-    canClaim: Object.values(balancesAfter).every((b) => b >= 0),
-  };
-}
-
 // How much of an extra-day election no longer fits in `extra` extra days, in
 // the trim order: incentive days first, then the earlier vacation year's days
 // as far as that year's balance (before the trim) can absorb, the rest from
@@ -315,7 +249,7 @@ export function electionTrim(
   return { incentive, vacationByYear };
 }
 
-// The election left once a giveaway's election cut comes off it: the
+// The election left once a trim's cut (electionTrim) comes off it: the
 // incentive days and each year's elected vacation drop by the cut, and years
 // left with no days disappear. Pure: returns a new election.
 export function applyElectionCut(el: ExtraElection, cut: ExtraElection): ExtraElection {
@@ -369,6 +303,10 @@ export interface PersonSettlement {
   // passed in) and removes (shortfall charges no longer needed).
   chargesAdded: VacationCharge[];
   chargesRemoved: VacationCharge[];
+  // The shortfall the person's giveaway and legacy charges don't cover: what
+  // shortfall charges then cover, as far as unworked must-off days and year
+  // balances allow (the rest is an uncovered shortfall).
+  shortfallToCover: number;
   electionBefore: ExtraElection | undefined;
   electionAfter: ExtraElection | undefined;
   // Vacation years settling leaves below zero that it lowered: a trim took
@@ -391,6 +329,12 @@ type SettlingSchedule = SettledSchedule & SettledYearSchedule & {
   personValues?: Record<string, PersonValues>;
 };
 
+type SettlingData = {
+  shiftTypes: ShiftType[]; users: (SettledPerson & Pick<User, 'vacationDays'>)[];
+  timeOff: Pick<TimeOff, 'userId' | 'date' | 'type'>[];
+  schedules?: (SettledYearSchedule & { id?: string })[];
+};
+
 // Settles a whole schedule from its current assignments (ADR 0004): the one
 // settlement path. Everyone on the schedule (its included people, and
 // anyone holding a shift, a charge or an election on it) is settled through
@@ -402,11 +346,7 @@ type SettlingSchedule = SettledSchedule & SettledYearSchedule & {
 // whose assignments haven't changed gives back the same charges and
 // elections.
 export function settleSchedule(
-  data: {
-    shiftTypes: ShiftType[]; users: (SettledPerson & Pick<User, 'vacationDays'>)[];
-    timeOff: Pick<TimeOff, 'userId' | 'date' | 'type'>[];
-    schedules?: (SettledYearSchedule & { id?: string })[];
-  },
+  data: SettlingData,
   schedule: SettlingSchedule,
   { giveawayCharges = [] }: { giveawayCharges?: VacationCharge[] } = {}
 ): Settlement {
@@ -427,13 +367,16 @@ export function settleSchedule(
   const unsettled = { vacationCharges: fixedAll, extraElections: electionsBefore };
   const extraElections: Record<string, ExtraElection> = { ...electionsBefore };
   const shortfallDates = new Map<string, Set<string>>();
+  const toCover = new Map<string, number>();
   for (const user of people) {
     const person = personOnSchedule(schedule, user);
     const election = electionsBefore[user.id];
+    const required = requiredShifts(person);
+    const counting = countingShifts(data, schedule, user.id);
+    const fixed = fixedAll.filter((c) => c.userId === user.id).map((c) => c.date);
+    toCover.set(user.id, Math.max(0, required - counting - fixed.length));
     const { shortfallCharges: dates, electionCut } = settlePerson({
-      required: requiredShifts(person),
-      counting: countingShifts(data, schedule, user.id),
-      fixed: fixedAll.filter((c) => c.userId === user.id).map((c) => c.date),
+      required, counting, fixed,
       mustOffDates: mustOffInRange(data, user.id, schedule).map((t) => t.date),
       worked: (date) => schedule.assignments.some((a) => a.userId === user.id && a.date === date),
       election,
@@ -470,6 +413,7 @@ export function settleSchedule(
     report[user.id] = {
       chargesAdded: added.filter((c) => c.userId === user.id),
       chargesRemoved: removed.filter((c) => c.userId === user.id),
+      shortfallToCover: toCover.get(user.id)!,
       electionBefore: electionsBefore[user.id],
       electionAfter: extraElections[user.id],
       overdrawnYears: [...years].sort((a, b) => a - b)
@@ -477,6 +421,53 @@ export function settleSchedule(
     };
   }
   return { vacationCharges, extraElections, people: report };
+}
+
+export interface GiveawayCost {
+  // Losing the shift leaves the giver short once their giveaway and legacy
+  // charges count, so claiming it charges them one vacation day, dated on
+  // the shift's day. Standby shifts never count, so giving one away never
+  // needs a day.
+  needsDay: boolean;
+  // The vacation year that day (and so the charge) belongs to.
+  chargeYear: number;
+  // Posting is refused only when a day is needed and the charge year has none
+  // left (an election trim isn't considered until claim time).
+  canPost: boolean;
+  // The schedule settled as the claim settles it: the shift with the claimer
+  // (or with nobody, for a preview), plus the giveaway charge when a day is
+  // needed. The claim checks it for overdrawn years and stores it.
+  settlement: Settlement;
+}
+
+// What giving `offered` away costs its giver: a dry run of settleSchedule on
+// the schedule as the claim would leave it (ADR 0004), so the preview, the
+// posting check and the claim can't disagree. Pure.
+export function giveawayCost(
+  data: SettlingData, schedule: SettlingSchedule, giverId: string,
+  offered: { date: string; shiftTypeId: string }, claimerId?: string
+): GiveawayCost {
+  const isOffered = (a: Assignment) =>
+    a.userId === giverId && a.date === offered.date && a.shiftTypeId === offered.shiftTypeId;
+  const after = {
+    ...schedule,
+    assignments: claimerId
+      ? schedule.assignments.map((a) => (isOffered(a) ? { ...a, userId: claimerId } : a))
+      : schedule.assignments.filter((a) => !isOffered(a)),
+  };
+  const withoutCharge = settleSchedule(data, after);
+  const needsDay = isCountingShiftType(data.shiftTypes.find((s) => s.id === offered.shiftTypeId)) &&
+    (withoutCharge.people[giverId]?.shortfallToCover ?? 0) > 0;
+  const chargeYear = vacationYearOf(offered.date);
+  const giver = data.users.find((u) => u.id === giverId);
+  return {
+    needsDay,
+    chargeYear,
+    canPost: !needsDay || (!!giver && yearBalance(data, giver, chargeYear).balance > 0),
+    settlement: needsDay
+      ? settleSchedule(data, after, { giveawayCharges: [{ userId: giverId, date: offered.date, cause: 'giveaway' }] })
+      : withoutCharge,
+  };
 }
 
 // The schedule's settlement in today's shape, from data saved before charges
