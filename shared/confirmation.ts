@@ -6,7 +6,7 @@
 export const CONFIRM_WARNINGS_CODE = 'eligibility_warnings';
 
 export interface EligibilityWarning {
-  kind: 'must-off day' | 'shift maximum' | 'consecutive-night limit';
+  kind: 'must-off day' | 'shift maximum' | 'consecutive-night limit' | 'overdrawn year';
   message: string;
 }
 

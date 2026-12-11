@@ -3,7 +3,10 @@
 // Terms follow GLOSSARY.md, "Eligibility".
 
 import { addDaysLocal } from '../shared/blocks.js';
-import { isCountingShiftType, personOnSchedule, shiftMaximum, vacationYearOf, vacationYearsOf, yearBalance } from '../shared/settlement.js';
+import {
+  isCountingShiftType, personOnSchedule, settleSchedule, shiftMaximum, vacationYearOf, vacationYearsOf, yearBalance,
+  type Settlement,
+} from '../shared/settlement.js';
 import type { Assignment, Db, Schedule, ShiftType, Slot, User } from '../shared/types.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
 
@@ -300,4 +303,21 @@ export function scheduleEligibility(
     held: scheduleHeldShifts(schedule.assignments, person.id, shiftTypes, givingUp),
     facts: dbDayFacts(db, person, schedule),
   });
+}
+
+// Overdrawn years (GLOSSARY.md) a change to `schedule` would cause: a dry-run
+// settle of the schedule as it would stand with `assignments` (ADR 0004).
+// Admin reassign confirms these; trades are refused on them.
+export function overdrawnYearWarnings(db: Db, schedule: Schedule, assignments: Assignment[]): EligibilityWarning[] {
+  return overdrawWarnings(db, settleSchedule(db, { ...schedule, assignments }));
+}
+
+// A settlement's overdrawn years, one warning per person and year, naming
+// them: often the person giving a shift up, whose election is trimmed, rather
+// than the one taking it.
+export function overdrawWarnings(db: Pick<Db, 'users'>, { people }: Pick<Settlement, 'people'>): EligibilityWarning[] {
+  return db.users.flatMap((u) => (people[u.id]?.overdrawnYears ?? []).map((year) => ({
+    kind: 'overdrawn year' as const,
+    message: `This would overdraw ${u.name}'s ${year} vacation year: it takes back elected vacation days already used.`,
+  })));
 }

@@ -11,7 +11,9 @@ import { newId } from './db.js';
 import { bumpVersion, staleRefusal } from './staleness.js';
 import { generateSchedule, summarizeSchedule } from './scheduler.js';
 import { contractorSeats, contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
-import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
+import {
+  ADMIN_REASSIGN_POLICY, needsConfirmation, overdrawnYearWarnings, parseConfirmedWarnings, scheduleEligibility,
+} from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { selectableBlocks } from '../shared/blocks.js';
 import { schedulePersonValues, settleSchedule } from '../shared/settlement.js';
@@ -20,6 +22,7 @@ import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
   SeatHolder,
 } from '../shared/types.js';
+import type { EligibilityWarning } from '../shared/confirmation.js';
 
 // A BuildScheduleRequest as it comes off the wire: every part unchecked until
 // buildSchedule validates it.
@@ -251,7 +254,8 @@ export interface ReassignInput {
  * block; an unaffordable must-off day, the shift maximum and the
  * consecutive-night limit warn the admin, who confirms. A contractor shift
  * takes an optional name. Every move re-settles the whole schedule (ADR 0004)
- * and then re-summarizes its counts and warnings.
+ * and then re-summarizes its counts and warnings; a move that would overdraw
+ * anyone's vacation year warns the admin first, whoever takes the seat.
  */
 export function reassignShift(db: Db, { actor }: CommandContext, input: ReassignInput): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
@@ -289,13 +293,20 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
     take = () => contractorShifts.splice(contractorShifts.indexOf(c), 1);
   }
 
+  const confirming: EligibilityWarning[] = [];
   if (to.kind === 'person') {
     const person = db.users.find((u) => u.id === to.userId);
     if (!person) return refuse('not_found', 'Employee not found.');
     const r = scheduleEligibility(db, schedule, { date, shiftTypeId }, person, ADMIN_REASSIGN_POLICY, moving ? [moving] : []);
     if (!r.eligible) return refuse('invalid', r.reason);
-    if (needsConfirmation(r.warnings, confirmedWarnings)) return unconfirmed(r.warnings);
+    confirming.push(...r.warnings);
   }
+  // A move that would overdraw anyone's vacation year (most often the person
+  // giving the seat up, whose election is trimmed) warns the admin too.
+  const assignmentsAfter = schedule.assignments.filter((a) => a !== moving);
+  if (to.kind === 'person') assignmentsAfter.push({ date, shiftTypeId, userId: to.userId });
+  confirming.push(...overdrawnYearWarnings(db, schedule, assignmentsAfter));
+  if (needsConfirmation(confirming, confirmedWarnings)) return unconfirmed(confirming);
 
   if (moving && to.kind === 'person') {
     moving.userId = to.userId; // a person-to-person hand-over keeps its place
