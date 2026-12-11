@@ -726,11 +726,13 @@ export function generateSchedule(
       const belowReqA = countingShifts.get(a.id) < required.get(a.id) ? 0 : 1;
       const belowReqB = countingShifts.get(b.id) < required.get(b.id) ? 0 : 1;
       if (belowReqA !== belowReqB) return (belowReqA - belowReqB) * needDir;
-      // Charge-avoidance tiebreak: whoever has the least slack toward their
-      // own required shifts (tightest remaining runway) goes first — ties fall
-      // through to the tiers below, rotation remains the final decider.
+      // Charge-avoidance tiebreak: on counting slots whoever has the least
+      // slack toward their own required shifts (tightest remaining runway)
+      // goes first; on standby slots the most slack goes first, since they can
+      // best afford to lose the day. Ties fall through to the tiers below,
+      // rotation remains the final decider.
       const slackDiff = slackOf.get(a.id) - slackOf.get(b.id);
-      if (slackDiff !== 0) return slackDiff;
+      if (slackDiff !== 0) return slackDiff * needDir;
       // Charged shortfall first: among people still below required, whoever's
       // shortfall would be charged to vacation goes before whoever's would be
       // an uncovered shortfall. Counting slots only: standby fills no seat.

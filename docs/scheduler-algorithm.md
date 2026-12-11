@@ -110,7 +110,7 @@ The comment at the top of `scheduler.ts` lists the goals in a different order fr
 3. **Holiday fairness** on workable holidays.
 4. **Keep runs going** until they reach their minimum length.
 5. **Reach required shifts** (reversed for standby slots).
-6. **Charge avoidance:** whoever has the least slack goes first.
+6. **Charge avoidance:** whoever has the least slack goes first (reversed for standby slots).
 7. **Charged shortfall first:** among people below their required shifts, whoever's shortfall would be charged to vacation goes before whoever's would be an uncovered shortfall.
 8. **Run shape:** continue runs within their range, and rotate people off at the maximum.
 9. **Recovery days.**
@@ -189,7 +189,7 @@ For each slot, `fillSlot` takes every eligible person and sorts them. The first 
 | 3 | *Workable holidays only:* holidays worked this year | fewest |
 | 4 | Mid-run below `minRun` (grouped types) | the person continuing the run |
 | 5 | Below required shifts | below required first on counting slots; **at or above** required first on standby slots |
-| 6 | Slack | least slack |
+| 6 | Slack | least slack first on counting slots; **most** slack first on standby slots |
 | 7 | *Counting slots, both below required:* shortfall would be charged | the person whose shortfall would be charged (an unworked must-off day in a vacation year with balance left), before one whose would be uncovered |
 | 8 | Inside the run range (grouped types) | the person continuing the run |
 | 9 | At `maxRun` (grouped types) | anyone *not* at the cap |
@@ -278,7 +278,7 @@ The same function runs after admin reassigns.
 - **Preferences outrank required shifts in the greedy pass.** Claim is tier 1 and required shifts is tier 5. A person with no preference on a date beats someone below their required shifts who prefers that date off. The repair passes may later move shifts the other way.
 - **Your own risk of a charge overrides your own preferred-off day, never anyone else's.** Once someone has no slack left and could be charged, they can be scheduled on their own preferred-off day to save the charge. Before that, a must-off day doesn't weaken their preferred-off days at all: someone with no claim on the date works it instead.
 - **When seats run short, a shortfall that would be charged is filled before one that wouldn't.** Between two people below their required shifts with the same slack, the one whose shortfall would cost vacation gets the seat, and the other is left with an uncovered shortfall (fewer shifts, no charge). Repair doesn't undo this: it never takes a shift from someone below their required shifts.
-- **Standby slots go to people who don't need counting shifts.** On a standby slot, people at or above their required shifts go first, so people who still need counting shifts don't lose a day to standby. Standby duty rotates by who has held that standby type least.
+- **Standby slots go to people who don't need counting shifts.** On a standby slot, people at or above their required shifts go first, so people who still need counting shifts don't lose a day to standby. Among people on the same side of their required shifts, whoever has the most slack goes first, since they can best afford to lose the day. Standby duty rotates by who has held that standby type least.
 - **A shift maximum below required shifts lowers the required shifts.** The maximum always wins.
 - **Rescue chains may take a heavy asker's preferred-off day, or a demoted one,** to save someone else a charge. They never take a protected day.
 - **Holiday fairness is counted by calendar year of the block's start.** A block that crosses New Year counts its January holidays toward the start year.
@@ -304,8 +304,7 @@ Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/sc
 1. **The outlier cap and heavy-asker maths are duplicated.** `heavyAskers` copies `computeCaps`'s exclude-self mean and SD with a different multiplier, so the two can drift apart. *Decided: one helper for the roster figures, each keeping its own multiplier. [#95](https://github.com/mhuff426/scheduling/issues/95).*
 2. **Open shifts aren't retried after the greedy pass.** *Decided: one retry pass after the rescue chains and before settling, ranked by the greedy comparator, up to each person's shift maximum. [#96](https://github.com/mhuff426/scheduling/issues/96).*
 3. **"History" includes later blocks.** The comment says `db.schedules` "holds only prior schedules", but it holds every other saved schedule. A later block built first counts toward holiday seeding, and toward standing (which is ordered by `createdAt`, not block date). A Rebuild also gets a fresh `createdAt`, so it becomes the "newest" block for standing. *Decided: only earlier blocks shape holiday seeding and standing, ordered by block date; year balances still count every schedule. [#97](https://github.com/mhuff426/scheduling/issues/97).*
-4. **Slack isn't reversed for standby slots.** Tier 5 reverses the required-shifts need on standby slots, but tier 6 (least slack first) doesn't. When everyone eligible for a standby slot is below their required shifts, the person with the *least* runway to reach it gets the standby day. That is the opposite of what standby reservation intends. *Decided: most slack first on standby slots. [#98](https://github.com/mhuff426/scheduling/issues/98).*
-5. **Shortfall charges are only made at build time.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
+4. **Shortfall charges are only made at build time.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
 
 ### For the rest of #39
 
