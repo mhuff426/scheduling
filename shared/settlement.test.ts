@@ -3,6 +3,7 @@ import assert from 'assert';
 import {
   countingShifts, standbyLock, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
   vacationYearOf, vacationYearsOf, yearBalance, electedVacation, electedVacationInYear, electedYears, shortfallCharges, giveaway, applyElectionCut, migrateLegacySettlement,
+  settleSchedule,
 } from './settlement.js';
 import type { Assignment, Schedule, ShiftType, VacationCharge, VacationChargeCause } from './types.js';
 
@@ -318,6 +319,183 @@ const shiftTypes = [day, standby, evening];
   );
   assert.deepStrictEqual(applyElectionCut(el, { incentive: 0, vacationByYear: {} }), el, 'no cut -> unchanged');
   assert.deepStrictEqual(el, { vacationByYear: { 2026: 2, 2027: 1 }, incentive: 3 }, 'the original election is not mutated');
+}
+
+// ===== settling a schedule: the one settlement path (ADR 0004) =====
+// Schedule 1-31 Jan 2099, day shifts. Each test gives people, must-off days
+// (vacation time off), assignments and the schedule's current settlement.
+type SettleCase = {
+  users: { id: string; vacationDays?: number; requiredShifts?: number }[];
+  mustOff?: [string, string][]; // [userId, date]
+  assignments?: Assignment[];
+  vacationCharges?: VacationCharge[];
+  extraElections?: Schedule['extraElections'];
+  startDate?: string;
+  endDate?: string;
+  others?: object[]; // other schedules, for year balances
+};
+const settleCase = (c: SettleCase) => {
+  const schedule = {
+    id: 's1', startDate: c.startDate ?? '2099-01-01', endDate: c.endDate ?? '2099-01-31', userIds: null,
+    assignments: c.assignments ?? [], vacationCharges: c.vacationCharges, extraElections: c.extraElections,
+  };
+  const data = {
+    shiftTypes,
+    users: c.users.map((u) => ({ vacationDays: 10, requiredShifts: 0, ...u })),
+    timeOff: (c.mustOff ?? []).map(([userId, date], i) => ({ id: `t${i}`, userId, date, type: 'vacation' as const })),
+    schedules: [schedule, ...(c.others ?? [])],
+  };
+  return { schedule, data, settle: (opts?: Parameters<typeof settleSchedule>[2]) => settleSchedule(data, schedule, opts) };
+};
+const dates = (charges: VacationCharge[], uid: string) => charges.filter((c) => c.userId === uid).map((c) => `${c.date} ${c.cause}`);
+
+// ---- shortfall charges: earliest unworked must-off day first, reported per person
+{
+  const { settle } = settleCase({
+    users: [{ id: 'a', requiredShifts: 3 }, { id: 'b', requiredShifts: 1 }],
+    mustOff: [['a', '2099-01-12'], ['a', '2099-01-10'], ['a', '2099-01-11'], ['b', '2099-01-05']],
+    assignments: [A('a', '2099-01-02', 'day'), A('a', '2099-01-11', 'day'), A('b', '2099-01-03', 'day')],
+  });
+  const r = settle();
+  assert.deepStrictEqual(dates(r.vacationCharges, 'a'), ['2099-01-10 shortfall'],
+    '1 short: the earliest must-off day; the worked 11th is skipped');
+  assert.deepStrictEqual(dates(r.vacationCharges, 'b'), [], 'b is at required shifts');
+  assert.deepStrictEqual(r.people.a.chargesAdded, [C('a', '2099-01-10')]);
+  assert.deepStrictEqual(r.people.a.chargesRemoved, []);
+  assert.deepStrictEqual(r.people.b, { chargesAdded: [], chargesRemoved: [], electionBefore: undefined, electionAfter: undefined, overdrawnYears: [] });
+}
+
+// ---- giveaway and legacy charges are kept and count first; their days are never charged again
+{
+  // a: 2 required, no shifts, must-off 5th and 6th.
+  const mustOff: [string, string][] = [['a', '2099-01-05'], ['a', '2099-01-06']];
+  const legacy = settleCase({ users: [{ id: 'a', requiredShifts: 2 }], mustOff, vacationCharges: [C('a', '2099-01-01', 'legacy')] }).settle();
+  assert.deepStrictEqual(dates(legacy.vacationCharges, 'a'), ['2099-01-01 legacy', '2099-01-05 shortfall'],
+    'one legacy charge covers one of the 2 shifts short: one shortfall charge');
+  const covered = settleCase({ users: [{ id: 'a', requiredShifts: 1 }], mustOff, vacationCharges: [C('a', '2099-01-01', 'legacy')] }).settle();
+  assert.deepStrictEqual(dates(covered.vacationCharges, 'a'), ['2099-01-01 legacy'], 'one legacy charge, one shift short: no shortfall charge');
+  const onMustOff = settleCase({ users: [{ id: 'a', requiredShifts: 2 }], mustOff, vacationCharges: [C('a', '2099-01-05', 'giveaway')] }).settle();
+  assert.deepStrictEqual(dates(onMustOff.vacationCharges, 'a'), ['2099-01-05 giveaway', '2099-01-06 shortfall'],
+    'the must-off 5th already carries a giveaway charge: never charged again');
+  assert.deepStrictEqual(onMustOff.people.a.chargesRemoved, [], 'fixed charges are never removed');
+  // Fixed charges beyond what the shortfall needs stay too.
+  const extra = settleCase({ users: [{ id: 'a', requiredShifts: 0 }], vacationCharges: [C('a', '2099-01-03', 'giveaway'), C('a', '2099-01-01', 'legacy')] }).settle();
+  assert.deepStrictEqual(dates(extra.vacationCharges, 'a'), ['2099-01-03 giveaway', '2099-01-01 legacy']);
+}
+
+// ---- shortfall charges are recomputed: a now-worked must-off day loses its charge, which moves to a later one
+{
+  const { settle } = settleCase({
+    users: [{ id: 'a', requiredShifts: 2 }],
+    mustOff: [['a', '2099-01-05'], ['a', '2099-01-06'], ['a', '2099-01-07']],
+    assignments: [A('a', '2099-01-05', 'day')], // reassigned onto the charged 5th
+    vacationCharges: [C('a', '2099-01-05')],
+  });
+  const r = settle();
+  assert.deepStrictEqual(dates(r.vacationCharges, 'a'), ['2099-01-06 shortfall'], 'still 1 short: the next unworked must-off day');
+  assert.deepStrictEqual(r.people.a.chargesRemoved, [C('a', '2099-01-05')]);
+  assert.deepStrictEqual(r.people.a.chargesAdded, [C('a', '2099-01-06')]);
+  // At required shifts, a shortfall charge goes altogether.
+  const met = settleCase({
+    users: [{ id: 'a', requiredShifts: 1 }], mustOff: [['a', '2099-01-06']],
+    assignments: [A('a', '2099-01-02', 'day')], vacationCharges: [C('a', '2099-01-06')],
+  }).settle();
+  assert.deepStrictEqual(met.vacationCharges, []);
+  assert.deepStrictEqual(met.people.a.chargesRemoved, [C('a', '2099-01-06')]);
+}
+
+// ---- the balance leaves out this schedule's own shortfall charges, but counts other schedules'
+{
+  // Allowance 1; this schedule already charges the 5th. Re-settling may charge it again.
+  const own = settleCase({
+    users: [{ id: 'a', requiredShifts: 1, vacationDays: 1 }], mustOff: [['a', '2099-01-05']], vacationCharges: [C('a', '2099-01-05')],
+  }).settle();
+  assert.deepStrictEqual(dates(own.vacationCharges, 'a'), ['2099-01-05 shortfall'], 'its own charge is not double-counted');
+  // Another schedule has used the one day of 2099: nothing left to charge.
+  const spent = settleCase({
+    users: [{ id: 'a', requiredShifts: 1, vacationDays: 1 }], mustOff: [['a', '2099-01-05']],
+    others: [{ id: 's2', vacationCharges: [C('a', '2099-03-01')] }],
+  }).settle();
+  assert.deepStrictEqual(spent.vacationCharges, [], 'uncovered shortfall');
+}
+
+// ---- elections are trimmed in the giveaway order when extra days fall below what was elected
+{
+  // a holds 3, required 1: 2 extra days, elected 2099: 1 + incentive 2 = 3.
+  const r = settleCase({
+    users: [{ id: 'a', requiredShifts: 1 }],
+    assignments: ['02', '03', '04'].map((d) => A('a', `2099-01-${d}`, 'day')),
+    extraElections: { a: { vacationByYear: { 2099: 1 }, incentive: 2 } },
+  }).settle();
+  assert.deepStrictEqual(r.extraElections.a, { vacationByYear: { 2099: 1 }, incentive: 1 }, 'incentive first');
+  assert.deepStrictEqual(r.people.a.electionBefore, { vacationByYear: { 2099: 1 }, incentive: 2 });
+  assert.deepStrictEqual(r.people.a.electionAfter, { vacationByYear: { 2099: 1 }, incentive: 1 });
+  assert.deepStrictEqual(r.people.a.overdrawnYears, []);
+  // Short: the election trims to nothing before any shortfall charge, and the
+  // charge is limited by the balance after the trim.
+  const short = settleCase({
+    users: [{ id: 'a', requiredShifts: 3, vacationDays: 0 }], mustOff: [['a', '2099-01-20']],
+    assignments: [A('a', '2099-01-02', 'day'), A('a', '2099-01-03', 'day')],
+    extraElections: { a: { vacationByYear: { 2099: 1 }, incentive: 0 } },
+  }).settle();
+  assert.deepStrictEqual(short.extraElections.a, { vacationByYear: {}, incentive: 0 });
+  assert.deepStrictEqual(short.vacationCharges, [], 'the trimmed day was the only balance: uncovered shortfall');
+  assert.deepStrictEqual(short.people.a.overdrawnYears, []);
+}
+
+// ---- across New Year: the earlier year gives what its balance allows, the rest from the later year
+{
+  // 28 Dec 2099 - 10 Jan 2100. a holds 2, required 0: 2 extra; elected 2099: 2, 2100: 2 -> cut 2.
+  // 2099: allowance 0 + 2 elected - 1 charged elsewhere = 1 left.
+  const r = settleCase({
+    startDate: '2099-12-28', endDate: '2100-01-10', users: [{ id: 'a', vacationDays: 0 }],
+    assignments: [A('a', '2099-12-29', 'day'), A('a', '2100-01-05', 'day')],
+    extraElections: { a: { vacationByYear: { 2099: 2, 2100: 2 }, incentive: 0 } },
+    others: [{ id: 's2', vacationCharges: [C('a', '2099-06-01')] }],
+  }).settle();
+  assert.deepStrictEqual(r.extraElections.a, { vacationByYear: { 2099: 1, 2100: 1 }, incentive: 0 });
+  assert.deepStrictEqual(r.people.a.overdrawnYears, [], '2099 lands on 0, 2100 on 1');
+}
+
+// ---- a trim that pushes a year below zero is an overdrawn year; an untouched negative year isn't
+{
+  // a holds 1, required 1: 0 extra, elected 2099: 1 already used elsewhere (allowance 0).
+  const r = settleCase({
+    users: [{ id: 'a', requiredShifts: 1, vacationDays: 0 }, { id: 'b', vacationDays: 0 }],
+    assignments: [A('a', '2099-01-02', 'day')],
+    extraElections: { a: { vacationByYear: { 2099: 1 }, incentive: 0 } },
+    others: [{ id: 's2', vacationCharges: [C('a', '2099-06-01'), C('b', '2099-06-01')] }],
+  }).settle();
+  assert.deepStrictEqual(r.extraElections.a, { vacationByYear: {}, incentive: 0 });
+  assert.deepStrictEqual(r.people.a.overdrawnYears, [2099]);
+  assert.deepStrictEqual(r.people.b.overdrawnYears, [], "b's 2099 is at -1, but settling didn't lower it");
+  // A giveaway charge passed in counts as added, and can overdraw too.
+  const g = settleCase({ users: [{ id: 'a', requiredShifts: 1, vacationDays: 0 }] })
+    .settle({ giveawayCharges: [C('a', '2099-01-09', 'giveaway')] });
+  assert.deepStrictEqual(g.vacationCharges, [C('a', '2099-01-09', 'giveaway')]);
+  assert.deepStrictEqual(g.people.a.chargesAdded, [C('a', '2099-01-09', 'giveaway')]);
+  assert.deepStrictEqual(g.people.a.overdrawnYears, [2099]);
+}
+
+// ---- settling an unchanged schedule gives back the same charges and elections
+{
+  const c: SettleCase = {
+    users: [{ id: 'a', requiredShifts: 4, vacationDays: 2 }, { id: 'b', requiredShifts: 1 }],
+    mustOff: [['a', '2099-01-07'], ['a', '2099-01-05'], ['a', '2099-01-06']],
+    assignments: [A('a', '2099-01-02', 'day'), A('b', '2099-01-02', 'evening'), A('b', '2099-01-03', 'day')],
+    vacationCharges: [C('a', '2099-01-20', 'giveaway')],
+    extraElections: { b: { vacationByYear: { 2099: 1 }, incentive: 0 } },
+  };
+  const first = settleCase(c).settle();
+  assert.deepStrictEqual(dates(first.vacationCharges, 'a'), ['2099-01-20 giveaway', '2099-01-05 shortfall'],
+    '3 short, 1 covered by the giveaway charge; the balance (2 - 1) allows one more');
+  const again = settleCase({ ...c, vacationCharges: first.vacationCharges, extraElections: first.extraElections }).settle();
+  assert.deepStrictEqual(again.vacationCharges, first.vacationCharges);
+  assert.deepStrictEqual(again.extraElections, first.extraElections);
+  for (const uid of ['a', 'b']) {
+    assert.deepStrictEqual(again.people[uid].chargesAdded, [], `nothing added for ${uid}`);
+    assert.deepStrictEqual(again.people[uid].chargesRemoved, [], `nothing removed for ${uid}`);
+  }
 }
 
 // ---- migration: legacy per-schedule counts become dated charges and start-year elections; no year balance changes

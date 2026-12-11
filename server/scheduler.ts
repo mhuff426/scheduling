@@ -14,11 +14,11 @@ import { addDaysLocal } from '../shared/blocks.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
 import { contractorShiftsOf, includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
 import {
-  isCountingShiftType, personOnSchedule, requiredShifts, shortfall, vacationCharged,
-  vacationYearsOf, yearBalance, shortfallCharges,
+  isCountingShiftType, mustOffInRange, personOnSchedule, requiredShifts, shortfall, vacationCharged,
+  vacationYearsOf, yearBalance, settlePerson, settleSchedule,
 } from '../shared/settlement.js';
 import type {
-  Assignment, ContractorShift, Db, PersonValues, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User, VacationCharge,
+  Assignment, ContractorShift, Db, PersonValues, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User,
 } from '../shared/types.js';
 import {
   checkEligibility, dbDayFacts, GENERATOR_POLICY, indexedHeldShifts, isAway, isOvernight, isSchedulableDay,
@@ -271,22 +271,17 @@ export function preferenceClaims(db: Db, { startDate, endDate, userIds }: { star
   return claims;
 }
 
-// Must-have-off entries a user filed inside the block.
-export function mustOffInRange(db: Db, userId: string, { startDate, endDate }: { startDate: string; endDate: string }) {
-  return db.timeOff.filter(
-    (t) =>
-      t.userId === userId &&
-      t.type === 'vacation' &&
-      t.date >= startDate &&
-      t.date <= endDate
-  );
-}
+// Must-have-off entries a user filed inside the block (the rule lives with
+// settlement, which charges shortfalls on them).
+export { mustOffInRange };
 
-// The generator's charge-risk model: one charge calculation, read live from
-// the schedule as it is built. Each person's shortfall against their required
-// shifts is covered by the must-off days they haven't worked (see
-// shortfallCharges), so mid-build it predicts the charges and once the build
-// is done it settles them: prediction and settlement can't disagree.
+// The generator's charge-risk model: the shared settlement's per-person step
+// (settlePerson), read live from the schedule as it is built. Each person's
+// shortfall against their required shifts is covered by the must-off days
+// they haven't worked, so mid-build it predicts the charges the final settle
+// (settleSchedule, the same step) will make: prediction and settlement can't
+// disagree. A schedule being built has no giveaway or legacy charges and no
+// elections yet.
 export function chargeModel({ required, counting, mustOffDates, worked, yearBalance }: {
   required: (uid: string) => number;
   counting: (uid: string) => number;
@@ -296,13 +291,14 @@ export function chargeModel({ required, counting, mustOffDates, worked, yearBala
 }) {
   // `override` asks the same question about a different shortfall.
   const shortfallChargesOf = (uid: string, override: { required?: number; counting?: number } = {}) =>
-    shortfallCharges({
+    settlePerson({
       required: override.required ?? required(uid),
       counting: override.counting ?? counting(uid),
+      fixed: [],
       mustOffDates: mustOffDates(uid),
       worked: (date) => worked(uid, date),
       yearBalance: yearBalance(uid),
-    });
+    }).shortfallCharges;
   return {
     // Vacation days the person would be charged if the schedule ended now.
     predictedCharge: (uid: string) => shortfallChargesOf(uid).length,
@@ -311,9 +307,6 @@ export function chargeModel({ required, counting, mustOffDates, worked, yearBala
     // the same calculation, asked about a one-shift shortfall. False means
     // any shortfall they end with is an uncovered shortfall.
     couldBeCharged: (uid: string) => shortfallChargesOf(uid, { required: 1, counting: 0 }).length > 0,
-    // The shortfall charges for these people, each dated on its day.
-    settle: (uids: string[]): VacationCharge[] =>
-      uids.flatMap((uid) => shortfallChargesOf(uid).map((date) => ({ userId: uid, date, cause: 'shortfall' as const }))),
   };
 }
 
@@ -576,20 +569,19 @@ export function generateSchedule(
   // --- Charge-risk model -----------------------------------------------
   // Predicts vacation charges as generation proceeds, so the greedy fill and
   // repair pass can steer toward AVOIDABLE-charge-free outcomes without
-  // touching the settlement itself (below) — predictedCharge and the final
-  // settle step are the same chargeModel, reading the live counting shifts
-  // and held dates, so "predicted" and "actual" never disagree.
+  // touching the settlement itself (below) — predictedCharge is the final
+  // settle's own per-person step, reading the live counting shifts and held
+  // dates, so "predicted" and "actual" never disagree.
   const employeeById = gmap<User>(employees.map((u) => [u.id, u]));
   const heavy = heavyAskers(db, range);
 
-  const charges = chargeModel({
+  const { predictedCharge, couldBeCharged } = chargeModel({
     required: (uid) => required.get(uid),
     counting: (uid) => countingShifts.get(uid),
     mustOffDates: (uid) => mustOffDates.get(uid),
     worked: (uid, date) => heldByDate.get(uid).has(date),
     yearBalance: yearBalanceOf,
   });
-  const { predictedCharge, couldBeCharged } = charges;
 
   // Date-level approximation of "could this person legally work something
   // between fromDate and the end of the block" — the coarse hard gates that
@@ -1054,20 +1046,23 @@ export function generateSchedule(
   // their required shifts.
   for (const slot of unfilled.splice(0)) fillSlot(slot);
 
-  // Settle vacation: shortfall against the person's required shifts is
+  // Settle vacation through the shared settlement (settleSchedule, the one
+  // settlement path): shortfall against the person's required shifts is
   // covered by vacation charges on the must-off days that caused it, earliest
   // first, each dated on its day and limited by that day's vacation-year
   // balance (never negative). A must-off day the person ended up working
   // (possible once their must-off days were unaffordable) didn't
   // cause any shortfall, so it is never charged — otherwise the charge could
   // land in a different vacation year from the day actually taken off.
-  // Same calculation as the charge-risk model's prediction.
-  const vacationCharges: VacationCharge[] = charges.settle(employees.map((u) => u.id));
-
+  // Giveaway and legacy charges would count first, but a schedule being built
+  // has none (a Rebuild discards the old one's). Same step as the charge-risk
+  // model's prediction.
   const draft: ScheduleDraft = {
     startDate, endDate, userIds: userIds ?? db.users.map((u) => u.id), shiftTypeIds, personValues, contractorShifts,
-    assignments, unfilled, vacationCharges,
+    assignments, unfilled,
   };
+  const { vacationCharges } = settleSchedule(db, draft);
+  draft.vacationCharges = vacationCharges;
   const { counts: finalCounts, warnings } = summarizeSchedule(db, draft);
 
   return {

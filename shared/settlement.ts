@@ -4,7 +4,7 @@
 // can't drift apart. Each function takes only the slice of state it reads, so
 // the browser's per-tab data satisfies it.
 
-import type { Assignment, ExtraElection, PersonValues, ShiftType, User, VacationCharge } from './types.js';
+import type { Assignment, ExtraElection, PersonValues, ShiftType, TimeOff, User, VacationCharge } from './types.js';
 
 // The one counting rule: a shift counts toward required shifts and the shift
 // maximum when its shift type exists and isn't standby. Shifts of a deleted
@@ -195,18 +195,22 @@ export function yearBalance(
 // first, one per shortfall shift, skipping a day once its vacation year's
 // balance (floored at zero) is used up. Each vacation year's balance is its
 // own limit. A worked must-off day (possible once it was unaffordable) caused
-// no shortfall, so it is never charged. Whatever is left of the shortfall
+// no shortfall, so it is never charged. Fixed charges (giveaway and legacy,
+// by date) count toward the required shifts first, and a day already
+// carrying one is never charged again. Whatever is left of the shortfall
 // once this runs out is an uncovered shortfall.
-export function shortfallCharges({ required, counting, mustOffDates, worked, yearBalance }: {
-  required: number; counting: number; mustOffDates: string[];
+export function shortfallCharges({ required, counting, fixed = [], mustOffDates, worked, yearBalance }: {
+  required: number; counting: number; fixed?: string[]; mustOffDates: string[];
   worked: (date: string) => boolean; yearBalance: (year: number) => number;
 }): string[] {
-  let short = Math.max(0, required - counting);
+  let short = Math.max(0, required - counting - fixed.length);
   const left = new Map<number, number>();
   const charged: string[] = [];
+  const taken = new Set(fixed);
   for (const date of [...mustOffDates].sort()) {
     if (short <= 0) break;
-    if (worked(date)) continue;
+    if (worked(date) || taken.has(date)) continue;
+    taken.add(date);
     const year = vacationYearOf(date);
     if (!left.has(year)) left.set(year, Math.max(0, yearBalance(year)));
     if (left.get(year)! <= 0) continue;
@@ -268,36 +272,47 @@ export function giveaway(
   const balanceBefore = balanceNow(chargeYear);
   if (needsDay) take(chargeYear, 1);
 
-  const el = schedule.extraElections?.[giver.id];
-  const over = Math.max(0, electedVacation(el) + (el?.incentive || 0) - extraAfter);
-  const incentiveCut = Math.min(over, el?.incentive || 0);
-  const vacationByYear: Record<number, number> = {};
-  let rest = over - incentiveCut;
-  const years = electedYears(el);
-  const cut = (y: number, n: number) => {
-    if (n <= 0) return;
-    vacationByYear[y] = (vacationByYear[y] || 0) + n;
-    take(y, n);
-    rest -= n;
-  };
-  // Earlier years first, each only as far as its balance can absorb (days
-  // already used from it can't be taken back)...
-  for (const y of years.slice(0, -1)) cut(y, Math.min(rest, electedVacationInYear(el, y), Math.max(0, balanceNow(y))));
-  // ...then the rest from the later year, and anything still left from
-  // whichever years have elected days remaining (overdrawing them, which
-  // blocks the claim).
-  for (const y of [...years].reverse()) cut(y, Math.min(rest, electedVacationInYear(el, y) - (vacationByYear[y] || 0)));
+  const electionCut = electionTrim(schedule.extraElections?.[giver.id], extraAfter, balanceNow);
+  for (const y of electedYears(electionCut)) take(y, electedVacationInYear(electionCut, y));
 
   return {
     needsDay,
     chargeYear,
     extraAfter,
-    electionCut: { incentive: incentiveCut, vacationByYear },
+    electionCut,
     balanceBefore,
     balancesAfter,
     canPost: !(needsDay && balanceBefore <= 0),
     canClaim: Object.values(balancesAfter).every((b) => b >= 0),
   };
+}
+
+// How much of an extra-day election no longer fits in `extra` extra days, in
+// the trim order: incentive days first, then the earlier vacation year's days
+// as far as that year's balance (before the trim) can absorb, the rest from
+// the later year — and anything still left from whichever years have elected
+// days remaining, overdrawing them. No election, or one that fits, cuts
+// nothing.
+export function electionTrim(
+  el: ExtraElection | undefined, extra: number, balance: (year: number) => number
+): ExtraElection {
+  const over = Math.max(0, electedVacation(el) + (el?.incentive || 0) - extra);
+  const incentive = Math.min(over, el?.incentive || 0);
+  const vacationByYear: Record<number, number> = {};
+  let rest = over - incentive;
+  const years = electedYears(el);
+  const cut = (y: number, n: number) => {
+    if (n <= 0) return;
+    vacationByYear[y] = (vacationByYear[y] || 0) + n;
+    rest -= n;
+  };
+  // Earlier years first, each only as far as its balance can absorb (days
+  // already used from it can't be taken back)...
+  for (const y of years.slice(0, -1)) cut(y, Math.min(rest, electedVacationInYear(el, y), Math.max(0, balance(y))));
+  // ...then the rest from the later year, and anything still left from
+  // whichever years have elected days remaining.
+  for (const y of [...years].reverse()) cut(y, Math.min(rest, electedVacationInYear(el, y) - (vacationByYear[y] || 0)));
+  return { incentive, vacationByYear };
 }
 
 // The election left once a giveaway's election cut comes off it: the
@@ -310,6 +325,158 @@ export function applyElectionCut(el: ExtraElection, cut: ExtraElection): ExtraEl
     if (left > 0) vacationByYear[y] = left;
   }
   return { vacationByYear, incentive: el.incentive - cut.incentive };
+}
+
+// Must-have-off entries a person filed inside a schedule's dates: the days a
+// shortfall charge can land on.
+export function mustOffInRange<T extends Pick<TimeOff, 'userId' | 'date' | 'type'>>(
+  data: { timeOff: T[] }, userId: string, { startDate, endDate }: { startDate: string; endDate: string }
+): T[] {
+  return data.timeOff.filter((t) => t.userId === userId && t.type === 'vacation' && t.date >= startDate && t.date <= endDate);
+}
+
+const isFixedCharge = (c: VacationCharge) => c.cause !== 'shortfall';
+
+// One person's settlement on one schedule, from their standing on it: the
+// step every settlement goes through (the generator calls it directly, with
+// its live mid-build state, to predict charges). Fixed charges (giveaway and
+// legacy) are kept and count toward required shifts first. When the extra
+// days left are fewer than elected, the election is trimmed in the trim
+// order (electionTrim). Then the shortfall is charged from scratch on
+// unworked must-off days (shortfallCharges), against each year's balance
+// after the trim. `yearBalance` is the person's balance across every
+// schedule, leaving out this schedule's shortfall charges. Trimming happens
+// only when the person isn't short, and a short person charges only once
+// the election is trimmed to nothing, so neither step feeds the other.
+export function settlePerson({ required, counting, fixed, mustOffDates, worked, election, yearBalance }: {
+  required: number; counting: number; fixed: string[]; mustOffDates: string[];
+  worked: (date: string) => boolean; election?: ExtraElection; yearBalance: (year: number) => number;
+}): { shortfallCharges: string[]; electionCut: ExtraElection } {
+  const electionCut = electionTrim(election, Math.max(0, counting + fixed.length - required), yearBalance);
+  return {
+    electionCut,
+    shortfallCharges: shortfallCharges({
+      required, counting, fixed, mustOffDates, worked,
+      yearBalance: (y) => yearBalance(y) - electedVacationInYear(electionCut, y),
+    }),
+  };
+}
+
+// What settling a schedule did to one person, for the callers that confirm,
+// refuse or notify on it.
+export interface PersonSettlement {
+  // Charges settling adds (new shortfall charges, and any giveaway charges
+  // passed in) and removes (shortfall charges no longer needed).
+  chargesAdded: VacationCharge[];
+  chargesRemoved: VacationCharge[];
+  electionBefore: ExtraElection | undefined;
+  electionAfter: ExtraElection | undefined;
+  // Vacation years settling leaves below zero that it lowered: a trim took
+  // back elected days already used, or a giveaway charge took a day there
+  // wasn't. A year that was already negative and didn't go lower isn't one.
+  overdrawnYears: number[];
+}
+
+export interface Settlement {
+  // The schedule's charges and elections once settled. Pure: the caller
+  // stores them.
+  vacationCharges: VacationCharge[];
+  extraElections: Record<string, ExtraElection>;
+  // Every person settled, keyed by user id.
+  people: Record<string, PersonSettlement>;
+}
+
+type SettlingSchedule = SettledSchedule & SettledYearSchedule & {
+  id?: string; startDate: string; endDate: string; userIds?: string[] | null;
+  personValues?: Record<string, PersonValues>;
+};
+
+// Settles a whole schedule from its current assignments (ADR 0004): the one
+// settlement path. Everyone on the schedule (its included people, and
+// anyone holding a shift, a charge or an election on it) is settled through
+// settlePerson. Giveaway and legacy charges stay as they are; shortfall
+// charges are recomputed, keeping the ones still needed. `giveawayCharges`
+// are new fixed charges to add first (a claimed giveaway). `data.schedules`
+// may or may not hold this schedule (a build's draft isn't saved yet): it is
+// left out and the schedule as passed counts instead. Settling a schedule
+// whose assignments haven't changed gives back the same charges and
+// elections.
+export function settleSchedule(
+  data: {
+    shiftTypes: ShiftType[]; users: (SettledPerson & Pick<User, 'vacationDays'>)[];
+    timeOff: Pick<TimeOff, 'userId' | 'date' | 'type'>[];
+    schedules?: (SettledYearSchedule & { id?: string })[];
+  },
+  schedule: SettlingSchedule,
+  { giveawayCharges = [] }: { giveawayCharges?: VacationCharge[] } = {}
+): Settlement {
+  const others = (data.schedules || []).filter((s) => s !== schedule && !(schedule.id && s.id === schedule.id));
+  const before = schedule.vacationCharges || [];
+  const fixedAll = [...before.filter(isFixedCharge), ...giveawayCharges];
+  const electionsBefore = schedule.extraElections || {};
+  const onSchedule = new Set([
+    ...schedule.assignments.map((a) => a.userId),
+    ...[...before, ...giveawayCharges].map((c) => c.userId),
+    ...Object.keys(electionsBefore),
+  ]);
+  const included = (id: string) => !Array.isArray(schedule.userIds) || schedule.userIds.includes(id) || onSchedule.has(id);
+  const people = data.users.filter((u) => included(u.id));
+
+  // Shortfall charges are left out of every balance this schedule settles
+  // against; its fixed charges and elections stay in.
+  const unsettled = { vacationCharges: fixedAll, extraElections: electionsBefore };
+  const extraElections: Record<string, ExtraElection> = { ...electionsBefore };
+  const shortfallDates = new Map<string, Set<string>>();
+  for (const user of people) {
+    const person = personOnSchedule(schedule, user);
+    const election = electionsBefore[user.id];
+    const { shortfallCharges: dates, electionCut } = settlePerson({
+      required: requiredShifts(person),
+      counting: countingShifts(data, schedule, user.id),
+      fixed: fixedAll.filter((c) => c.userId === user.id).map((c) => c.date),
+      mustOffDates: mustOffInRange(data, user.id, schedule).map((t) => t.date),
+      worked: (date) => schedule.assignments.some((a) => a.userId === user.id && a.date === date),
+      election,
+      yearBalance: (y) => yearBalance({ schedules: [...others, unsettled] }, user, y).balance,
+    });
+    shortfallDates.set(user.id, new Set(dates));
+    if (election && electionCut.incentive + electedVacation(electionCut) > 0)
+      extraElections[user.id] = applyElectionCut(election, electionCut);
+  }
+
+  // Unchanged charges keep their places; new ones go at the end.
+  const vacationCharges: VacationCharge[] = [];
+  const removed: VacationCharge[] = [];
+  for (const c of before) {
+    const still = shortfallDates.get(c.userId);
+    if (isFixedCharge(c) || !still) vacationCharges.push(c);
+    else if (still.delete(c.date)) vacationCharges.push(c);
+    else removed.push(c);
+  }
+  const added: VacationCharge[] = [...giveawayCharges];
+  for (const user of people)
+    for (const date of shortfallDates.get(user.id)!) added.push({ userId: user.id, date, cause: 'shortfall' });
+  vacationCharges.push(...added);
+
+  const settled = { vacationCharges, extraElections };
+  const report: Record<string, PersonSettlement> = {};
+  for (const user of people) {
+    const years = new Set([
+      ...vacationYearsOf(schedule),
+      ...[...before, ...vacationCharges].filter((c) => c.userId === user.id).map((c) => vacationYearOf(c.date)),
+      ...electedYears(electionsBefore[user.id]),
+    ]);
+    const balance = (s: SettledYearSchedule, y: number) => yearBalance({ schedules: [...others, s] }, user, y).balance;
+    report[user.id] = {
+      chargesAdded: added.filter((c) => c.userId === user.id),
+      chargesRemoved: removed.filter((c) => c.userId === user.id),
+      electionBefore: electionsBefore[user.id],
+      electionAfter: extraElections[user.id],
+      overdrawnYears: [...years].sort((a, b) => a - b)
+        .filter((y) => balance(settled, y) < 0 && balance(settled, y) < balance(schedule, y)),
+    };
+  }
+  return { vacationCharges, extraElections, people: report };
 }
 
 // The schedule's settlement in today's shape, from data saved before charges

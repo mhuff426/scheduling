@@ -24,8 +24,8 @@ import { needsConfirmation, scheduleEligibility, TRADE_POLICY } from './eligibil
 import type { EligibilityWarning } from '../shared/confirmation.js';
 import { ok, refuse, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import {
-  applyElectionCut, electedVacation, electedVacationInYear, electedYears, extraDays, giveaway, vacationYearOf,
-  personOnSchedule, vacationYearsOf, yearBalance,
+  electedVacation, electedVacationInYear, electedYears, extraDays, giveaway, vacationYearOf,
+  personOnSchedule, settleSchedule, vacationYearsOf, yearBalance,
 } from '../shared/settlement.js';
 import type {
   Assignment, ClaimOption, Db, ExtraElection, Schedule, Slot, SwapOption, SwapPartner, Trade, TradeOptions,
@@ -452,21 +452,26 @@ export function claimGiveaway(
   const refusal = refuseUnconfirmed(elig.warnings, confirmedWarnings);
   if (refusal) return refusal;
 
-  // Settle the giver's side before transferring: charge a vacation day if the
-  // loss drops them below required, and trim their extra-day election if
-  // their extra shrinks (incentive first). Block when either step would push
-  // their year's balance negative.
+  // Settle on the schedule as it would stand: the shift moves to the
+  // claimer, and the giver is charged a vacation day, dated on the shift's
+  // day, if the loss drops them below required. The whole schedule then
+  // re-settles (ADR 0004): the giver's election is trimmed if their extra
+  // days shrink, and the claimer loses any shortfall charge their new shift
+  // covers. Block when it would overdraw one of the giver's years.
   const giver = db.users.find((u) => u.id === trade.fromUserId)!;
-  const settled = giveaway(db, schedule, personOnSchedule(schedule, giver), trade.offered);
-  if (!settled.canClaim)
+  const { needsDay } = giveaway(db, schedule, personOnSchedule(schedule, giver), trade.offered);
+  const after = {
+    ...schedule,
+    assignments: schedule.assignments.map((a) => (a === assign ? { ...a, userId: claimer.id } : a)),
+  };
+  const settled = settleSchedule(db, after, {
+    giveawayCharges: needsDay ? [{ userId: trade.fromUserId, date: trade.offered.date, cause: 'giveaway' }] : [],
+  });
+  if (settled.people[giver.id]?.overdrawnYears.length)
     return expireAndRefuse(db, trade, `${giver.name} can no longer cover the vacation day it requires.`,
       'The giver can no longer afford this giveaway — it has expired.');
-  if (settled.needsDay) {
-    schedule.vacationCharges ??= [];
-    schedule.vacationCharges.push({ userId: trade.fromUserId, date: trade.offered.date, cause: 'giveaway' });
-  }
-  const el = schedule.extraElections?.[trade.fromUserId];
-  if (el) schedule.extraElections![trade.fromUserId] = applyElectionCut(el, settled.electionCut);
+  schedule.vacationCharges = settled.vacationCharges;
+  if (schedule.extraElections) schedule.extraElections = settled.extraElections;
 
   assign.userId = claimer.id;
   refreshSchedule(db, schedule);

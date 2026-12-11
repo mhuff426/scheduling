@@ -307,6 +307,26 @@ const persists = (o: Outcome<unknown>) => !o.ok && o.refusal.persist === true;
   assert.deepStrictEqual(db.schedules[0].extraElections!.a, { vacationByYear: {}, incentive: 0 }, 'election trimmed to her 0 extra days');
 }
 
+// ---- a claimed giveaway re-settles the whole schedule: a short claimer loses
+// the shortfall charge their new shift covers; no new notifications ----
+{
+  const db = mkDb(
+    [mkUser('a', 'Ann', { requiredShifts: 0 }), mkUser('b', 'Ben', { requiredShifts: 1 })],
+    [A('a', '2099-01-15', 'day')],
+    [{ id: 't1', userId: 'b', date: '2099-01-20', type: 'vacation' }]
+  );
+  // Ben was a shift short, charged on his must-off 20th.
+  db.schedules[0].vacationCharges = [{ userId: 'b', date: '2099-01-20', cause: 'shortfall' }];
+  const trade = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'giveaway', offered: { date: '2099-01-15', shiftTypeId: 'day' },
+  }));
+  const notesBefore = db.notifications.length;
+  value(claimGiveaway(db, as(db, 'b'), { tradeId: trade!.id }));
+  assert.deepStrictEqual(db.schedules[0].vacationCharges, [], "the claimed shift brings Ben to required: his charge goes");
+  assert.strictEqual(vacationUsed(db, 'b'), 0);
+  assert.deepStrictEqual(db.notifications.slice(notesBefore).map((n) => n.userId), ['a'], "only the giver's claim notice");
+}
+
 // ===== a schedule spanning New Year (28 Dec 2099 - 10 Jan 2100) =====
 const spanning = (users: User[], assignments: Assignment[]) => {
   const db = mkDb(users, assignments);
