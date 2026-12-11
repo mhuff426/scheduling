@@ -1532,6 +1532,73 @@ const mkHeavyRescueDb = () => {
   );
 }
 
+// ---- a must-off day with slack left doesn't cost your preferred-off claim
+{
+  // 7-day block, one daily slot. A (required 3, balance 10) is must-off day 1
+  // and prefers day 2 off; B (required 3) asks for nothing. On day 2 A has 6
+  // schedulable days left for 3 shifts — plenty of slack — so A isn't at risk
+  // of a charge yet and keeps the claim: B, with no claim, works day 2. A
+  // still reaches 3 later in the block, uncharged.
+  const db = mkDb(
+    [mkUser('a', 'A', { requiredShifts: 3 }), mkUser('b', 'B', { requiredShifts: 3 })],
+    [day],
+    [oMust('a', 1), oPref('a', 2)]
+  );
+  const r = generateSchedule(db, { startDate: O(1), endDate: O(7) });
+  assert.ok(
+    r.assignments.some((x) => x.userId === 'b' && x.date === O(2)),
+    `B, with no claim, works A's preferred-off day: ${JSON.stringify(r.assignments)}`
+  );
+  assert.ok(r.counts['a'] >= 3, `A still reaches required, got ${r.counts['a']}`);
+  assert.deepStrictEqual(chargedBy(r), {}, 'nobody is charged');
+}
+
+// No-slack fixture: 4-day block, one daily slot. A (required 2) can work only
+// days 2-3 (day 1 is the variant's must-off or away day, day 4 away) and
+// prefers day 3 off. C (required 2) is away day 2; D (required 1) is away
+// days 1-3. On day 3 A has 1 schedulable day for 1 shift still needed: no
+// slack. If C takes day 3 instead, repair can't give it back: C is then at
+// required, and C's only replacement is D's day 4, which leaves D with nothing.
+const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
+  const db = mkDb(
+    [mkUser('a', 'A', { requiredShifts: 2 }),
+     mkUser('c', 'C', { requiredShifts: 2 }),
+     mkUser('d', 'D', { requiredShifts: 1 })],
+    [day],
+    [oPref('a', 3), ...(aDay1 === 'must-off' ? [oMust('a', 1)] : [])]
+  );
+  if (aDay1 === 'away') db.awayTime.push({ id: 'aw-a1', userId: 'a', start: O(1), end: O(1) });
+  db.awayTime.push({ id: 'aw-a4', userId: 'a', start: O(4), end: O(4) });
+  db.awayTime.push({ id: 'aw-c', userId: 'c', start: O(2), end: O(2) });
+  db.awayTime.push({ id: 'aw-d', userId: 'd', start: O(1), end: O(3) });
+  return db;
+};
+
+// ---- no slack left and could be charged: you work your own preferred-off day
+{
+  // A's day 1 is an unworked must-off day with balance left, so a shortfall
+  // would be charged. A works day 3 in the greedy pass and is never charged.
+  const r = generateSchedule(mkNoSlackDb('must-off'), { startDate: O(1), endDate: O(4) });
+  assert.ok(
+    r.assignments.some((x) => x.userId === 'a' && x.date === O(3)),
+    `A works its own preferred-off day to save the charge: ${JSON.stringify(r.assignments)}`
+  );
+  assert.strictEqual(chargedBy(r)['a'], undefined, `A is not charged: ${JSON.stringify(chargedBy(r))}`);
+}
+
+// ---- no slack left but nothing to charge: your preferred-off claim stands
+{
+  // Same, but A's day 1 is away time, not a must-off day: a shortfall would
+  // be uncovered, not charged, so A isn't at risk of a charge and keeps the
+  // claim. C, with no claim, works day 3.
+  const r = generateSchedule(mkNoSlackDb('away'), { startDate: O(1), endDate: O(4) });
+  assert.ok(
+    r.assignments.some((x) => x.userId === 'c' && x.date === O(3)),
+    `C, with no claim, works A's preferred-off day: ${JSON.stringify(r.assignments)}`
+  );
+  assert.deepStrictEqual(chargedBy(r), {}, 'nothing to charge');
+}
+
 // ---- settlement numerics are unchanged by the rework (unavoidable charge)
 {
   // Replicates the classic settlement shape (see the June fixtures above):

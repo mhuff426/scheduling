@@ -50,8 +50,8 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 |---|---|
 | **Slot** | One seat to fill: a date and a shift type. A shift needing 3 people on a day is 3 slots. |
 | **Claim** | The claim strength of a person on one date: 0 for no preference, otherwise the strength of their preferred-off or unaffordable must-off day. Code: `claimOf`. |
-| **Effective claim** | A person's claim, set to 0 when they are themselves at risk of a vacation charge. Code: `effectiveClaim`. |
-| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 9) uses, so the prediction and the settled charges can't disagree. Code: `predictedCharge` (via `shortfallChargesOf`), `atRiskNow`. |
+| **Effective claim** | A person's claim, set to 0 when they are themselves at risk of a vacation charge: no slack left, and a shortfall could be charged. Code: `effectiveClaim`, `atRiskNow`. |
+| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 9) uses, so the prediction and the settled charges can't disagree. Code: `predictedCharge` (via `shortfallChargesOf`), and `couldBeCharged`, which asks the same calculation whether one shift of shortfall would be charged. |
 | **Slack** | How many schedulable days a person has left, from this date to the end of the block, beyond what they still need to reach their required shifts. Lower slack means more urgent. |
 | **Run urgency** | How a day's slots are ordered before they are filled: runs below their minimum first, ungrouped shift types last. |
 | **Single-hop repair** | Moving one counting shift directly from someone above their required shifts to someone below theirs. Code: `trySingleHop`. |
@@ -203,7 +203,7 @@ For each slot, `fillSlot` takes every eligible person and sorts them. The first 
 
 The winner gets the slot and the rotation cursor moves on one. If no one is eligible, the slot goes to `unfilled`.
 
-**Effective claim:** a person's claim counts as 0 when `atRiskNow` (they have must-off days, a balance that could be charged, and fewer counting shifts than they're required to have) **and** `predictedCharge > 0`. Their own predicted charge overrides their own preference, but never anyone else's.
+**Effective claim:** a person's claim counts as 0 only when `atRiskNow`: they have **no slack left** (raw slack ≤ 0, so the schedulable days left from this date are no more than the counting shifts they still need to reach required) **and** they **could be charged** (`couldBeCharged`, the same test as tier 7: a must-off day they haven't worked, in a vacation year with balance left). Until then a missed day can still be made up later in the block, so their preferred-off days keep their full claim. Their own risk of a charge overrides their own preference, but never anyone else's. This test is for the greedy pass only; the repair passes use the real `predictedCharge` from actual counts.
 
 **Slack** = schedulable days left from this date − counting shifts still needed to reach required shifts, floored at 0. Because of the floor, someone who can no longer reach their required shifts doesn't keep winning slots away from people who still can.
 
@@ -224,7 +224,7 @@ and moves the best one.
 
 ### 8. Rescue chains
 
-These only run after single-hop repair has finished. Each round takes everyone still `atRiskNow` with `predictedCharge > 0`, worst first, and calls `tryRescue`:
+These only run after single-hop repair has finished. Each round takes everyone still with `predictedCharge > 0`, worst first, and calls `tryRescue`:
 
 - **Candidates:** any counting shift held by someone else, not on a protected day and not already used in this chain. They are sorted run-boundary first, then donor with the most counting shifts, and the first **8** the receiver is eligible for are tried.
 - The shift is moved. If the donor is still at or above their **full required shifts**, the move is accepted.
@@ -276,7 +276,7 @@ The same function runs after admin reassigns.
 
 - **Must-off days cost vacation only when they cause a shortfall.** The generator aims everyone at their required shifts, so someone with 2 affordable must-off days who can be given enough work elsewhere in the block is charged nothing. They are charged only for a shortfall left at the end, and only on must-off days they didn't work.
 - **Preferences outrank required shifts in the greedy pass.** Claim is tier 1 and required shifts is tier 5. A person with no preference on a date beats someone below their required shifts who prefers that date off. The repair passes may later move shifts the other way.
-- **Your own predicted charge overrides your own preferred-off day, never anyone else's.** Someone at risk of a charge can be scheduled on their own preferred-off day to save the charge.
+- **Your own risk of a charge overrides your own preferred-off day, never anyone else's.** Once someone has no slack left and could be charged, they can be scheduled on their own preferred-off day to save the charge. Before that, a must-off day doesn't weaken their preferred-off days at all: someone with no claim on the date works it instead.
 - **When seats run short, a shortfall that would be charged is filled before one that wouldn't.** Between two people below their required shifts with the same slack, the one whose shortfall would cost vacation gets the seat, and the other is left with an uncovered shortfall (fewer shifts, no charge). Repair doesn't undo this: it never takes a shift from someone below their required shifts.
 - **Standby slots go to people who don't need counting shifts.** On a standby slot, people at or above their required shifts go first, so people who still need counting shifts don't lose a day to standby. Standby duty rotates by who has held that standby type least.
 - **A shift maximum below required shifts lowers the required shifts.** The maximum always wins.

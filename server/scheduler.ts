@@ -15,7 +15,7 @@ import { holidayDatesInRange } from '../shared/holidays.js';
 import { contractorShiftsOf, includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
 import {
   isCountingShiftType, personOnSchedule, shiftMaximum, requiredShifts, shortfall, vacationCharged,
-  vacationYearOf, vacationYearsOf, yearBalance, shortfallCharges,
+  vacationYearsOf, yearBalance, shortfallCharges,
 } from '../shared/settlement.js';
 import type {
   Assignment, ContractorShift, Db, PersonValues, PreferenceStats, ScheduleDraft, ShiftType, Slot, TimeOff, User, VacationCharge,
@@ -535,12 +535,6 @@ export function generateSchedule(
   // days, so "predicted" and "actual" never disagree.
   const employeeById = gmap<User>(employees.map((u) => [u.id, u]));
   const heavy = heavyAskers(db, range);
-  const mustOffCount = gmap<number>(employees.map((u) => [u.id, mustOffDates.get(u.id).length]));
-  // Whether a person has any vacation left in a year one of their must-off
-  // days falls in — i.e. whether a shortfall could charge them at all.
-  const canBeCharged = gmap<boolean>(employees.map((u) => [
-    u.id, mustOffDates.get(u.id).some((d) => yearBalanceOf(u.id)(vacationYearOf(d)) > 0),
-  ]));
 
   // The one charge calculation: the person's shortfall against their full
   // required shifts, covered by the must-off days they haven't worked. Live:
@@ -567,8 +561,6 @@ export function generateSchedule(
       worked: (date) => heldByDate.get(uid).has(date),
       yearBalance: yearBalanceOf(uid),
     }).length > 0;
-  const atRiskNow = (uid: string) =>
-    mustOffCount.get(uid) > 0 && canBeCharged.get(uid) && countingShifts.get(uid) < required.get(uid);
 
   // Date-level approximation of "could this person legally work something
   // between fromDate and the end of the block" — the coarse hard gates that
@@ -606,16 +598,24 @@ export function generateSchedule(
   // regardless of which specific days they missed). Flooring lets "tighter
   // first" mean "most urgent among those who can still be saved," rather than
   // "most hopeless wins."
-  const slack = (uid: string, date: string) =>
-    Math.max(0, schedulableRemaining(uid, date) - Math.max(0, required.get(uid) - countingShifts.get(uid)));
+  const rawSlack = (uid: string, date: string) =>
+    schedulableRemaining(uid, date) - Math.max(0, required.get(uid) - countingShifts.get(uid));
+  const slack = (uid: string, date: string) => Math.max(0, rawSlack(uid, date));
 
-  // A person's own predicted charge outranks their own preference — never
+  // At risk of a charge, during the greedy pass: no slack left (the
+  // schedulable days from `date` on are no more than the counting shifts
+  // still needed) and a shortfall could be charged. Before that, a missed day
+  // can still be made up later in the block. The repair passes use the real
+  // predictedCharge instead.
+  const atRiskNow = (uid: string, date: string) => rawSlack(uid, date) <= 0 && couldBeCharged(uid);
+
+  // A person's own risk of a charge outranks their own preference — never
   // anyone else's. Used ONLY in the greedy comparator's tier-1 claim check;
   // `claimOf` itself (donation sorting, unaffordable must-off claims, etc.) is
   // untouched.
   const effectiveClaim = (uid: string, date: string) => {
     const c = claimOf(uid, date);
-    if (c > 0 && atRiskNow(uid) && predictedCharge(uid) > 0) return 0;
+    if (c > 0 && atRiskNow(uid, date)) return 0;
     return c;
   };
 
@@ -697,9 +697,9 @@ export function generateSchedule(
     const slackOf = gmap<number>(candidates.map((u) => [u.id, slack(u.id, slot.date)]));
     candidates.sort((a, b) => {
       const A = sig.get(a.id), B = sig.get(b.id);
-      // A person's own predicted vacation charge outranks their own
-      // preference (effectiveClaim zeroes their claim in that case only) —
-      // this never affects anyone else's claim.
+      // A person's own risk of a vacation charge outranks their own
+      // preference (effectiveClaim zeroes their claim once they have no
+      // slack left and could be charged) — never anyone else's claim.
       const claimA = effectiveClaim(a.id, slot.date);
       const claimB = effectiveClaim(b.id, slot.date);
       if (claimA !== claimB) return claimA - claimB;
@@ -1003,7 +1003,7 @@ export function generateSchedule(
       return (standings[b.id] ?? 1) - (standings[a.id] ?? 1);
     });
     for (const u of atRisk) {
-      if (atRiskNow(u.id) && predictedCharge(u.id) > 0) {
+      if (predictedCharge(u.id) > 0) {
         const before = totalPredictedCharge();
         if (tryRescue(u, 0, new Set()) && totalPredictedCharge() < before) {
           rescueProgressed = true;
