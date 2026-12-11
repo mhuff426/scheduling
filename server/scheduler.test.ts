@@ -5,7 +5,7 @@ import {
   generateSchedule,
   computeCaps, preferenceStandings, DEMOTED_CLAIM,
   isGrouped, runBounds, effectiveMaximums,
-  recoveryNeed, effectiveMinimums,
+  recoveryNeed,
   heavyAskers, HEAVY_ASKER_STDDEV, summarizeSchedule,
 } from './scheduler.js';
 import {
@@ -625,15 +625,17 @@ assert.strictEqual(recoveryNeed(9), 2);
     { id: 'm2', userId: 'a', date: '2026-12-31', type: 'vacation' },
     { id: 'm3', userId: 'a', date: '2027-01-01', type: 'vacation' },
     { id: 'mb', userId: 'b', date: '2026-12-30', type: 'vacation' }, // b is hard-off the 30th
+    { id: 'mb2', userId: 'b', date: '2027-01-01', type: 'vacation' }, // ...and the 1st
   ];
   // 2 must-offs in 2026 against a 1-day 2026 balance, and 1 in 2027 with
   // 2027's day already spent -> every one of a's goes soft.
   // a starts on the 30th, so at most 4 of their 5 required are workable and
   // they're scheduled over every downgraded day: still 1 short, but no day
   // they took off caused it, so nothing is charged (it warns instead).
+  // (b, who needs only the 29th, can't cover a's days on the 30th or 1st.)
   const db = mkDb([
     mkUser('a', 'A', { vacationDays: 1, requiredShifts: 5, startDate: '2026-12-30' }),
-    mkUser('b', 'B', { requiredShifts: 2 }),
+    mkUser('b', 'B', { requiredShifts: 1 }),
   ], [day], timeOff);
   db.schedules.push({
     id: 'prior', startDate: '2027-02-01', endDate: '2027-02-14', createdAt: '', userIds: ['a'],
@@ -764,25 +766,16 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.deepStrictEqual(chargedBy(r), {}, 'no charge once the clamped floor is met');
 }
 
-// ---- (6) effectiveMaximums / effectiveMinimums
+// ---- (6) effectiveMaximums
 {
   const db = mkDb(
     [mkUser('a', 'A', { maxShiftsOverride: 4, requiredShifts: 3 }),
      mkUser('b', 'B', { maxShiftsOverride: null, requiredShifts: 2 })],
-    [day],
-    [{ id: 'm1', userId: 'a', date: '2026-06-02', type: 'vacation' }]
+    [day]
   );
   const maxs = effectiveMaximums(db);
   assert.strictEqual(maxs.get('a'), 4, 'set override returns the number');
   assert.strictEqual(maxs.get('b'), Infinity, 'blank/null override returns Infinity');
-
-  const mins = effectiveMinimums(db, { startDate: '2026-06-01', endDate: '2026-06-07' }, new Set());
-  assert.strictEqual(mins.get('a'), 2, "A's required 3 minus 1 must-off day = 2");
-  assert.strictEqual(mins.get('b'), 2, "B's required 2 with no must-offs = 2");
-
-  // Downgraded (soft) must-off days don't reduce required.
-  const minsSoft = effectiveMinimums(db, { startDate: '2026-06-01', endDate: '2026-06-07' }, new Set(['a|2026-06-02']));
-  assert.strictEqual(minsSoft.get('a'), 3, 'a soft must-off day does not subtract');
 }
 
 // ---- (8) regression: desiredShifts is no longer consulted
@@ -798,6 +791,66 @@ assert.strictEqual(recoveryNeed(9), 2);
     !r.warnings.some((w) => w.startsWith('A has') || w.includes('requested')),
     `desiredShifts must not create any floor/target warning: ${JSON.stringify(r.warnings)}`
   );
+}
+
+// ===== the generator aims everyone at their required shifts (#91) =====
+
+// ---- affordable must-off days don't lower the aim when there's work to give
+{
+  // 28 days, one daily shift, 28 required shifts between them. A requires 14
+  // and has 2 affordable must-off days, with 26 other days to work: A is aimed
+  // at 14, not 12, so the must-off days cause no shortfall and cost nothing.
+  const db = mkDb(
+    [mkUser('a', 'A', { requiredShifts: 14 }), mkUser('b', 'B', { requiredShifts: 5 }), mkUser('c', 'C', { requiredShifts: 9 })],
+    [day],
+    [
+      { id: 'm1', userId: 'a', date: '2026-06-20', type: 'vacation' },
+      { id: 'm2', userId: 'a', date: '2026-06-25', type: 'vacation' },
+    ]
+  );
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-28' });
+  assert.strictEqual(r.counts['a'], 14, `A works all 14 required shifts, got ${r.counts['a']}`);
+  assert.deepStrictEqual(chargedBy(r), {}, 'nobody is charged');
+  assert.deepStrictEqual([r.counts['b'], r.counts['c']], [5, 9], 'B and C work their required shifts');
+}
+
+// ---- single-hop repair never takes a shift from someone at their required shifts
+{
+  // D requires 3 and has an affordable must-off day on the 4th. R requires 2,
+  // starts on the 3rd and prefers the 3rd off, so the greedy pass gives D the
+  // 1st-3rd and R the 4th. R is then 1 short, and D's day 3 is the only shift
+  // R could take. D is at exactly 3, so D keeps it: R's shortfall stays
+  // uncovered rather than costing D a vacation day.
+  const db = mkDb(
+    [mkUser('d', 'D', { requiredShifts: 3 }), mkUser('r', 'R', { requiredShifts: 2, startDate: '2026-06-03' })],
+    [day],
+    [
+      { id: 'm1', userId: 'd', date: '2026-06-04', type: 'vacation' },
+      { id: 'p1', userId: 'r', date: '2026-06-03', type: 'preferred' },
+    ]
+  );
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
+  const holder = (date: string) => r.assignments.find((x) => x.date === date)?.userId;
+  assert.strictEqual(holder('2026-06-03'), 'd', 'D keeps the 3rd');
+  assert.strictEqual(r.counts['d'], 3, `D stays at required, got ${r.counts['d']}`);
+  assert.deepStrictEqual(chargedBy(r), {}, 'D is not charged');
+  assert.ok(r.warnings.some((w) => w.startsWith('R has 1 of 2')), `R's shortfall warns instead: ${JSON.stringify(r.warnings)}`);
+}
+
+// ---- standby slots go first to people at or above their required shifts
+{
+  // P requires 1 and has an affordable must-off day on the 2nd; Q requires
+  // nothing. P is first in the roster, so on an exact tie P would win the
+  // standby on the 1st. But P still needs a counting shift, so P is reserved.
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
+  const db = mkDb(
+    [mkUser('p', 'P', { requiredShifts: 1 }), mkUser('q', 'Q', { requiredShifts: 0 })],
+    [standby],
+    [{ id: 'm1', userId: 'p', date: '2026-06-02', type: 'vacation' }]
+  );
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-02' });
+  const first = r.assignments.find((x) => x.date === '2026-06-01');
+  assert.strictEqual(first?.userId, 'q', `Q, already at required, takes the standby: ${JSON.stringify(r.assignments)}`);
 }
 
 // ===== start date & away time (new feature) =====
@@ -1291,12 +1344,12 @@ const mkQuietRoster = () => {
   // 5-day block, one daily slot. D (required 3, must-off day 5, balance 5) can
   // work days 1-4; A (required 3, must-off days 1-2, balance 5) can work days
   // 3-5. Five slots cannot cover six owed shifts, so exactly one person ends
-  // short. Greedy: D takes days 1-2 alone, A (under its reduced minimum) wins
-  // day 3, D wins day 4 on tighter slack (its last schedulable day), A works
-  // day 5 -> A is short 1. The only rescue would pull day 4 from D, leaving D
-  // at 2 of 3 with a must-off and balance of its own — a brand-new charge. The
-  // chain must decline: D stays whole and uncharged; A keeps the single
-  // competition-forced charge.
+  // short. Greedy (both aimed at 3): D takes days 1-2 alone, A wins day 3 on
+  // tighter slack, day 4 is a 0-slack tie that A wins on fewer shifts, A works
+  // day 5 -> A is whole and D is short 1. The only rescue for D would pull day
+  // 3 or 4 from A, leaving A at 2 of 3 with a must-off and balance of its own
+  // — a brand-new charge. The chain must decline: A stays whole and
+  // uncharged; D keeps the single competition-forced charge.
   const db = mkDb(
     [mkUser('a', 'A', { requiredShifts: 3, vacationDays: 5 }),
      mkUser('d', 'D', { requiredShifts: 3, vacationDays: 5 })],
@@ -1304,32 +1357,32 @@ const mkQuietRoster = () => {
     [oMust('a', 1), oMust('a', 2), oMust('d', 5)]
   );
   const r = generateSchedule(db, { startDate: O(1), endDate: O(5) });
-  assert.strictEqual(r.counts['d'], 3, `donor D must keep its full required count, got ${r.counts['d']}`);
-  assert.strictEqual(chargedBy(r)['d'], undefined, 'a rescue must never charge a previously-whole donor');
-  assert.deepStrictEqual(chargedBy(r), { a: 1 }, `only A's competitive charge remains: ${JSON.stringify(chargedBy(r))}`);
+  assert.strictEqual(r.counts['a'], 3, `whole A must keep its full required count, got ${r.counts['a']}`);
+  assert.strictEqual(chargedBy(r)['a'], undefined, 'a rescue must never charge a previously-whole donor');
+  assert.deepStrictEqual(chargedBy(r), { d: 1 }, `only D's competitive charge remains: ${JSON.stringify(chargedBy(r))}`);
   assert.strictEqual(r.unfilled.length, 0, 'full coverage');
 }
 
 // ---- modest protection: the charge REMAINS rather than override a protected day
 {
-  // 6-day block, one daily slot. A (required 3, balance 9) is must-off days
-  // 1-2 and away day 6 -> schedulable only days 3-5. B (required 1) is away
-  // days 1-4 and prefers day 6 off; C (required 3) also prefers day 6 off.
-  // Each asks once, so neither is heavy — C's claim on day 6 is a protected
-  // modest preference (and so is B's).
-  //   Greedy: C alone covers days 1-2, wins day 4 while under its minimum of
-  //   3, B takes day 5 (its only... actually its first schedulable day it can
-  //   win) and day 6 resolves the B/C claim tie by load -> A ends with 2 of 3.
-  //   A's three schedulable days hold one slot each and C still owes 3 total,
-  //   so completing A forces someone onto the protected day 6 beyond the slot
-  //   B already holds — every rescue permutation dead-ends on the protected
-  //   claim. Per the ladder (modest preferred-off > charge avoidance) the
-  //   charge must survive and C must keep its preferred day off.
+  // 6-day block, one daily slot of a shift worked in runs of exactly 3. A
+  // (required 3, balance 9) is must-off days 1-2 and away day 6 -> schedulable
+  // only days 3-5. B (required 1) is away days 1-4 and prefers day 6 off; C
+  // (required 3) also prefers day 6 off. Each asks once, so neither is heavy —
+  // C's claim on day 6 is a protected modest preference (and so is B's).
+  //   Greedy: C alone starts a run on days 1-2 and must finish it on day 3,
+  //   A works days 4-5, and day 6 goes to B (below required) -> A ends with
+  //   2 of 3. Completing A means taking day 3 from C, and C (then 2 of 3) can
+  //   only be made whole on day 6, which B already holds on a protected day —
+  //   every rescue permutation dead-ends on the protected claim. Per the
+  //   ladder (modest preferred-off > charge avoidance) the charge must survive
+  //   and C must keep its preferred day off.
+  const runOf3: ShiftType = { ...day, minRun: 3, maxRun: 3 };
   const db = mkDb(
     [mkUser('a', 'A', { requiredShifts: 3, vacationDays: 9 }),
      mkUser('b', 'B', { requiredShifts: 1 }),
      mkUser('c', 'C', { requiredShifts: 3 })],
-    [day],
+    [runOf3],
     [oMust('a', 1), oMust('a', 2), oPref('b', 6), oPref('c', 6)]
   );
   db.awayTime.push({ id: 'aw-a', userId: 'a', start: O(6), end: O(6) });

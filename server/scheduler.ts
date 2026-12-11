@@ -267,24 +267,6 @@ export function mustOffInRange(db: Db, userId: string, { startDate, endDate }: {
   );
 }
 
-// Required shifts left to fill in this block, for scheduler-internal
-// pressure: each person's required shifts reduced by the must-off days inside
-// the range they can afford.
-// Unaffordable must-off days in `unaffordable` (keyed `userId|date`) don't
-// reduce anything — the person might still work them.
-export function effectiveMinimums(
-  db: Db, { startDate, endDate }: { startDate: string; endDate: string }, unaffordable: Set<string> = new Set(),
-  people: Pick<User, 'id' | 'requiredShifts'>[] = db.users
-): Map<string, number> {
-  const mins = new Map<string, number>();
-  for (const u of people) {
-    const offDays = mustOffInRange(db, u.id, { startDate, endDate })
-      .filter((t) => !unaffordable.has(`${u.id}|${t.date}`)).length;
-    mins.set(u.id, Math.max(0, (Number(u.requiredShifts) || 0) - offDays));
-  }
-  return mins;
-}
-
 // Per-user shift ceiling: the per-employee maxShiftsOverride if set, else
 // unlimited. (An override of 0/blank means "no override", not "no shifts" —
 // exclude someone from the block for that.)
@@ -414,7 +396,7 @@ export function generateSchedule(
   }
 ) {
   // Each person as this schedule sees them: required shifts and shift maximum
-  // are the schedule's, so every read below (targets, eligibility, charges)
+  // are the schedule's, so every read below (what they need, eligibility, charges)
   // uses them.
   const employees = includedUsers(db, { userIds }).map((u) => personOnSchedule({ personValues }, u));
   const shiftById = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
@@ -467,14 +449,11 @@ export function generateSchedule(
   for (const key of unaffordable) claims.set(key, STRONG_CLAIM);
   const claimOf = (userId: string, date: string) => claims.get(`${userId}|${date}`) ?? 0;
 
-  const effMin = effectiveMinimums(db, { startDate, endDate }, unaffordable, employees) as unknown as Get<number>;
-  const effMax = effectiveMaximums(db, employees) as unknown as Get<number>;
-  // A ceiling below the floor wins: the cap is hard, the minimum is a goal.
-  for (const u of employees) {
-    effMin.set(u.id, Math.min(effMin.get(u.id), effMax.get(u.id)));
-  }
-  // Target = required shifts (already clamped to the ceiling above).
-  const target = gmap<number>(employees.map((u) => [u.id, effMin.get(u.id)]));
+  // Required shifts are the one measure of "needs shifts": the generator aims
+  // everyone at them, and settlement charges vacation only for a shortfall
+  // that's left at the end. Already capped at the shift maximum (the cap is
+  // hard, the requirement is a goal); must-off days never lower it.
+  const required = gmap<number>(employees.map((u) => [u.id, requiredShifts(u)]));
 
   // Holiday fairness (soft): only WORKABLE holidays are schedulable/counted.
   // `holWorked` is a live counter — seeded from prior schedules in this calendar
@@ -562,7 +541,6 @@ export function generateSchedule(
   const canBeCharged = gmap<boolean>(employees.map((u) => [
     u.id, mustOffDates.get(u.id).some((d) => yearBalanceOf(u.id)(vacationYearOf(d)) > 0),
   ]));
-  const fullRequired = gmap<number>(employees.map((u) => [u.id, requiredShifts(u)]));
 
   // The one charge calculation: the person's shortfall against their full
   // required shifts, covered by the must-off days they haven't worked. Live:
@@ -570,7 +548,7 @@ export function generateSchedule(
   // prediction, and once the build is done it is the settlement itself.
   const shortfallChargesOf = (uid: string) =>
     shortfallCharges({
-      required: fullRequired.get(uid),
+      required: required.get(uid),
       counting: countingShifts.get(uid),
       mustOffDates: mustOffDates.get(uid),
       worked: (date) => heldByDate.get(uid).has(date),
@@ -578,7 +556,7 @@ export function generateSchedule(
     });
   const predictedCharge = (uid: string) => shortfallChargesOf(uid).length;
   const atRiskNow = (uid: string) =>
-    mustOffCount.get(uid) > 0 && canBeCharged.get(uid) && countingShifts.get(uid) < fullRequired.get(uid);
+    mustOffCount.get(uid) > 0 && canBeCharged.get(uid) && countingShifts.get(uid) < required.get(uid);
 
   // Date-level approximation of "could this person legally work something
   // between fromDate and the end of the block" — the coarse hard gates that
@@ -606,7 +584,9 @@ export function generateSchedule(
     const idx = blockDateIndex.get(fromDate);
     return idx === undefined ? 0 : schedulableSuffix.get(uid)[idx];
   };
-  // Floored at 0: once someone's own minimum is already mathematically out of
+  // Slack: schedulable days left from `date` beyond the counting shifts still
+  // needed to reach required shifts.
+  // Floored at 0: once someone's required shifts are mathematically out of
   // reach (negative raw slack), further deepening that deficit doesn't make
   // today's shift any more "theirs" to claim — it would just take a slot away
   // from someone who could still make their own number, without changing the
@@ -615,7 +595,7 @@ export function generateSchedule(
   // first" mean "most urgent among those who can still be saved," rather than
   // "most hopeless wins."
   const slack = (uid: string, date: string) =>
-    Math.max(0, schedulableRemaining(uid, date) - Math.max(0, effMin.get(uid) - countingShifts.get(uid)));
+    Math.max(0, schedulableRemaining(uid, date) - Math.max(0, required.get(uid) - countingShifts.get(uid)));
 
   // A person's own predicted charge outranks their own preference — never
   // anyone else's. Used ONLY in the greedy comparator's tier-1 claim check;
@@ -722,24 +702,21 @@ export function generateSchedule(
           return holWorked.get(a.id) - holWorked.get(b.id);
       }
       if (A.sticky !== B.sticky) return A.sticky - B.sticky;
-      const underMinA = countingShifts.get(a.id) < effMin.get(a.id) ? 0 : 1;
-      const underMinB = countingShifts.get(b.id) < effMin.get(b.id) ? 0 : 1;
-      if (underMinA !== underMinB) return (underMinA - underMinB) * needDir;
+      const belowReqA = countingShifts.get(a.id) < required.get(a.id) ? 0 : 1;
+      const belowReqB = countingShifts.get(b.id) < required.get(b.id) ? 0 : 1;
+      if (belowReqA !== belowReqB) return (belowReqA - belowReqB) * needDir;
       // Charge-avoidance tiebreak: whoever has the least slack toward their
-      // own minimum (tightest remaining runway) goes first — ties fall
+      // own required shifts (tightest remaining runway) goes first — ties fall
       // through to the tiers below, rotation remains the final decider.
       const slackDiff = slackOf.get(a.id) - slackOf.get(b.id);
       if (slackDiff !== 0) return slackDiff;
       if (A.eligible !== B.eligible) return A.eligible - B.eligible;
       if (A.atCap !== B.atCap) return A.atCap - B.atCap;
       // Rested people before early returns: recovery outranks the desire for
-      // extra shifts, but never minimums or the run caps above.
+      // extra shifts, but never required shifts or the run caps above.
       if (A.rec !== B.rec) return A.rec - B.rec;
       if (A.typeCnt !== B.typeCnt) return A.typeCnt - B.typeCnt;
       if (A.lookahead !== B.lookahead) return A.lookahead - B.lookahead;
-      const underTgtA = countingShifts.get(a.id) < target.get(a.id) ? 0 : 1;
-      const underTgtB = countingShifts.get(b.id) < target.get(b.id) ? 0 : 1;
-      if (underTgtA !== underTgtB) return (underTgtA - underTgtB) * needDir;
       if (A.stCnt !== B.stCnt) return A.stCnt - B.stCnt; // rotate standby duty
       if (slotOvernight && overnights.get(a.id) !== overnights.get(b.id))
         return overnights.get(a.id) - overnights.get(b.id);
@@ -801,21 +778,23 @@ export function generateSchedule(
     return !(sameType(prevDay(a.date)) && sameType(nextDay(a.date)));
   };
 
-  // Repair pass: pull shifts from users over their own minimum and hand them
-  // to users under theirs, when the receiver can legally take the shift.
+  // Repair pass: pull shifts from users above their required shifts and hand
+  // them to users below theirs, when the receiver can legally take the shift.
+  // A donor is never left below required: that would only move a shortfall
+  // (and maybe a vacation charge) from one person to another.
   // Prefer takeovers that avoid the receiver's preferred-off days and that pull
   // from a run boundary rather than splitting a run mid-stream.
   //
   // Two charge-avoidance extensions on top of the original single-hop pass:
   //  - Receivers are processed in charge-urgency order first (biggest
   //    predicted vacation charge, tie-broken by standing, then original
-  //    order), THEN the remaining under-effMin users in their original order
+  //    order), THEN the remaining below-required users in their original order
   //    — so a transfer that can prevent a charge gets first crack at a shift.
   //  - When the single-hop transfer can't close a charge-at-risk receiver's
   //    gap, a bounded (depth <= 3, fan-out <= 8) rescue chain is tried: pull
   //    from a donor whose day isn't a protected (modest-asker) preference,
   //    recursively finding THAT donor a replacement so nobody is left below
-  //    their own fullRequired without one.
+  //    their own required shifts without one.
   const trySingleHop = (u: User) => {
     const donatable = assignments
       .filter(
@@ -823,7 +802,7 @@ export function generateSchedule(
           a.userId !== u.id &&
           // Moving a standby shift can't raise anyone's count.
           isCountingShiftType(shiftById[a.shiftTypeId]) &&
-          countingShifts.get(a.userId) > effMin.get(a.userId) &&
+          countingShifts.get(a.userId) > required.get(a.userId) &&
           eligible(u, a.date, shiftById[a.shiftTypeId])
       )
       .sort((a, b) => {
@@ -861,7 +840,7 @@ export function generateSchedule(
   };
 
   // Attempts to hand `p` one more counting shift by pulling it from another
-  // holder (and, if that leaves the donor short of their own fullRequired,
+  // holder (and, if that leaves the donor short of their own required shifts,
   // finding the donor a replacement in turn — recursively, up to depth 3).
   // Every move is applied immediately via take/give so nested checks see the
   // post-move state; a branch that dead-ends rolls its own moves back before
@@ -921,11 +900,11 @@ export function generateSchedule(
       give(s, p);
 
       // Allowed outright when the donor is left whole (still at/above their
-      // own fullRequired — the hard rule that a donor is never left below it
-      // without a replacement). This condition also guarantees no NEW
+      // own required shifts — the hard rule that a donor is never left below
+      // them without a replacement). This condition also guarantees no NEW
       // predictedCharge for the donor, since predictedCharge is necessarily
-      // 0 once countingShifts >= fullRequired.
-      if (countingShifts.get(donorId) >= fullRequired.get(donorId)) {
+      // 0 once countingShifts >= required.
+      if (countingShifts.get(donorId) >= required.get(donorId)) {
         return true;
       }
 
@@ -951,11 +930,11 @@ export function generateSchedule(
   };
 
   // Single-hop fixpoint: converges quickly on its own (each pass either moves
-  // at least one shift toward someone's effMin or does nothing, so it's
-  // bounded by the number of such moves possible). Charge-urgency order
+  // at least one shift toward someone's required shifts or does nothing, so
+  // it's bounded by the number of such moves possible). Charge-urgency order
   // (biggest predicted charge first, then standing DESC, then original order)
-  // decides who gets first crack within each pass — same shape as the
-  // under-effMin loop this replaces, just reordered.
+  // decides who gets first crack within each pass; everyone else below
+  // required follows in roster order.
   const runSingleHopFixpoint = () => {
     let progressed = false;
     let localChanged = true;
@@ -969,9 +948,9 @@ export function generateSchedule(
         return (standings[b.id] ?? 1) - (standings[a.id] ?? 1);
       });
       const atRiskIds = new Set(atRisk.map((u) => u.id));
-      const rest = employees.filter((u) => !atRiskIds.has(u.id) && countingShifts.get(u.id) < effMin.get(u.id));
+      const rest = employees.filter((u) => !atRiskIds.has(u.id) && countingShifts.get(u.id) < required.get(u.id));
       for (const u of [...atRisk, ...rest]) {
-        if (countingShifts.get(u.id) < effMin.get(u.id) && trySingleHop(u)) {
+        if (countingShifts.get(u.id) < required.get(u.id) && trySingleHop(u)) {
           localChanged = true;
           progressed = true;
         }
