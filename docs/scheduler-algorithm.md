@@ -4,7 +4,7 @@
 
 This document describes what the generator does **today**, the rules it follows, where it surprises people, and where it falls short. It is the first deliverable of #39. Changing the behaviour is out of scope here: each gap at the end is a candidate for its own issue.
 
-**Not covered here:** trades, giveaways, extra-day elections, and admin reassigns after the build. Those use the same eligibility and settlement modules, but the generator itself never runs them.
+**Not covered here:** trades, giveaways, extra-day elections, and admin reassigns after the build. Those use the same eligibility and settlement modules, but the generator itself never runs them. A claimed giveaway, a completed swap and an admin reassign each re-settle the whole schedule through the same function as step 10, so its charges and elections follow who works what after the change.
 
 ---
 
@@ -244,7 +244,7 @@ Filling every slot is the first goal, so an open shift may go to someone already
 
 ### 10. Settle vacation
 
-The generator settles through the shared settlement, `settleSchedule` (`shared/settlement.ts`), the one function claimed giveaways and completed swaps also settle through (ADR 0004). For each person, giveaway and legacy charges count toward required shifts first: shortfall = required shifts − counting shifts − giveaway and legacy charges. A schedule being built has none of those (a Rebuild discards the old schedule's), so here the shortfall is just required shifts − counting shifts. The shortfall is covered with must-off days the person **did not work**, earliest first, never on a day that already has a charge. Each charge is dated on its day, and a charge is skipped when that day's vacation year has no balance left (the balance across every schedule, leaving out this schedule's own shortfall charges). Every charge here has cause `shortfall`.
+The generator settles through the shared settlement, `settleSchedule` (`shared/settlement.ts`), the one function claimed giveaways, completed swaps and admin reassigns also settle through (ADR 0004). For each person, giveaway and legacy charges count toward required shifts first: shortfall = required shifts − counting shifts − giveaway and legacy charges. A schedule being built has none of those (a Rebuild discards the old schedule's), so here the shortfall is just required shifts − counting shifts. The shortfall is covered with must-off days the person **did not work**, earliest first, never on a day that already has a charge. Each charge is dated on its day, and a charge is skipped when that day's vacation year has no balance left (the balance across every schedule, leaving out this schedule's own shortfall charges). Every charge here has cause `shortfall`.
 
 ### 11. Summary and warnings
 
@@ -257,7 +257,7 @@ The generator settles through the shared settlement, `settleSchedule` (`shared/s
 - returns that cut into recovery days
 - outlier-cap demotions
 
-The same function runs after admin reassigns.
+The same function runs after admin reassigns, once the reassign has re-settled the whole schedule (step 10's `settleSchedule`), so the warnings reflect the new charges.
 
 ---
 
@@ -293,7 +293,7 @@ The same function runs after admin reassigns.
 - **Holiday fairness is counted by calendar year of the block's start.** A block that crosses New Year counts its January holidays toward the start year.
 - **Rebuilding an earlier block doesn't refresh later ones.** A later block's holiday counts and preference standing were worked out from the earlier block as it was when the later one was built. Rebuilding the earlier block leaves them as they are.
 - **Rotation carries over between builds.** The cursor moves on after every Build and Rebuild. On an exact tie, the cycle still follows the order of `db.users`.
-- **Must-off days the person worked are never charged.** This can only happen with unaffordable ones, because affordable ones block. Charging one would put the charge in the wrong vacation year.
+- **Must-off days the person worked are never charged.** This can only happen with unaffordable ones, because affordable ones block. Charging one would put the charge in the wrong vacation year. So someone reassigned onto a must-off day that carried a charge loses it. If they are still short, the charge moves to their next unworked must-off day; if there is none, or no balance is left, that part of the shortfall is uncovered.
 
 ## Limitations: what the algorithm can't do
 
@@ -309,7 +309,7 @@ The same function runs after admin reassigns.
 
 Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/scheduling/issues/39). The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list, as are the duplicated outlier-cap and heavy-asker maths ([#95](https://github.com/mhuff426/scheduling/issues/95)), open shifts never retried after the greedy pass ([#96](https://github.com/mhuff426/scheduling/issues/96)), later blocks counting as history ([#97](https://github.com/mhuff426/scheduling/issues/97)), the unreversed slack on standby slots ([#98](https://github.com/mhuff426/scheduling/issues/98)) and the stale goal list (the `scheduler.ts` header and the README now point here). The sections above describe the resulting behaviour.
 
-1. **An admin reassign doesn't re-settle.** ADR 0004 says settlement is redone after every assignment change. The generator, claimed giveaways and completed swaps settle through `settleSchedule`, but after a reassign the charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
+1. **Re-settling can overdraw a year without anyone being told.** The generator, claimed giveaways, completed swaps and admin reassigns all settle through `settleSchedule` (ADR 0004), so charges follow who works what. But a re-settle that trims an election whose vacation days were already spent pushes that year below zero, and nothing warns the admin or refuses the swap yet ([#105](https://github.com/mhuff426/scheduling/issues/105)). Nor is anyone notified when someone else's reassign or swap changes their charges or election ([#106](https://github.com/mhuff426/scheduling/issues/106)). *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99).*
 
 ### For the rest of #39
 
