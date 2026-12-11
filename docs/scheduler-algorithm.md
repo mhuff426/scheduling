@@ -51,7 +51,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Slot** | One seat to fill: a date and a shift type. A shift needing 3 people on a day is 3 slots. |
 | **Claim** | The claim strength of a person on one date: 0 for no preference, otherwise the strength of their preferred-off or unaffordable must-off day. Code: `claimOf`. |
 | **Effective claim** | A person's claim, set to 0 when they are themselves at risk of a vacation charge: no slack left, and a shortfall could be charged. Code: `effectiveClaim`, `atRiskNow`. |
-| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the same calculation the settle step (step 10) uses, so the prediction and the settled charges can't disagree. Code: `chargeModel` in `server/scheduler.ts`: `predictedCharge`, `settle` (step 10), and `couldBeCharged`, which asks the same calculation whether one shift of shortfall would be charged. |
+| **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the shared settlement's per-person step (`settlePerson` in `shared/settlement.ts`), the same step the settle step (step 10) runs for everyone, so the prediction and the settled charges can't disagree. Code: `chargeModel` in `server/scheduler.ts`: `predictedCharge`, and `couldBeCharged`, which asks the same step whether one shift of shortfall would be charged. |
 | **Slack** | How many schedulable days a person has left, from this date to the end of the block, beyond what they still need to reach their required shifts. Lower slack means more urgent. |
 | **Run urgency** | How a day's slots are ordered before they are filled: runs below their minimum first, ungrouped shift types last. |
 | **Single-hop repair** | Moving one counting shift directly from someone above their required shifts to someone below theirs. Code: `trySingleHop`. |
@@ -210,7 +210,7 @@ The winner gets the slot and the rotation cursor moves on one. If no one is elig
 
 **Slack** = schedulable days left from this date − counting shifts still needed to reach required shifts, floored at 0. Because of the floor, someone who can no longer reach their required shifts doesn't keep winning slots away from people who still can.
 
-**Would be charged** (tier 7) asks the settle step's calculation (`shortfallCharges`) whether a one-shift shortfall would be charged to the person right now: true when they have a must-off day they haven't worked in a vacation year with balance left. Code: `couldBeCharged`. Slack still decides first, so someone who can still reach their required shifts later never takes the seat from someone who can't.
+**Would be charged** (tier 7) asks the settle step's per-person step (`settlePerson`) whether a one-shift shortfall would be charged to the person right now: true when they have a must-off day they haven't worked in a vacation year with balance left. Code: `couldBeCharged`. Slack still decides first, so someone who can still reach their required shifts later never takes the seat from someone who can't.
 
 **Recovery penalty** is 1 when the person's last stretch of worked days would get fewer rest days than `recoveryNeed` asks for. Continuing the same shift type the very next day is a run, not a return from rest, so it is never penalised.
 
@@ -244,7 +244,7 @@ Filling every slot is the first goal, so an open shift may go to someone already
 
 ### 10. Settle vacation
 
-For each person: shortfall = required shifts − counting shifts. `shortfallCharges` (`shared/settlement.ts`) covers it with must-off days the person **did not work**, earliest first. Each charge is dated on its day, and a charge is skipped when that day's vacation year has no balance left. Every charge here has cause `shortfall`.
+The generator settles through the shared settlement, `settleSchedule` (`shared/settlement.ts`), the one function giveaways also settle through (ADR 0004). For each person, giveaway and legacy charges count toward required shifts first: shortfall = required shifts − counting shifts − giveaway and legacy charges. A schedule being built has none of those (a Rebuild discards the old schedule's), so here the shortfall is just required shifts − counting shifts. The shortfall is covered with must-off days the person **did not work**, earliest first, never on a day that already has a charge. Each charge is dated on its day, and a charge is skipped when that day's vacation year has no balance left (the balance across every schedule, leaving out this schedule's own shortfall charges). Every charge here has cause `shortfall`.
 
 ### 11. Summary and warnings
 
