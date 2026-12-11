@@ -100,7 +100,7 @@ Eligibility comes from `checkEligibility` in `server/eligibility.ts`, called wit
 | Consecutive-night limit (all overnight types together) | **blocks** |
 | Shift maximum (counting shifts only) | **blocks** |
 
-Other callers use other policies: admin reassign *warns* on the limits, and a trade *ignores* the night limit and the shift maximum. So a schedule can legitimately end up outside these limits after the build.
+Other callers use other policies: admin reassign *warns* on the limits, and a trade *ignores* the night limit and the shift maximum. So a schedule can legitimately end up outside these limits after the build. Those callers also check the change for an **overdrawn year** (a dry-run settle, step 10): admin reassign warns the admin, who confirms; a swap or giveaway claim is refused, and swap pickers leave such swaps out.
 
 ### Soft goals, in the order the greedy pass actually applies them
 
@@ -309,7 +309,7 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 
 Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/scheduling/issues/39). The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list, as are the duplicated outlier-cap and heavy-asker maths ([#95](https://github.com/mhuff426/scheduling/issues/95)), open shifts never retried after the greedy pass ([#96](https://github.com/mhuff426/scheduling/issues/96)), later blocks counting as history ([#97](https://github.com/mhuff426/scheduling/issues/97)), the unreversed slack on standby slots ([#98](https://github.com/mhuff426/scheduling/issues/98)) and the stale goal list (the `scheduler.ts` header and the README now point here). The sections above describe the resulting behaviour.
 
-1. **Re-settling can overdraw a year without anyone being told.** The generator, claimed giveaways, completed swaps and admin reassigns all settle through `settleSchedule` (ADR 0004), so charges follow who works what. But a re-settle that trims an election whose vacation days were already spent pushes that year below zero, and nothing warns the admin or refuses the swap yet ([#105](https://github.com/mhuff426/scheduling/issues/105)). Nor is anyone notified when someone else's reassign or swap changes their charges or election ([#106](https://github.com/mhuff426/scheduling/issues/106)). *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99).*
+1. **Nobody is told when someone else's change re-settles them.** The generator, claimed giveaways, completed swaps and admin reassigns all settle through `settleSchedule` (ADR 0004), so charges follow who works what, and a change that would overdraw a year warns the admin or is refused ([#105](https://github.com/mhuff426/scheduling/issues/105)). But a person isn't notified when someone else's reassign or swap changes their charges or election ([#106](https://github.com/mhuff426/scheduling/issues/106)). *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99).*
 
 ### For the rest of #39
 
