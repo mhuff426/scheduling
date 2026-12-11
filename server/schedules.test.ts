@@ -2,6 +2,7 @@
 import assert from 'assert';
 import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
 import { summarizeSchedule } from './scheduler.js';
+import { normalizeDb } from './db.js';
 import { extraDays, shortfall, yearBalance } from '../shared/settlement.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
@@ -584,6 +585,110 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
     "invalid: That shift type isn't included in this schedule."
   );
   value(reassign(db, { to: person('cy') }));
+}
+
+// ---- reassign: re-settles the schedule (ADR 0004) ----
+const shortfallOn = (date: string, userId = 'bea') => ({ userId, date, cause: 'shortfall' as const });
+const chargesOf = (s: Schedule, userId = 'bea') => (s.vacationCharges ?? []).filter((c) => c.userId === userId);
+
+// Reassigned onto a charged must-off day, Bea loses that charge; still short,
+// it moves to her next unworked must-off day.
+{
+  // Two must-off days against a balance of one: both unaffordable. She owes 4,
+  // works 2, and the one day she can afford is charged on the 12th.
+  const db = reassignDb({ requiredShifts: 4, vacationDays: 1 }, {
+    timeOff: [vacation('t1', '2099-01-12'), vacation('t2', '2099-01-13')],
+  });
+  db.schedules[0].vacationCharges = [shortfallOn('2099-01-12')];
+  const schedule = value(reassign(db, { confirmedWarnings: [mustOffMsg] }));
+  assert.deepStrictEqual(chargesOf(schedule), [shortfallOn('2099-01-13')]);
+}
+
+// With no unworked must-off day left, the charge she loses becomes uncovered
+// shortfall, and the warnings say so.
+{
+  // She already works the 13th (unaffordable, so the admin could put her
+  // there). Owing 5 with 3 worked, her one affordable day is charged on the 12th.
+  const db = reassignDb({ requiredShifts: 5, vacationDays: 1 }, {
+    timeOff: [vacation('t1', '2099-01-12'), vacation('t2', '2099-01-13')],
+  });
+  db.schedules[0].assignments.push(A('bea', '2099-01-13', 'day'));
+  db.schedules[0].vacationCharges = [shortfallOn('2099-01-12')];
+  const schedule = value(reassign(db, { confirmedWarnings: [mustOffMsg] }));
+  assert.deepStrictEqual(chargesOf(schedule), []);
+  assert.ok(schedule.warnings!.includes('Bea has 4 of 5 required shifts — 1 short.'), schedule.warnings!.join('\n'));
+}
+
+// Losing a seat below her required shifts charges Bea on her earliest unworked
+// must-off day, whether the seat goes to someone else, open or a contractor.
+for (const to of [person('cy'), OPEN, contractor('Dana')]) {
+  const db = reassignDb({ requiredShifts: 2 }, {
+    timeOff: [vacation('t1', '2099-01-14'), vacation('t2', '2099-01-20')],
+  });
+  const schedule = value(reassign(db, { date: '2099-01-05', from: person('bea'), to }));
+  assert.deepStrictEqual(chargesOf(schedule), [shortfallOn('2099-01-14')], to.kind);
+  const shown = schedule.warnings!.join('\n');
+  assert.ok(!shown.includes('Bea has'), `the charge covers her shortfall: ${shown}`);
+  assert.ok(shown.includes('Bea charged 1 vacation day'), shown);
+}
+
+// The whole schedule re-settles, not just the two people on the seat: a saved
+// charge a fresh settle wouldn't give is dropped, and a missing one added.
+{
+  const db = reassignDb({}, { timeOff: [{ ...vacation('t1', '2099-01-14'), userId: 'cy' }] });
+  db.users.find((u) => u.id === 'cy')!.requiredShifts = 1;
+  db.schedules[0].personValues!.cy = { requiredShifts: 1, shiftMaximum: null };
+  db.schedules[0].vacationCharges = [shortfallOn('2099-01-20')]; // Bea isn't short
+  const schedule = value(reassign(db, { ...nightShift, to: contractor('Dana') }));
+  assert.deepStrictEqual(schedule.vacationCharges, [shortfallOn('2099-01-14', 'cy')]);
+}
+
+// Giveaway and legacy charges are untouched, and count toward required shifts
+// first.
+{
+  const db = reassignDb({ requiredShifts: 3 }, {
+    timeOff: [vacation('t1', '2099-01-14'), vacation('t2', '2099-01-20')],
+  });
+  const giveaway = { userId: 'bea', date: '2099-01-07', cause: 'giveaway' as const };
+  const legacy = { userId: 'bea', date: '2099-01-01', cause: 'legacy' as const };
+  db.schedules[0].vacationCharges = [giveaway, legacy];
+  // Owing 3, she works 2 and holds 2 fixed charges: not short. Losing a seat
+  // leaves her 1 + 2, still not short.
+  let schedule = value(reassign(db, { date: '2099-01-05', from: person('bea'), to: OPEN }));
+  assert.deepStrictEqual(chargesOf(schedule), [giveaway, legacy]);
+  // Losing the other leaves her 0 + 2: one shortfall charge, after the fixed ones.
+  schedule = value(reassign(db, { ...{ date: '2099-01-09', shiftTypeId: 'night' }, from: person('bea'), to: OPEN }));
+  assert.deepStrictEqual(chargesOf(schedule), [giveaway, legacy, shortfallOn('2099-01-14')]);
+}
+
+// Left with fewer extra days than she elected, Bea's election is trimmed in
+// the giveaway order: incentive days first, then vacation.
+{
+  const db = reassignDb({ requiredShifts: 0 });
+  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  db.schedules[0].extraElections = { bea: { incentive: 1, vacationByYear: { 2099: 1 } } };
+  let schedule = value(reassign(db, { date: '2099-01-05', from: person('bea'), to: person('cy') }));
+  assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 1 } });
+  schedule = value(reassign(db, { ...{ date: '2099-01-09', shiftTypeId: 'night' }, from: person('bea'), to: OPEN }));
+  assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: {} });
+}
+
+// Nothing re-settles on load: a schedule whose saved charges and elections
+// differ from a fresh settle keeps them until its next reassign.
+{
+  const db = reassignDb({ requiredShifts: 0 });
+  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  const stale = {
+    vacationCharges: [shortfallOn('2099-01-20')], // Bea isn't short
+    extraElections: { bea: { incentive: 5, vacationByYear: { 2099: 3 } } }, // more than her 2 extra days
+  };
+  Object.assign(db.schedules[0], structuredClone(stale));
+  const loaded = normalizeDb(structuredClone(db));
+  assert.deepStrictEqual(loaded.schedules[0].vacationCharges, stale.vacationCharges);
+  assert.deepStrictEqual(loaded.schedules[0].extraElections, stale.extraElections);
+  const schedule = value(reassign(loaded, { ...nightShift, to: contractor() }));
+  assert.deepStrictEqual(schedule.vacationCharges, []);
+  assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 2 } });
 }
 
 // ---- reassign: contractor shifts ----
