@@ -853,6 +853,51 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.strictEqual(first?.userId, 'q', `Q, already at required, takes the standby: ${JSON.stringify(r.assignments)}`);
 }
 
+// ---- one seat left: the shortfall that would be charged is filled first
+{
+  // A and B each require 1 and can only work the 2nd (A has an affordable
+  // must-off day on the 1st, B starts on the 2nd), so on the 2nd both are
+  // below required with 0 slack. B is first in the roster and would win an
+  // exact tie. But A's shortfall would be charged to vacation and B's would
+  // be uncovered, so A takes the seat.
+  const db = mkDb(
+    [mkUser('b', 'B', { requiredShifts: 1, startDate: '2026-06-02' }), mkUser('a', 'A', { requiredShifts: 1 })],
+    [day],
+    [{ id: 'm1', userId: 'a', date: '2026-06-01', type: 'vacation' }]
+  );
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-02' });
+  const second = r.assignments.find((x) => x.date === '2026-06-02');
+  assert.strictEqual(second?.userId, 'a', `A takes the 2nd: ${JSON.stringify(r.assignments)}`);
+  assert.deepStrictEqual(chargedBy(r), {}, 'nobody is charged');
+  assert.ok(r.warnings.some((w) => w.startsWith('B has 0 of 1')), `B's shortfall is uncovered: ${JSON.stringify(r.warnings)}`);
+}
+
+// ---- slack still decides before whose shortfall would be charged
+{
+  // A requires 2, has an affordable must-off day on the 1st and can work the
+  // 2nd-4th (slack 1 on the 2nd). B requires 1, starts on the 2nd and is away
+  // the 3rd-4th, so the 2nd is B's only day (slack 0). C requires nothing and
+  // takes the 1st. On the 2nd A's shortfall would be charged and B's
+  // wouldn't, but B has less slack: B takes the 2nd, A the 3rd and 4th, and
+  // everyone reaches required. (Charged-first ahead of slack would give A the
+  // 2nd and 3rd, C the 4th, and leave B short with nobody able to donate.)
+  const db = mkDb(
+    [
+      mkUser('a', 'A', { requiredShifts: 2 }),
+      mkUser('b', 'B', { requiredShifts: 1, startDate: '2026-06-02' }),
+      mkUser('c', 'C', { requiredShifts: 0 }),
+    ],
+    [day],
+    [{ id: 'm1', userId: 'a', date: '2026-06-01', type: 'vacation' }]
+  );
+  db.awayTime.push({ id: 'aw1', userId: 'b', start: '2026-06-03', end: '2026-06-04' });
+  const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
+  const holder = (date: string) => r.assignments.find((x) => x.date === date)?.userId;
+  assert.strictEqual(holder('2026-06-02'), 'b', `B, with less slack, takes the 2nd: ${JSON.stringify(r.assignments)}`);
+  assert.deepStrictEqual([r.counts['a'], r.counts['b']], [2, 1], 'A and B reach required');
+  assert.deepStrictEqual(chargedBy(r), {}, 'nobody is charged');
+}
+
 // ===== start date & away time (new feature) =====
 
 // ---- (1) isBeforeStart boundaries
