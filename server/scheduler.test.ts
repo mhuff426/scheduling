@@ -12,7 +12,7 @@ import {
 import {
   isOvernight, restOk, withinConsecutiveNightLimit, isAway, isBeforeStart, hasRequiredRole,
 } from './eligibility.js';
-import { yearBalance } from '../shared/settlement.js';
+import { settleSchedule, yearBalance } from '../shared/settlement.js';
 import type { Assignment, Db, ScheduleDraft, ShiftType, TimeOff, User, VacationCharge } from '../shared/types.js';
 
 // Vacation days charged per person, from a schedule's dated charges.
@@ -772,20 +772,25 @@ assert.strictEqual(recoveryNeed(9), 2);
   // a requires 4 and has 2 must-off days against a 1-day balance, so both are
   // unaffordable; a worked the 2nd. At 1 counting shift a is 3 short: the
   // worked 2nd is never charged and the unworked 3rd takes the one day of
-  // balance. The generator's prediction must say the same as its settlement,
+  // balance. The generator's prediction must say the same as the settlement,
   // mid-build and once a reaches required shifts.
-  let counting = 1;
+  const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ userId, date, shiftTypeId });
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 4, vacationDays: 1 })], [day], [
+    { id: 't1', userId: 'a', date: '2026-06-02', type: 'vacation' },
+    { id: 't2', userId: 'a', date: '2026-06-03', type: 'vacation' },
+  ]);
+  const draft = { startDate: '2026-06-01', endDate: '2026-06-10', userIds: ['a'], assignments: [A('a', '2026-06-02', 'day')] };
   const charges = chargeModel({
     required: () => 4,
-    counting: () => counting,
+    counting: () => draft.assignments.length,
     mustOffDates: () => ['2026-06-02', '2026-06-03'],
-    worked: (_uid, date) => date === '2026-06-02',
+    worked: (_uid, date) => draft.assignments.some((x) => x.date === date),
     yearBalance: () => () => 1,
   });
-  assert.deepStrictEqual(charges.settle(['a']), [{ userId: 'a', date: '2026-06-03', cause: 'shortfall' }]);
+  assert.deepStrictEqual(settleSchedule(db, draft).vacationCharges, [{ userId: 'a', date: '2026-06-03', cause: 'shortfall' }]);
   assert.strictEqual(charges.predictedCharge('a'), 1, 'prediction matches the one settled charge');
-  counting = 4;
-  assert.deepStrictEqual(charges.settle(['a']), [], 'nothing settled at required shifts');
+  draft.assignments.push(A('a', '2026-06-05', 'day'), A('a', '2026-06-06', 'day'), A('a', '2026-06-07', 'day'));
+  assert.deepStrictEqual(settleSchedule(db, draft).vacationCharges, [], 'nothing settled at required shifts');
   assert.strictEqual(charges.predictedCharge('a'), 0, 'nothing predicted at required shifts');
 }
 
