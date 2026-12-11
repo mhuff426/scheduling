@@ -56,6 +56,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Run urgency** | How a day's slots are ordered before they are filled: runs below their minimum first, ungrouped shift types last. |
 | **Single-hop repair** | Moving one counting shift directly from someone above their required shifts to someone below theirs. Code: `trySingleHop`. |
 | **Rescue chain** | A bounded, recursive move: take a shift from a donor, then find that donor a replacement, and so on. Used only to prevent vacation charges. Code: `tryRescue`. |
+| **Roster figures** | For one person in a block: the mean and standard deviation of everyone else's preferred-off asks, with the SD floored at 1 day. The outlier cap and heavy askers both read them. Code: `rosterFigures`. |
 | **Protected day** | A donor's full-strength preferred-off day, from someone who isn't a heavy asker. Rescue chains never take a shift on it. |
 | **Rotation cursor** | A counter that carries over between builds, so exact ties don't always go to the same people. Code: `db.meta.rotationCursor`. |
 
@@ -150,10 +151,11 @@ The generator takes each person's year balance before this block for each vacati
 
 ### 3. Preference claims
 
-- **Outlier cap** (`computeCaps`): for each person, the generator takes the mean and standard deviation of *everyone else's* preferred-off count in the block. Asks above `mean + 4 × max(sd, 1)` are over the cap. The first `floor(threshold)` asks, in the order they were requested, keep full strength; the rest drop to `DEMOTED_CLAIM` (0.25). It needs at least 2 people.
+- **Roster figures** (`rosterFigures`): for each person, the generator takes the mean and standard deviation of *everyone else's* preferred-off count in the block, with the SD floored at 1 day. The outlier cap and heavy askers both read these figures, so they can't drift apart. It needs at least 2 people.
+- **Outlier cap** (`computeCaps`): asks above `mean + 4 × max(sd, 1)` are over the cap. The first `floor(threshold)` asks, in the order they were requested, keep full strength; the rest drop to `DEMOTED_CLAIM` (0.25).
 - **Standing** (`preferenceStandings`): starts at 1.0. For each of the person's last 6 schedules (by `createdAt`), it blends toward `1.5 − ratio/2`, where `ratio` is their ask count divided by that block's median (the median is floored at 2). The weight of each new block is 0.3, and the result is clamped to 0.5–1.25. Standing is worked out from stored ask counts, never kept as a running total.
 - **Claim** of a full-strength preferred-off day = the person's standing. Demoted days = 0.25, unaffordable must-off days = 2.0, and every other day = 0.
-- **Heavy askers** (`heavyAskers`) use the same exclude-self mean and SD, with a threshold of 2 SD.
+- **Heavy askers** (`heavyAskers`) use the same roster figures, with a threshold of `mean + 2 × max(sd, 1)`.
 
 ### 4. Required shifts and maximums
 
@@ -299,12 +301,11 @@ The same function runs after admin reassigns.
 
 ## Known gaps
 
-Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/scheduling/issues/39). The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list, as is the stale goal list (the `scheduler.ts` header and the README now point here). The sections above describe the resulting behaviour.
+Each item has its own issue, a sub-issue of [#39](https://github.com/mhuff426/scheduling/issues/39). The gaps fixed by [#89](https://github.com/mhuff426/scheduling/issues/89) (the prediction over-counting worked must-off days, the dead "below `target`" tier, and required shifts mixed with a fill target) are gone from this list, as are the duplicated outlier-cap and heavy-asker maths ([#95](https://github.com/mhuff426/scheduling/issues/95)), the unreversed slack on standby slots ([#98](https://github.com/mhuff426/scheduling/issues/98)) and the stale goal list (the `scheduler.ts` header and the README now point here). The sections above describe the resulting behaviour.
 
-1. **The outlier cap and heavy-asker maths are duplicated.** `heavyAskers` copies `computeCaps`'s exclude-self mean and SD with a different multiplier, so the two can drift apart. *Decided: one helper for the roster figures, each keeping its own multiplier. [#95](https://github.com/mhuff426/scheduling/issues/95).*
-2. **Open shifts aren't retried after the greedy pass.** *Decided: one retry pass after the rescue chains and before settling, ranked by the greedy comparator, up to each person's shift maximum. [#96](https://github.com/mhuff426/scheduling/issues/96).*
-3. **"History" includes later blocks.** The comment says `db.schedules` "holds only prior schedules", but it holds every other saved schedule. A later block built first counts toward holiday seeding, and toward standing (which is ordered by `createdAt`, not block date). A Rebuild also gets a fresh `createdAt`, so it becomes the "newest" block for standing. *Decided: only earlier blocks shape holiday seeding and standing, ordered by block date; year balances still count every schedule. [#97](https://github.com/mhuff426/scheduling/issues/97).*
-4. **Shortfall charges are only made at build time.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
+1. **Open shifts aren't retried after the greedy pass.** *Decided: one retry pass after the rescue chains and before settling, ranked by the greedy comparator, up to each person's shift maximum. [#96](https://github.com/mhuff426/scheduling/issues/96).*
+2. **"History" includes later blocks.** The comment says `db.schedules` "holds only prior schedules", but it holds every other saved schedule. A later block built first counts toward holiday seeding, and toward standing (which is ordered by `createdAt`, not block date). A Rebuild also gets a fresh `createdAt`, so it becomes the "newest" block for standing. *Decided: only earlier blocks shape holiday seeding and standing, ordered by block date; year balances still count every schedule. [#97](https://github.com/mhuff426/scheduling/issues/97).*
+3. **Shortfall charges are only made at build time.** ADR 0004 says settlement is redone after every assignment change, but nothing outside the generator writes `shortfall` charges. After a reassign or swap, the build's charges stay as they were. *Spec: [#99](https://github.com/mhuff426/scheduling/issues/99), which also covers refunding a charge on a must-off day the person ends up working.*
 
 ### For the rest of #39
 
