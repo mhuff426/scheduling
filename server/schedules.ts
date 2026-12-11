@@ -14,7 +14,7 @@ import { contractorSeats, contractorShiftsOf, includedShiftTypes } from '../shar
 import { ADMIN_REASSIGN_POLICY, needsConfirmation, parseConfirmedWarnings, scheduleEligibility } from './eligibility.js';
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { selectableBlocks } from '../shared/blocks.js';
-import { schedulePersonValues } from '../shared/settlement.js';
+import { schedulePersonValues, settleSchedule } from '../shared/settlement.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
@@ -250,8 +250,8 @@ export interface ReassignInput {
  * admin reassign policy (ADR 0001): hard rules and affordable must-off days
  * block; an unaffordable must-off day, the shift maximum and the
  * consecutive-night limit warn the admin, who confirms. A contractor shift
- * takes an optional name. Re-summarizes the schedule's counts and warnings, so
- * a person losing a seat to a contractor is re-settled as for any reassign.
+ * takes an optional name. Every move re-settles the whole schedule (ADR 0004)
+ * and then re-summarizes its counts and warnings.
  */
 export function reassignShift(db: Db, { actor }: CommandContext, input: ReassignInput): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
@@ -307,6 +307,13 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
   }
   // Every move is a change on the schedule: a Rebuild pre-filled before it is stale.
   bumpVersion(schedule);
+
+  // Re-settle the whole schedule from its new assignments (ADR 0004):
+  // shortfall charges follow who now works what, and elections that no
+  // longer fit are trimmed. Giveaway and legacy charges stay.
+  const settled = settleSchedule(db, schedule);
+  schedule.vacationCharges = settled.vacationCharges;
+  if (schedule.extraElections) schedule.extraElections = settled.extraElections;
 
   const { counts, warnings } = summarizeSchedule(db, schedule);
   schedule.counts = counts;
