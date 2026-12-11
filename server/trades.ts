@@ -20,7 +20,9 @@
 import { newId } from './db.js';
 import { bumpVersion } from './staleness.js';
 import { summarizeSchedule, includedUsers } from './scheduler.js';
-import { needsConfirmation, scheduleEligibility, TRADE_POLICY } from './eligibility.js';
+import {
+  needsConfirmation, overdrawnYearWarnings, overdrawWarnings, scheduleEligibility, TRADE_POLICY,
+} from './eligibility.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
 import { ok, refuse, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import {
@@ -89,7 +91,8 @@ type SwapParty = 'offerer' | 'taker';
 // A swap of the offered shift for the taker's, judged on the state after it:
 // each person takes the other's shift, ignoring the one they give up. Blocked
 // with the first blocking reason, or eligible with each party's own warnings
-// (about the shift they'd take).
+// (about the shift they'd take). A swap that would overdraw anyone's vacation
+// year (a dry-run settle, ADR 0004) is blocked too: no one can confirm past it.
 type SwapCheck =
   | { reason: string }
   | { reason: null; warnings: Record<SwapParty, EligibilityWarning[]> };
@@ -102,6 +105,10 @@ function swapEligibility(db: Db, schedule: Schedule, offeredAssign: Assignment, 
   if (!forOfferer.eligible) return { reason: forOfferer.reason };
   const forTaker = scheduleEligibility(db, schedule, offeredAssign, taker, TRADE_POLICY, [takerAssign]);
   if (!forTaker.eligible) return { reason: forTaker.reason };
+  const swapped = schedule.assignments.map((a) =>
+    a === offeredAssign ? { ...a, userId: taker.id } : a === takerAssign ? { ...a, userId: offerer.id } : a);
+  const [overdraw] = overdrawnYearWarnings(db, schedule, swapped);
+  if (overdraw) return { reason: overdraw.message };
   return { reason: null, warnings: { offerer: forOfferer.warnings, taker: forTaker.warnings } };
 }
 
@@ -463,7 +470,9 @@ export function claimGiveaway(
   // day, if the loss drops them below required. The whole schedule then
   // re-settles (ADR 0004): the giver's election is trimmed if their extra
   // days shrink, and the claimer loses any shortfall charge their new shift
-  // covers. Block when it would overdraw one of the giver's years.
+  // covers. Block when it would overdraw anyone's year, as a swap is: the
+  // giver's expires the giveaway (they can't afford it); anyone else's (an old
+  // schedule's stale election, trimmed now) is refused, leaving it open.
   const giver = db.users.find((u) => u.id === trade.fromUserId)!;
   const { needsDay } = giveaway(db, schedule, personOnSchedule(schedule, giver), trade.offered);
   const after = {
@@ -476,6 +485,8 @@ export function claimGiveaway(
   if (settled.people[giver.id]?.overdrawnYears.length)
     return expireAndRefuse(db, trade, `${giver.name} can no longer cover the vacation day it requires.`,
       'The giver can no longer afford this giveaway — it has expired.');
+  const [overdraw] = overdrawWarnings(db, settled);
+  if (overdraw) return refuse('invalid', overdraw.message);
   schedule.vacationCharges = settled.vacationCharges;
   if (schedule.extraElections) schedule.extraElections = settled.extraElections;
 

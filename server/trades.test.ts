@@ -434,6 +434,28 @@ const otherSchedule = (id: string, chargeDates: string[]) => ({
   assert.strictEqual(last.trade.status, 'expired');
 }
 
+// ---- a claim that would overdraw a third party's year is refused, as a swap is ----
+{
+  // An old schedule, never re-settled: Cy's election (2 days of 2099) is more
+  // than her 1 extra day, and she has spent both. Any change re-settles the
+  // schedule, trimming it.
+  const db = mkDb(
+    [mkUser('a', 'Ann'), mkUser('b', 'Ben'), mkUser('c', 'Cy', { vacationDays: 0 })],
+    [A('a', '2099-01-05', 'day'), A('c', '2099-01-07', 'day')]
+  );
+  db.schedules[0].extraElections = { c: { incentive: 0, vacationByYear: { 2099: 2 } } };
+  db.schedules.push({ ...otherSchedule('sch2', ['2099-03-01']), vacationCharges: [
+    { userId: 'c', date: '2099-03-01', cause: 'shortfall' }, { userId: 'c', date: '2099-03-02', cause: 'shortfall' },
+  ] });
+  const trade = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'giveaway', offered: { date: '2099-01-05', shiftTypeId: 'day' } }));
+  const r = claimGiveaway(db, as(db, 'b'), { tradeId: trade.id });
+  assert.strictEqual(reasonOf(r), 'invalid');
+  assert.ok(msg(r).includes("This would overdraw Cy's 2099 vacation year"), msg(r));
+  assert.strictEqual(trade.status, 'open', "the giver can still afford it: the giveaway stays open");
+  assert.strictEqual(owner(db, '2099-01-05', 'day'), 'a');
+  assert.deepStrictEqual(db.schedules[0].extraElections!.c, { incentive: 0, vacationByYear: { 2099: 2 } });
+}
+
 // ---- max-shifts cap deliberately does NOT block a claim ----
 {
   const db = mkDb(
@@ -1003,6 +1025,99 @@ const shortfallOn = (userId: string, date: string) => ({ userId, date, cause: 's
   value(acceptDirect(db, as(db, 'b'), { tradeId: trade.id }));
   assert.deepStrictEqual(db.schedules[0].vacationCharges, [shortfallOn('a', '2099-01-20')], 'charges unchanged');
   assert.deepStrictEqual(db.schedules[0].extraElections!.b, { vacationByYear: {}, incentive: 2 }, 'election unchanged');
+}
+
+// ===== a swap that would overdraw a vacation year is refused (ADR 0004) =====
+
+// Ann owes nothing and holds two day shifts, both elected as 2099 vacation;
+// she has no allowance of her own. Ben holds a standby on the 10th and a day
+// shift on the 12th. Swapping Ann's day shift for his standby trims one
+// elected day, which overdraws 2099 once she has spent both.
+const electedSwapDb = () => {
+  const db = mkDb(
+    [mkUser('a', 'Ann', { vacationDays: 0 }), mkUser('b', 'Ben')],
+    [A('a', '2099-01-05', 'day'), A('a', '2099-01-06', 'day'), A('b', '2099-01-10', 'sb'), A('b', '2099-01-12', 'day')]
+  );
+  db.shiftTypes.push(sb);
+  db.schedules[0].extraElections = { a: { incentive: 0, vacationByYear: { 2099: 2 } } };
+  return db;
+};
+const spendAnns2099 = (db: Db) => db.schedules.push(otherSchedule('sch2', ['2099-03-01', '2099-03-02']));
+const annsFifth = { date: '2099-01-05', shiftTypeId: 'day' };
+const bensStandby = { date: '2099-01-10', shiftTypeId: 'sb' };
+const overdrawsAnn = "This would overdraw Ann's 2099 vacation year: it takes back elected vacation days already used.";
+const optionDates = (opts: { date: string }[] | undefined) => (opts ?? []).map((o) => o.date);
+
+// ---- pickers leave out a swap that would overdraw a year ----
+{
+  const db = electedSwapDb();
+  spendAnns2099(db);
+  const partners = swapPartners(db, 'sch1', 'a', annsFifth, TODAY);
+  assert.deepStrictEqual(partners.map((p) => [p.userId, optionDates(p.shifts)]), [['b', ['2099-01-12']]],
+    "Ben's standby would overdraw Ann's 2099: only his day shift is offered");
+  const trade = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: annsFifth }));
+  assert.deepStrictEqual(optionDates(tradeOptions(db, 'sch1', 'b', TODAY).respond[trade.id]), ['2099-01-12']);
+}
+
+// ---- with the trimmed day unspent, the same swap overdraws nobody: offered, no warning ----
+{
+  const db = electedSwapDb();
+  db.schedules.push(otherSchedule('sch2', ['2099-03-01']));
+  const partners = swapPartners(db, 'sch1', 'a', annsFifth, TODAY);
+  assert.deepStrictEqual(partners.map((p) => [p.userId, optionDates(p.shifts)]), [['b', ['2099-01-10', '2099-01-12']]]);
+  assert.ok(partners[0].shifts.every((s) => s.warnings.length === 0), 'no new warning');
+}
+
+// ---- offering a direct swap and responding to an open swap refuse it ----
+{
+  const db = electedSwapDb();
+  spendAnns2099(db);
+  const offer = createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct', offered: annsFifth, toUserId: 'b', requested: bensStandby,
+  });
+  assert.strictEqual(reasonOf(offer), 'invalid');
+  assert.ok(msg(offer).includes(overdrawsAnn), msg(offer));
+  const trade = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: annsFifth }));
+  const respond = respondToOpenTrade(db, as(db, 'b'), { tradeId: trade.id, ...bensStandby });
+  assert.strictEqual(reasonOf(respond), 'invalid');
+  assert.ok(msg(respond).includes(overdrawsAnn), msg(respond));
+  assert.deepStrictEqual(trade.responses, []);
+}
+
+// ---- the final accept checks again: a swap allowed at an earlier step is refused once it would overdraw ----
+{
+  const db = electedSwapDb();
+  const direct = value(createTrade(db, as(db, 'a'), {
+    scheduleId: 'sch1', type: 'direct', offered: annsFifth, toUserId: 'b', requested: bensStandby,
+  }));
+  const open = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: { date: '2099-01-06', shiftTypeId: 'day' } }));
+  value(respondToOpenTrade(db, as(db, 'b'), { tradeId: open.id, ...bensStandby }));
+  spendAnns2099(db); // Ann spends her elected days meanwhile
+
+  const acceptD = acceptTrade(db, as(db, 'b'), { tradeId: direct.id });
+  assert.strictEqual(reasonOf(acceptD), 'invalid');
+  assert.ok(msg(acceptD).includes(overdrawsAnn), msg(acceptD));
+  const acceptO = acceptTrade(db, as(db, 'a'), { tradeId: open.id, responseUserId: 'b' });
+  assert.strictEqual(reasonOf(acceptO), 'invalid');
+  assert.ok(msg(acceptO).includes(overdrawsAnn), msg(acceptO));
+  assert.deepStrictEqual([direct.status, open.status], ['open', 'open']);
+  assert.strictEqual(owner(db, '2099-01-05', 'day'), 'a', 'nothing swapped');
+  assert.deepStrictEqual(db.schedules[0].extraElections!.a, { incentive: 0, vacationByYear: { 2099: 2 } }, 'election untouched');
+}
+
+// ---- the taker's year counts too ----
+{
+  // Ben is the one who'd lose a counting shift: Ann offers her standby.
+  const db = mkDb(
+    [mkUser('a', 'Ann'), mkUser('b', 'Ben', { vacationDays: 0 })],
+    [A('a', '2099-01-10', 'sb'), A('b', '2099-01-05', 'day'), A('b', '2099-01-06', 'day')]
+  );
+  db.shiftTypes.push(sb);
+  db.schedules[0].extraElections = { b: { incentive: 0, vacationByYear: { 2099: 2 } } };
+  db.schedules.push({ ...otherSchedule('sch2', ['2099-03-01', '2099-03-02']), vacationCharges: [
+    { userId: 'b', date: '2099-03-01', cause: 'shortfall' }, { userId: 'b', date: '2099-03-02', cause: 'shortfall' },
+  ] });
+  assert.deepStrictEqual(swapPartners(db, 'sch1', 'a', bensStandby, TODAY), [], "every swap would overdraw Ben's 2099");
 }
 
 // ===== start date & away time gate taking a shift in a trade =====

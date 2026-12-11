@@ -673,6 +673,48 @@ for (const to of [person('cy'), OPEN, contractor('Dana')]) {
   assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: {} });
 }
 
+// ---- reassign: an overdrawn year warns the admin (ADR 0004) ----
+// Bea owes nothing and elected both her extra days as 2099 vacation. She has
+// no allowance of her own, and `spent` days of 2099 are charged on another
+// schedule.
+function electedDb(spent: number): Db {
+  const db = reassignDb({ requiredShifts: 0, vacationDays: 0 });
+  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  db.schedules[0].extraElections = { bea: { incentive: 0, vacationByYear: { 2099: 2 } } };
+  db.schedules.unshift({
+    id: 'sch0', startDate: '2099-03-01', endDate: '2099-03-31', createdAt: '2099-01-01T00:00:00Z', version: 1, userIds: ['bea'],
+    assignments: [], unfilled: [], counts: {}, warnings: [],
+    vacationCharges: Array.from({ length: spent }, (_, i) => shortfallOn(`2099-03-0${i + 1}`)),
+  });
+  return db;
+}
+const overdrawn = (name: string, year: number) => ({
+  kind: 'overdrawn year',
+  message: `This would overdraw ${name}'s ${year} vacation year: it takes back elected vacation days already used.`,
+});
+const sch1 = (db: Db) => db.schedules.find((s) => s.id === 'sch1')!;
+
+// Taking a seat from Bea trims an elected day she has already spent: the
+// warning names her (the one giving the seat up) and the year, and once
+// confirmed the move goes through and the election is trimmed.
+for (const to of [person('cy'), OPEN, contractor('Dana')]) {
+  const db = electedDb(2);
+  const move = { date: '2099-01-05', from: person('bea'), to };
+  const refused = reassign(db, move);
+  assert.strictEqual(reasonOf(refused), 'unconfirmed', to.kind);
+  assert.deepStrictEqual(warningsOf(refused), [overdrawn('Bea', 2099)], to.kind);
+  assert.deepStrictEqual(sch1(db).extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 2 } }, 'nothing changed');
+  const schedule = value(reassign(db, { ...move, confirmedWarnings: [overdrawn('Bea', 2099).message] }));
+  assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 1 } }, to.kind);
+}
+
+// With the trimmed day unspent, the same move overdraws nobody: no warning.
+{
+  const db = electedDb(1);
+  const schedule = value(reassign(db, { date: '2099-01-05', from: person('bea'), to: person('cy') }));
+  assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 1 } });
+}
+
 // Nothing re-settles on load: a schedule whose saved charges and elections
 // differ from a fresh settle keeps them until its next reassign.
 {
