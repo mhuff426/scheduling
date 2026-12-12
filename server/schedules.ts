@@ -19,6 +19,7 @@ import { selectableBlocks } from '../shared/blocks.js';
 import { schedulePersonValues } from '../shared/settlement.js';
 import { notifySettlementChanges } from './notifications.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
+import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorDraft.js';
 import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
   SeatHolder,
@@ -113,12 +114,22 @@ function generate(db: Db, range: { startDate: string; endDate: string }, choices
 }
 
 /**
- * Builds the schedule for schedule block `blockIndex`, which must be in the
- * selectable window and not already have a schedule, with the included shift
- * types and people and the contractor shifts (see parseBuildChoices), whose
- * seats the generator leaves alone. Moves the rotation cursor forward.
+ * Build: makes the generator draft for schedule block `blockIndex` and saves
+ * it in one go (makeBuildDraft, then saveDraft).
  */
-export function buildSchedule(db: Db, { actor, today }: CommandContext, input: BuildInput): Outcome<Schedule> {
+export function buildSchedule(db: Db, ctx: CommandContext, input: BuildInput): Outcome<Schedule> {
+  const draft = makeBuildDraft(db, ctx, input);
+  return draft.ok ? saveDraft(db, ctx, draft.value) : draft;
+}
+
+/**
+ * Makes the generator draft for schedule block `blockIndex`, which must be in
+ * the selectable window and not already have a schedule, with the included
+ * shift types and people and the contractor shifts (see parseBuildChoices),
+ * whose seats the generator leaves alone. Touches no data: saveDraft stores
+ * it and moves the rotation cursor forward.
+ */
+export function makeBuildDraft(db: Db, { actor, today }: CommandContext, input: BuildInput): Outcome<GeneratorDraft> {
   const no = requireCan(actor, 'buildSchedules');
   if (no) return no;
   const cadence = cadenceToBuild(db);
@@ -129,46 +140,54 @@ export function buildSchedule(db: Db, { actor, today }: CommandContext, input: B
   if (!block) return outsideWindow();
   const { startDate, endDate } = block;
   const range = { startDate, endDate };
-  // Checked under the transaction's lock (plus a UNIQUE(start_date) backstop in
-  // the schema), so two admins building the same block can't both win.
+  // Checked again on save (the fingerprint covers the schedules) under the
+  // transaction's lock (plus a UNIQUE(start_date) backstop in the schema), so
+  // two admins building the same block can't both win.
   if (db.schedules.some((s) => s.startDate === startDate))
     return refuse('invalid', 'A schedule for this block already exists — use Rebuild to redo it.');
   const choices = parseBuildChoices(db, range, input);
   if (isRefused(choices)) return choices;
 
   const { schedule, nextRotationCursor } = generate(db, range, choices);
-  db.schedules.push(schedule);
-  db.meta.rotationCursor = nextRotationCursor;
-  return ok(schedule);
+  return ok({ schedule, replaces: null, nextRotationCursor, fingerprint: draftFingerprint(db) });
 }
 
 const STALE_REBUILD = 'This schedule changed since you started rebuilding — review and run again';
+const BLOCK_STARTED = "This schedule's block has started — it can't be rebuilt.";
 
 /**
  * Rebuild (GLOSSARY.md): replaces a schedule whose block hasn't started with
  * a newly built one for the same block, from the same choices a Build takes.
- * Refused as stale when the schedule changed since the modal pre-filled from
- * `expectedVersion`, and invalid when it would discard trades, extra-day
- * elections or giveaway charges (see rebuildDiscards) without
- * `acknowledgedDiscards`. Discards what Delete does (the schedule, with its
- * elections and charges) and the schedule's trades before the generator
- * runs, so nothing of the old schedule shapes the new one (year balances,
- * preference standings). The new schedule keeps the old one's id and place,
- * one version on. Moves the rotation cursor forward, as Build does.
+ * Makes the generator draft and saves it in one go (makeRebuildDraft, then
+ * saveDraft).
  */
-export function rebuildSchedule(db: Db, { actor, today }: CommandContext, input: RebuildInput): Outcome<Schedule> {
+export function rebuildSchedule(db: Db, ctx: CommandContext, input: RebuildInput): Outcome<Schedule> {
+  const draft = makeRebuildDraft(db, ctx, input);
+  return draft.ok ? saveDraft(db, ctx, draft.value) : draft;
+}
+
+/**
+ * Makes a Rebuild's generator draft. Refused as stale when the schedule
+ * changed since the modal pre-filled from `expectedVersion`, and invalid when
+ * it would discard trades, extra-day elections or giveaway charges (see
+ * rebuildDiscards) without `acknowledgedDiscards`. The generator runs as if
+ * what Delete discards (the schedule, with its elections and charges) and the
+ * schedule's trades were already gone, so nothing of the old schedule shapes
+ * the new one (year balances, preference standings). The draft keeps the old
+ * schedule's id, one version on. Touches no data: saveDraft replaces the old
+ * schedule and moves the rotation cursor forward, as Build does.
+ */
+export function makeRebuildDraft(db: Db, { actor, today }: CommandContext, input: RebuildInput): Outcome<GeneratorDraft> {
   const no = requireCan(actor, 'buildSchedules');
   if (no) return no;
-  const idx = db.schedules.findIndex((s) => s.id === input.id);
-  if (idx === -1) return refuse('not_found', 'Schedule not found.');
-  const old = db.schedules[idx];
-  if (blockHasStarted(old, today)) return refuse('invalid', "This schedule's block has started — it can't be rebuilt.");
+  const old = db.schedules.find((s) => s.id === input.id);
+  if (!old) return refuse('not_found', 'Schedule not found.');
+  if (blockHasStarted(old, today)) return refuse('invalid', BLOCK_STARTED);
   // Anything Build refuses for the block: no cadence or shift types, or a
   // block that isn't (or, since a cadence change, is no longer) in the window.
   const cadence = cadenceToBuild(db);
   if (isRefused(cadence)) return cadence;
-  if (!selectableBlocks(cadence, today).some((b) => b.startDate === old.startDate && b.endDate === old.endDate))
-    return outsideWindow();
+  if (!inWindow(cadence, today, old)) return outsideWindow();
   const stale = staleRefusal(old, input.expectedVersion, 'This schedule', STALE_REBUILD);
   if (stale) return stale;
   const range = { startDate: old.startDate, endDate: old.endDate };
@@ -177,15 +196,59 @@ export function rebuildSchedule(db: Db, { actor, today }: CommandContext, input:
   if (discardsAnything(rebuildDiscards(db, old)) && input.acknowledgedDiscards !== true)
     return refuse('invalid', 'This rebuild discards trades, extra-day elections or giveaway charges — tick "I understand" to run it.');
 
-  db.schedules.splice(idx, 1);
-  db.trades = db.trades.filter((t) => t.scheduleId !== old.id);
-  const { schedule, nextRotationCursor } = generate(db, range, choices);
+  const { schedule, nextRotationCursor } = generate(withoutSchedule(db, old.id), range, choices);
   schedule.id = old.id;
   schedule.version = old.version + 1;
-  db.schedules.splice(idx, 0, schedule);
-  db.meta.rotationCursor = nextRotationCursor;
+  return ok({
+    schedule, replaces: { id: old.id, version: old.version }, nextRotationCursor, fingerprint: draftFingerprint(db),
+  });
+}
+
+/**
+ * Saves a generator draft (or a version made from one): a Build's is added,
+ * a Rebuild's replaces the old schedule and drops its trades. Refused as
+ * stale when anything the build read has changed since the draft was made
+ * (see draftFingerprint), and refused as Build or Rebuild would be when the
+ * block has since started or left the selectable window. Moves the rotation
+ * cursor and settles the schedule (ADR 0004): for an unchanged generator
+ * draft that gives back the charges it was built with. The schedule's counts
+ * and warnings are the draft's own, so whoever changes its assignments
+ * re-summarizes it. Build and Rebuild announce nothing.
+ */
+export function saveDraft(db: Db, { actor, today }: CommandContext, draft: GeneratorDraft): Outcome<Schedule> {
+  const no = requireCan(actor, 'buildSchedules');
+  if (no) return no;
+  if (draftFingerprint(db) !== draft.fingerprint) return refuse('stale', STALE_DRAFT);
+  const schedule: Schedule = structuredClone(draft.schedule);
+  if (draft.replaces && blockHasStarted(schedule, today)) return refuse('invalid', BLOCK_STARTED);
+  const cadence = cadenceToBuild(db);
+  if (isRefused(cadence)) return cadence;
+  if (!inWindow(cadence, today, schedule)) return outsideWindow();
+
+  if (draft.replaces) {
+    const { id } = draft.replaces;
+    const idx = db.schedules.findIndex((s) => s.id === id);
+    db.schedules.splice(idx, 1, schedule);
+    db.trades = db.trades.filter((t) => t.scheduleId !== id);
+  } else {
+    db.schedules.push(schedule);
+  }
+  db.meta.rotationCursor = draft.nextRotationCursor;
+  resettle(db, schedule);
   return ok(schedule);
 }
+
+// Is the block from startDate to endDate in the selectable window as of today?
+const inWindow = (cadence: Cadence, today: string, block: { startDate: string; endDate: string }) =>
+  selectableBlocks(cadence, today).some((b) => b.startDate === block.startDate && b.endDate === block.endDate);
+
+// The data as a Rebuild's generator sees it: without the schedule it
+// replaces or that schedule's trades. Shallow: the generator only reads.
+const withoutSchedule = (db: Db, id: string): Db => ({
+  ...db,
+  schedules: db.schedules.filter((s) => s.id !== id),
+  trades: db.trades.filter((t) => t.scheduleId !== id),
+});
 
 // The longest contractor name kept.
 const MAX_CONTRACTOR_LABEL = 80;
