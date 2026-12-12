@@ -2,6 +2,7 @@
 import assert from 'assert';
 import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
 import { summarizeSchedule } from './scheduler.js';
+import { editPerson } from './people.js';
 import { normalizeDb } from './db.js';
 import { extraDays, shortfall, yearBalance } from '../shared/settlement.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
@@ -1117,6 +1118,37 @@ function withHistory(db: Db, schedule: Schedule) {
     body: { error: 'This schedule changed since you started rebuilding — review and run again', code: 'version_conflict' },
   });
   assert.deepStrictEqual(s2.db, kept, 'unchanged');
+}
+
+// ---- overnight targets: a change to someone's overnight preference only affects schedules built afterwards (#110)
+{
+  // Ann asks for 90% overnight, Ben has No preference; a Day and a Night
+  // every day (a 50% roster overnight share).
+  const db = mkDb({ users: [admin, mkUser('a', 'Ann', { overnightPreference: 90 }), mkUser('b', 'Ben')], shiftTypes: [day, night] });
+  const people = [usual(db, 'a'), usual(db, 'b')];
+  const first = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people })));
+  const annTarget = first.overnightShares!.a.target;
+  assert.ok(annTarget > first.overnightShares!.b.target, 'the build stores each person\'s overnight target');
+  const held = (uid: string) => first.assignments.filter((x) => x.userId === uid);
+  assert.deepStrictEqual(first.overnightShares!.a,
+    { overnight: held('a').filter((x) => x.shiftTypeId === 'night').length, counting: held('a').length,
+      share: held('a').filter((x) => x.shiftTypeId === 'night').length / held('a').length, target: annTarget },
+    'and her overnight share of the counting shifts she holds');
+  assert.ok(!('admin' in first.overnightShares!), 'only included people');
+
+  // Ann now asks for 10%. Reassigning one of her shifts re-summarizes the
+  // schedule, against the target it was built with.
+  value(editPerson(db, as(db, 'a'), { id: 'a', overnightPreference: 10 }));
+  const mine = held('a')[0];
+  value(reassignShift(db, as(db, 'admin'), {
+    id: first.id, date: mine.date, shiftTypeId: mine.shiftTypeId, from: { kind: 'person', userId: 'a' }, to: { kind: 'open' },
+  }));
+  assert.strictEqual(first.overnightShares!.a.target, annTarget, 'the built schedule keeps its target');
+  assert.strictEqual(first.overnightShares!.a.counting, held('a').length, 'its share follows the reassign');
+
+  // The next schedule built uses her new preference.
+  const second = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { blockIndex: 1, people })));
+  assert.ok(second.overnightShares!.a.target < second.overnightShares!.b.target, 'a later build uses the new preference');
 }
 
 console.log('All schedule tests passed.');

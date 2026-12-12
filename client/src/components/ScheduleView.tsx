@@ -542,7 +542,11 @@ function SettlementCard({ db, schedule, user, self, act }: { db: AppState; sched
   );
 }
 
-// Admin/HR overview: settlement for every person in the block.
+// A fraction as a whole percentage.
+const pct = (f: number) => `${Math.round(f * 100)}%`;
+
+// Admin/HR overview: settlement for every person in the block, and each
+// person's overnight share next to their overnight target.
 function AdminSettlementTable({ db, schedule, users }: { db: AppState; schedule: Schedule; users: User[] }) {
   return (
     <div className="card">
@@ -553,11 +557,13 @@ function AdminSettlementTable({ db, schedule, users }: { db: AppState; schedule:
             <th>Employee</th><th>Worked</th><th>Required</th>
             <th>Vacation charges</th><th>Extra days</th>
             <th>→ Elected as vacation</th><th>→ Elected as incentive pay</th>
+            <th>Overnight share (target)</th>
           </tr>
         </thead>
         <tbody>
           {users.map((u) => {
             const s = settlementFor(db, schedule, u);
+            const o = schedule.overnightShares?.[u.id];
             return (
               <tr key={u.id}>
                 <td><span className="dot" style={{ background: safeBg(u.color) }} /> {u.name}</td>
@@ -567,6 +573,11 @@ function AdminSettlementTable({ db, schedule, users }: { db: AppState; schedule:
                 <td>{s.extra}</td>
                 <td>{s.vacation}{s.vacationPerYear && <span className="muted small"> ({s.vacationPerYear})</span>}</td>
                 <td>{s.election.incentive}</td>
+                <td>
+                  {o ? (
+                    <>{pct(o.share)} <span className="muted small">(target {pct(o.target)}; {o.overnight} of {o.counting})</span></>
+                  ) : '—'}
+                </td>
               </tr>
             );
           })}

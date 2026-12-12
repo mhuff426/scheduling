@@ -186,6 +186,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       const elections: unknown[][] = [];
       const electionVacation: unknown[][] = [];
       const prefAsks: unknown[][] = [];
+      const overnightShares: unknown[][] = [];
       db.schedules.forEach((s, i) => {
         schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, s.version, i]);
         (s.userIds || []).forEach((uid, j) => {
@@ -204,6 +205,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
           for (const year of electedYears(e)) electionVacation.push([s.id, uid, year, electedVacationInYear(e, year)]);
         }
         for (const [uid, n] of Object.entries(s.preferenceStats?.asks || {})) prefAsks.push([s.id, uid, n]);
+        for (const [uid, o] of Object.entries(s.overnightShares || {})) overnightShares.push([s.id, uid, o.overnight, o.counting, o.target]);
       });
       return [
         { table: 'schedules', columns: ['id', 'start_date', 'end_date', 'created_at', 'preference_median', 'version', 'position'], rows: schedules },
@@ -218,6 +220,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         { table: 'schedule_extra_elections', columns: ['schedule_id', 'user_id', 'incentive'], rows: elections },
         { table: 'schedule_election_vacation', columns: ['schedule_id', 'user_id', 'year', 'days'], rows: electionVacation },
         { table: 'schedule_preference_asks', columns: ['schedule_id', 'user_id', 'asks'], rows: prefAsks },
+        { table: 'schedule_overnight_shares', columns: ['schedule_id', 'user_id', 'overnight', 'counting', 'target'], rows: overnightShares },
       ];
     }
     case 'trades': {
@@ -329,7 +332,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     userRows, userRoleRows, roleRows, shiftTypeRows, allowedRoleRows, timeOffRows,
     awayRows, holidayRows, scheduleRows, schedUserRows, assignmentRows, unfilledRows,
     countRows, warningRows, vacChargeRows, electionRows, electionVacationRows, prefAskRows,
-    tradeRows, responseRows, notificationRows, schedTypeRows, contractorRows,
+    tradeRows, responseRows, notificationRows, schedTypeRows, contractorRows, overnightShareRows,
   ] = await Promise.all([
     all(conn, 'users'), all(conn, 'user_roles'), all(conn, 'roles'),
     all(conn, 'shift_types'), all(conn, 'shift_type_allowed_roles'), all(conn, 'time_off'),
@@ -343,6 +346,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     all(conn, 'trades'), all(conn, 'trade_responses'), all(conn, 'notifications'),
     all(conn, 'schedule_shift_types'),
     all(conn, 'schedule_contractor_shifts', '`schedule_id`, `position`'),
+    all(conn, 'schedule_overnight_shares', '`schedule_id`, `user_id`'),
   ]);
 
   const s = settingsRows[0];
@@ -433,6 +437,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
       (electionVacationBySched.get(scheduleId) || []).filter((x) => x.user_id === userId).map((x) => [String(x.year), x.days])
     );
   const asksBySched = groupBy(prefAskRows, 'schedule_id');
+  const overnightBySched = groupBy(overnightShareRows, 'schedule_id');
   const schedules: Schedule[] = scheduleRows.map((r) => ({
     id: r.id,
     startDate: r.start_date,
@@ -447,6 +452,12 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     contractorShifts: (contractorsBySched.get(r.id) || []).map((c) => ({ date: c.date, shiftTypeId: c.shift_type_id, label: c.label ?? null })),
     counts: recordOf(countsBySched.get(r.id) || [], (x) => x.shift_count),
     warnings: (warningsBySched.get(r.id) || []).map((w) => w.message),
+    // Absent on schedules predating overnight shares.
+    ...(overnightBySched.has(r.id) ? {
+      overnightShares: recordOf(overnightBySched.get(r.id)!, (x) => ({
+        overnight: x.overnight, counting: x.counting, share: x.counting ? x.overnight / x.counting : 0, target: x.target,
+      })),
+    } : {}),
     createdAt: r.created_at,
     version: scheduleVersionFromRow(r),
     vacationCharges: (chargesBySched.get(r.id) || []).map((c) => ({ userId: c.user_id, date: c.date, cause: c.cause })),

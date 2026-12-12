@@ -231,6 +231,18 @@ export const SCHEMA_STATEMENTS: string[] = [
     PRIMARY KEY (\`schedule_id\`, \`user_id\`, \`year\`),
     FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
+  // Each included person's overnight share on a schedule: the overnight and
+  // all counting shifts they hold, and the overnight target the schedule was
+  // built with (a fraction). The share itself is overnight / counting.
+  `CREATE TABLE IF NOT EXISTS \`schedule_overnight_shares\` (
+    \`schedule_id\` VARCHAR(64) NOT NULL,
+    \`user_id\` VARCHAR(64) NOT NULL,
+    \`overnight\` INT NOT NULL,
+    \`counting\` INT NOT NULL,
+    \`target\` DOUBLE NOT NULL,
+    PRIMARY KEY (\`schedule_id\`, \`user_id\`),
+    FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
+  ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`schedule_preference_asks\` (
     \`schedule_id\` VARCHAR(64) NOT NULL,
     \`user_id\` VARCHAR(64) NOT NULL,

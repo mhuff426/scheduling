@@ -298,6 +298,10 @@ function settledFixture(): Db {
       'u-co': { vacationByYear: { '2026': 2 }, incentive: 0 },
     },
     preferenceStats: { asks: { 'u-emp': 1, 'u-co': 3 }, median: 2 },
+    overnightShares: {
+      'u-emp': { overnight: 0, counting: 3, share: 0, target: 0 },
+      'u-co': { overnight: 0, counting: 1, share: 0, target: 0.9 },
+    },
     personValues: {
       'u-admin': { requiredShifts: null, shiftMaximum: null },
       'u-emp': { requiredShifts: 2, shiftMaximum: null },
@@ -332,7 +336,7 @@ function settledFixture(): Db {
   assert.deepStrictEqual(s.personValues, { 'u-emp': { requiredShifts: 2, shiftMaximum: null } }, 'only their own required shifts and maximum');
 }
 
-// ---- an employee's schedules carry no warnings, counts or preference stats ----
+// ---- an employee's schedules carry no warnings, counts, preference stats or overnight shares ----
 {
   for (const tab of ['schedule', 'preferences', 'trades']) {
     const r = project(settledFixture(), 'u-emp', { kind: 'tab', tab });
@@ -341,6 +345,7 @@ function settledFixture(): Db {
     assert.ok(!('warnings' in s), `${tab}: no warnings`);
     assert.ok(!('counts' in s), `${tab}: no counts`);
     assert.ok(!('preferenceStats' in s), `${tab}: no preference stats`);
+    assert.ok(!('overnightShares' in s), `${tab}: no overnight shares or targets`);
   }
 }
 
@@ -385,6 +390,7 @@ function settledFixture(): Db {
   assert.deepStrictEqual(s.warnings, ['Cal Coworker is below required shifts']);
   assert.deepStrictEqual(s.counts, { 'u-emp': 3, 'u-co': 1 });
   assert.deepStrictEqual(s.preferenceStats, { asks: { 'u-emp': 1, 'u-co': 3 }, median: 2 });
+  assert.deepStrictEqual(s.overnightShares?.['u-co'], { overnight: 0, counting: 1, share: 0, target: 0.9 });
 }
 
 // ---- must-off days (#55): private to their owner and the admins; full days for everyone ----
