@@ -10,6 +10,7 @@
 import { EMPLOYEE_ROLE, newId } from './db.js';
 import { can } from './capabilities.js';
 import { OVERNIGHT_PREFERENCE_RULE, overnightPreferenceFrom } from '../shared/overnightPreference.js';
+import { preferenceNoteTextFrom } from '../shared/preferenceNote.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { bumpVersion, staleRefusal } from './staleness.js';
 import { isDate } from '../shared/blocks.js';
@@ -85,12 +86,12 @@ export interface PersonEdit {
   firstName?: unknown; lastName?: unknown; name?: unknown; email?: unknown; employeeId?: unknown;
   roles?: unknown; vacationDays?: unknown; requiredShifts?: unknown; maxConsecutiveNights?: unknown;
   maxShiftsOverride?: unknown; startDate?: unknown; color?: unknown; theme?: unknown;
-  overnightPreference?: unknown;
+  overnightPreference?: unknown; preferenceNote?: unknown;
 }
 
 // What a person may change on their own record from the Preferences page.
 // Everything else on a person is the admins' to change.
-const OWN_PREFERENCES = ['theme', 'maxConsecutiveNights', 'overnightPreference'] as const;
+const OWN_PREFERENCES = ['theme', 'maxConsecutiveNights', 'overnightPreference', 'preferenceNote'] as const;
 const onlyOwnPreferences = (input: PersonEdit) =>
   (Object.keys(input) as (keyof PersonEdit)[]).every((k) =>
     k === 'id' || k === 'expectedVersion' || input[k] === undefined || (OWN_PREFERENCES as readonly string[]).includes(k));
@@ -110,6 +111,8 @@ export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit)
   // Validated before anything changes, so a refusal leaves the person as they were.
   const overnight = input.overnightPreference === undefined ? undefined : overnightPreferenceFrom(input.overnightPreference);
   if (input.overnightPreference !== undefined && overnight === undefined) return refuse('invalid', OVERNIGHT_PREFERENCE_RULE);
+  const note = input.preferenceNote === undefined ? undefined : preferenceNoteTextFrom(input.preferenceNote);
+  if (note && 'error' in note) return refuse('invalid', note.error);
   let nameChanged = false;
   if (input.firstName !== undefined) {
     const f = String(input.firstName).trim();
@@ -142,6 +145,7 @@ export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit)
   if (input.requiredShifts !== undefined) user.requiredShifts = countOrNull(input.requiredShifts, 0);
   if (input.maxConsecutiveNights !== undefined) user.maxConsecutiveNights = countOrNull(input.maxConsecutiveNights, 1);
   if (overnight !== undefined) user.overnightPreference = overnight;
+  if (note) setPreferenceNote(user, note.text);
   if (input.maxShiftsOverride !== undefined) user.maxShiftsOverride = countOrNull(input.maxShiftsOverride, 1);
   if (input.startDate !== undefined) {
     const d = input.startDate;
@@ -151,6 +155,13 @@ export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit)
   if (input.theme !== undefined) user.theme = input.theme === 'dark' ? 'dark' : 'light';
   bumpVersion(user);
   return ok(user);
+}
+
+// Saving a note (re)starts it Not yet screened; saving the same text again
+// leaves it, and whatever screening found, as it was. No text means no note.
+function setPreferenceNote(user: User, text: string | null) {
+  if (text === null) delete user.preferenceNote;
+  else if (user.preferenceNote?.text !== text) user.preferenceNote = { text, status: 'unscreened' };
 }
 
 /** Removes a person with their must-off days and away time. The route then clears their auth rows. */

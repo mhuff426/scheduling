@@ -29,6 +29,10 @@ export interface User {
   // The overnight preference: a whole percentage in 5% steps from 0 to 100,
   // or null/absent for No preference. Private to the person and admins.
   overnightPreference?: number | null;
+  // The preference note, absent when the person has none. Private to the
+  // person and admins (ADR 0002): it rides on the user record, which coworkers
+  // only ever receive as id, name and colour.
+  preferenceNote?: PreferenceNote;
   startDate?: string | null;
   theme?: 'light' | 'dark';
   version?: number;
@@ -41,6 +45,17 @@ export interface User {
   // NOT persisted on the users table (it lives in user_credentials.registered).
   // Credentials (password hash, tokens) never ride on this type.
   registered?: boolean;
+}
+
+// Where a preference note stands with screening. Every saved note starts
+// 'unscreened' (shown as Not yet screened); screening (#119) adds 'passed' and
+// 'flagged', and admin review (#120) records a cleared or upheld flag
+// alongside, so these widen the union and add fields rather than reshape it.
+export type PreferenceNoteStatus = 'unscreened';
+
+export interface PreferenceNote {
+  text: string; // trimmed, 1 to 2,000 characters (shared/preferenceNote.ts)
+  status: PreferenceNoteStatus;
 }
 
 export interface ShiftType {
