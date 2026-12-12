@@ -28,8 +28,12 @@ export interface ScreeningDeps {
   screener: () => Promise<Screener | null>;
 }
 
-/** How a screening ended: the note's new status, or why it wasn't changed. */
-export type ScreeningResult = 'passed' | 'flagged' | 'unscreened' | 'stale' | 'no-note';
+/**
+ * How a screening ended: the note's new status ('unscreened' when there was
+ * no screener or it failed), 'stale' when the note changed meanwhile, or
+ * 'nothing-to-screen' when there is no unscreened note.
+ */
+export type ScreeningResult = 'passed' | 'flagged' | 'unscreened' | 'stale' | 'nothing-to-screen';
 
 /**
  * Screens `userId`'s note if it is unscreened, and writes the verdict back
@@ -37,10 +41,17 @@ export type ScreeningResult = 'passed' | 'flagged' | 'unscreened' | 'stale' | 'n
  */
 export async function screenNote(deps: ScreeningDeps, userId: string): Promise<ScreeningResult> {
   const note = (await deps.read()).users.find((u) => u.id === userId)?.preferenceNote;
-  if (!note || note.status !== 'unscreened') return 'no-note';
+  if (!note || note.status !== 'unscreened') return 'nothing-to-screen';
   const screener = await deps.screener();
   if (!screener) return 'unscreened';
-  const verdict = await screener(note.text);
+  let verdict: Verdict;
+  try {
+    verdict = await screener(note.text);
+  } catch (err) {
+    // Only the kind of failure: an SDK error's message may carry request details.
+    console.error(`[screening] ${userId}'s note stays unscreened: ${err instanceof Error ? err.name : typeof err}`);
+    return 'unscreened';
+  }
   return deps.mutate((db) => recordVerdict(db, userId, note.text, verdict));
 }
 

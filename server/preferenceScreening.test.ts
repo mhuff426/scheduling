@@ -3,7 +3,8 @@
 // and it becomes Passed or Flagged with a reason. Here the screener is a stub
 // (a function from note text to verdict), so nothing needs a network or a key.
 import assert from 'assert';
-import { screenNote, type Screener, type ScreeningDeps } from './preferenceScreening.js';
+import { screenNote, type Screener, type ScreeningDeps, type Verdict } from './preferenceScreening.js';
+import { editPerson } from './people.js';
 import type { Db, User } from '../shared/types.js';
 
 const mkUser = (id: string, name: string, roles: string[], extra: Partial<User> = {}): User => ({
@@ -64,6 +65,72 @@ for (const [flag, text, reason] of [
     assert.strictEqual(n.message, "Bea's preference note was flagged. Review it under Admin → Preference notes.");
     assert.strictEqual(n.read, false);
   }
+}
+
+// ---- no key set: the note stays Not yet screened ----
+{
+  const db = mkDb();
+  assert.strictEqual(await screenNote(depsFor(db, null), 'bea'), 'unscreened');
+  assert.deepStrictEqual(bea(db).preferenceNote, { text: 'Mornings, please.', status: 'unscreened' });
+}
+
+// ---- the screening call fails: the note stays Not yet screened, and nothing throws ----
+{
+  const db = mkDb();
+  const failing: Screener = async () => { throw new Error('Anthropic is unreachable'); };
+  assert.strictEqual(await screenNote(depsFor(db, failing), 'bea'), 'unscreened');
+  assert.deepStrictEqual(bea(db).preferenceNote, { text: 'Mornings, please.', status: 'unscreened' });
+  assert.deepStrictEqual(db.notifications, []);
+}
+
+// ---- the note is edited while it is being screened: the stale verdict is thrown away ----
+{
+  const db = mkDb();
+  const editedMeanwhile: Screener = async () => {
+    bea(db).preferenceNote = { text: 'Evenings, please.', status: 'unscreened' };
+    return { status: 'flagged', flag: 'rules-out', reason: 'Rules out mornings.' };
+  };
+  assert.strictEqual(await screenNote(depsFor(db, editedMeanwhile), 'bea'), 'stale');
+  assert.deepStrictEqual(bea(db).preferenceNote, { text: 'Evenings, please.', status: 'unscreened' });
+  assert.deepStrictEqual(db.notifications, [], 'no one is told about a flag on text that is gone');
+}
+
+// ---- the note is cleared while it is being screened: nothing comes back ----
+{
+  const db = mkDb();
+  const clearedMeanwhile: Screener = async () => { delete bea(db).preferenceNote; return { status: 'passed' }; };
+  assert.strictEqual(await screenNote(depsFor(db, clearedMeanwhile), 'bea'), 'stale');
+  assert.strictEqual(bea(db).preferenceNote, undefined);
+}
+
+// ---- editing a note screens it again ----
+{
+  const db = mkDb();
+  const verdicts: Record<string, Verdict> = {
+    'Mornings, please.': { status: 'passed' },
+    'Never weekends.': { status: 'flagged', flag: 'rules-out', reason: 'Rules out every weekend.' },
+  };
+  const deps = depsFor(db, async (text) => verdicts[text]);
+  assert.strictEqual(await screenNote(deps, 'bea'), 'passed');
+  const ctx = { actor: bea(db), today: '2050-01-01' };
+  assert.ok(editPerson(db, ctx, { id: 'bea', preferenceNote: 'Never weekends.' }).ok);
+  assert.deepStrictEqual(bea(db).preferenceNote, { text: 'Never weekends.', status: 'unscreened' }, 'the edit is unscreened');
+  assert.strictEqual(await screenNote(deps, 'bea'), 'flagged');
+  assert.deepStrictEqual(bea(db).preferenceNote,
+    { text: 'Never weekends.', status: 'flagged', flag: 'rules-out', reason: 'Rules out every weekend.' });
+  // Edited back to something fine, the flag goes with it.
+  assert.ok(editPerson(db, ctx, { id: 'bea', preferenceNote: 'Mornings, please.' }).ok);
+  assert.deepStrictEqual(bea(db).preferenceNote, { text: 'Mornings, please.', status: 'unscreened' });
+  assert.strictEqual(await screenNote(deps, 'bea'), 'passed');
+}
+
+// ---- a note already screened isn't screened again ----
+{
+  const db = mkDb();
+  bea(db).preferenceNote = { text: 'Mornings, please.', status: 'passed' };
+  let calls = 0;
+  assert.strictEqual(await screenNote(depsFor(db, async () => { calls++; return { status: 'passed' }; }), 'bea'), 'nothing-to-screen');
+  assert.strictEqual(calls, 0);
 }
 
 console.log('preferenceScreening.test.ts: all passed');
