@@ -76,7 +76,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   addAgentRun(built, {
     id: 'run-r', startDate: old.startDate, endDate: old.endDate, status: 'finished', startedBy: 'admin', startedAt: '',
     draft, assignments: draft.schedule.assignments, unfilled: draft.schedule.unfilled, moves: [], rejected: [], error: null,
-    model: 'claude-opus-5-5', limits: { moves: 300, turns: 40, minutes: 15 }, instructions: '', tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    model: 'claude-opus-5-5', limits: { moves: 300, turns: 40, minutes: 15 }, runInstructions: '', tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   });
   assert.strictEqual(refusalOf(makeRebuildDraft(built, as(built, 'admin'), rebuild)), `conflict: ${RUN_PENDING}`);
 }
@@ -298,27 +298,27 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
 // ---- run instructions are kept on the run as written, for this run only ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), instructions: '  Give Ann the weekends.  ' }));
-  assert.strictEqual(run.instructions, 'Give Ann the weekends.', 'kept as written (trimmed), names and all');
-  assert.strictEqual(value(startAgentPass(mkDb(), as(db, 'admin'), buildInput(mkDb()))).instructions, '', 'none by default');
+  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), runInstructions: '  Give Ann the weekends.  ' }));
+  assert.strictEqual(run.runInstructions, 'Give Ann the weekends.', 'kept as written (trimmed), names and all');
+  assert.strictEqual(value(startAgentPass(mkDb(), as(db, 'admin'), buildInput(mkDb()))).runInstructions, '', 'none by default');
 
   const built = mkDb();
   const old = value(buildSchedule(built, as(built, 'admin'), buildInput(built)));
-  const rebuilt = value(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { instructions: 'Ben first.' })));
-  assert.strictEqual(rebuilt.instructions, 'Ben first.');
+  const rebuilt = value(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { runInstructions: 'Ben first.' })));
+  assert.strictEqual(rebuilt.runInstructions, 'Ben first.');
 
   const other = mkDb();
-  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), instructions: 'x'.repeat(2001) })),
+  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 'x'.repeat(2001) })),
     'invalid: Run instructions can be at most 2,000 characters (these have 2,001).');
-  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), instructions: 5 })),
+  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 5 })),
     'invalid: Run instructions must be text.');
-  assert.ok(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), instructions: 'x'.repeat(2000) }).ok);
+  assert.ok(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 'x'.repeat(2000) }).ok);
 }
 
 // ---- the preview warns of names in the run instructions it couldn't match ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), instructions: 'Give Ann the weekends and keep Zed off nights. Ben too.' }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), runInstructions: 'Give Ann the weekends and keep Zed off nights. Ben too.' }));
   assert.deepStrictEqual(agentRunPreview(db, run).instructionWarnings, ["Couldn't match a name: 'Zed'"]);
   const plain = mkDb();
   assert.deepStrictEqual(agentRunPreview(plain, value(startAgentPass(plain, as(plain, 'admin'), buildInput(plain)))).instructionWarnings, []);

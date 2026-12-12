@@ -24,7 +24,7 @@ const STILL_RUNNING = 'The agent pass is still running — wait for it to finish
 const BREAKS_LIMITS = 'The agent version breaks a never-worse limit — only the generator draft can be saved.';
 
 /** Run agent pass's choices beside the Build's: the model, limits and run instructions (shared/agentSettings.ts). */
-export type AgentPassInput = BuildInput & { model?: unknown; limits?: unknown; instructions?: unknown };
+export type AgentPassInput = BuildInput & { model?: unknown; limits?: unknown; runInstructions?: unknown };
 
 /**
  * Run agent pass on a Build: makes the generator draft as Build would
@@ -40,7 +40,7 @@ export function startAgentPass(db: Db, ctx: CommandContext, input: AgentPassInpu
 }
 
 /** Run agent pass's choices beside the Rebuild's. */
-export type RebuildAgentPassInput = RebuildInput & { model?: unknown; limits?: unknown; instructions?: unknown };
+export type RebuildAgentPassInput = RebuildInput & { model?: unknown; limits?: unknown; runInstructions?: unknown };
 
 /**
  * Run agent pass on a Rebuild: makes the generator draft as Rebuild would
@@ -109,7 +109,7 @@ export function agentRunPreview(db: Db, run: AgentRun): AgentRunPreview {
     agentVersion: versionMetrics(ctx, version),
     brokenLimits: broken.map((b) => b.message),
     canSaveAgentVersion: run.status !== 'running' && broken.length === 0,
-    instructionWarnings: instructionNames(db, run.instructions).unmatched.map(couldntMatchName),
+    instructionWarnings: instructionNames(db, run.runInstructions ?? '').unmatched.map(couldntMatchName),
   };
 }
 

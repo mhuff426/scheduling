@@ -93,7 +93,7 @@ class Session implements AgentSession {
       notes: db.users
         .filter((u) => onSchedule.has(u.id) && mayReachAgent(u.preferenceNote))
         .map((u) => ({ userId: u.id, text: u.preferenceNote!.text })),
-      instructions: instructionNames(db, run.instructions ?? '', (id) => this.ids.of(id)).text,
+      runInstructions: instructionNames(db, run.runInstructions ?? '', (id) => this.ids.of(id)).text,
     };
   }
 

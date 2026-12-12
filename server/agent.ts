@@ -37,7 +37,7 @@ export interface AgentBrief {
   // cleared (mayReachAgent), each by its writer's user id.
   notes: { userId: string; text: string }[];
   // The run instructions with names swapped for opaque ids; '' for none.
-  instructions: string;
+  runInstructions: string;
 }
 
 /** The tools, as calls. Each move carries the agent's reason. */

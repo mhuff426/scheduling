@@ -31,11 +31,11 @@ export interface AgentSettings {
   model: AgentModel;
   limits: AgentLimits;
   // Run instructions as the admin wrote them (trimmed); '' for none.
-  instructions: string;
+  runInstructions: string;
 }
 
 /** The settings off the wire: left-out parts take the defaults; else what's wrong, in words. */
-export function parseAgentSettings(input: { model?: unknown; limits?: unknown; instructions?: unknown }): { ok: true; value: AgentSettings } | { ok: false; message: string } {
+export function parseAgentSettings(input: { model?: unknown; limits?: unknown; runInstructions?: unknown }): { ok: true; value: AgentSettings } | { ok: false; message: string } {
   const model = input.model ?? DEFAULT_AGENT_MODEL;
   const known = AGENT_MODELS.find((m) => m.id === model);
   if (!known) return { ok: false, message: `The agent pass runs on ${AGENT_MODELS.map((m) => m.label).join(' or ')}.` };
@@ -49,9 +49,9 @@ export function parseAgentSettings(input: { model?: unknown; limits?: unknown; i
       return { ok: false, message: `${label} must be a whole number from ${min} to ${max}.` };
     limits[key] = v;
   }
-  const written = input.instructions ?? '';
+  const written = input.runInstructions ?? '';
   if (typeof written !== 'string') return { ok: false, message: 'Run instructions must be text.' };
-  const instructions = written.trim();
-  if (instructions.length > RUN_INSTRUCTIONS_MAX) return { ok: false, message: runInstructionsTooLong(instructions.length) };
-  return { ok: true, value: { model: known.id, limits, instructions } };
+  const runInstructions = written.trim();
+  if (runInstructions.length > RUN_INSTRUCTIONS_MAX) return { ok: false, message: runInstructionsTooLong(runInstructions.length) };
+  return { ok: true, value: { model: known.id, limits, runInstructions } };
 }

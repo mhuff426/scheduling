@@ -212,7 +212,7 @@ function budgetLeft(limits: { moves: number; turns: number }, turn: number, move
 // The first message: the brief as JSON, every person by the run's opaque id.
 // Built field by field so nothing else about a person can slip in.
 function briefMessage(session: AgentSession): string {
-  const { draft, figures, ids, limits, notes, instructions } = session.brief;
+  const { draft, figures, ids, limits, notes, runInstructions } = session.brief;
   const brief = {
     block: figures.block,
     shiftTypes: figures.shiftTypes,
@@ -226,7 +226,7 @@ function briefMessage(session: AgentSession): string {
     // Wishes in people's own words, already screened (ADR 0007).
     notes: notes.map((n) => ({ person: ids.of(n.userId), note: n.text })),
     // The admin's guidance for this run, names already swapped for ids.
-    runInstructions: instructions,
+    runInstructions,
     limits,
   };
   return `Rework this generator draft. The brief:\n<brief>\n${JSON.stringify(brief)}\n</brief>`;

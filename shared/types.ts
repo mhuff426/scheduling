@@ -434,7 +434,7 @@ export interface AgentRun {
   // Run instructions as the admin wrote them, names and all ('' for none):
   // the agent is sent them with names swapped for opaque ids. Kept on this
   // run only, never carried into the next.
-  instructions: string;
+  runInstructions?: string;
   tokens: TokenUsage;
   // The run instructions the admin wrote for this run (#125), if any.
   runInstructions?: string;

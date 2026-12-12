@@ -292,7 +292,7 @@ test.describe('with a key', () => {
     await expect(preview(page).getByTestId('agent-pass-instruction-warnings')).toContainText("Couldn't match a name: 'Zed'");
     await expect(preview(page).getByTestId('agent-pass-instruction-warnings')).not.toContainText('Cy');
     const [run] = (await state(request)).agentRuns;
-    expect(run.instructions).toBe('Give Cy the day shifts. Keep Zed off nights.');
+    expect(run.runInstructions).toBe('Give Cy the day shifts. Keep Zed off nights.');
     expect((await request.delete(`/api/agent-runs/${run.id}`)).ok()).toBeTruthy();
 
     // Opened again: the run instructions start empty.
@@ -302,7 +302,7 @@ test.describe('with a key', () => {
     await expect(buildModal(page).getByTestId('agent-run-instructions')).toHaveValue('');
     await buildModal(page).getByRole('button', { name: 'Run', exact: true }).click();
     await expect(preview(page)).toBeVisible();
-    expect((await state(request)).agentRuns[0].instructions).toBe('');
+    expect((await state(request)).agentRuns[0].runInstructions).toBe('');
     await expect(preview(page).getByTestId('agent-pass-instruction-warnings')).toHaveCount(0);
   });
 });

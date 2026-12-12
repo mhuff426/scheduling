@@ -43,11 +43,11 @@ function value<T>(o: Outcome<T>): T {
 }
 const memory = (db: Db): AgentRunnerDeps => ({ read: async () => structuredClone(db), mutate: async (fn) => fn(db) });
 
-function started(limits?: Partial<AgentLimits>, { db = mkDb(), instructions }: { db?: Db; instructions?: string } = {}) {
+function started(limits?: Partial<AgentLimits>, { db = mkDb(), runInstructions }: { db?: Db; runInstructions?: string } = {}) {
   const people = db.users.filter((u) => u.id !== 'u-admin').map((u) => ({ userId: u.id, ...usualValues(u) }));
   const run = value(startAgentPass(db, as(db, 'u-admin'), {
     blockIndex: 1, shiftTypeIds: ['day'], people, ...(limits ? { limits: { moves: 300, turns: 40, minutes: 15, ...limits } } : {}),
-    ...(instructions !== undefined ? { instructions } : {}),
+    ...(runInstructions !== undefined ? { runInstructions } : {}),
   }));
   return { db, run };
 }
@@ -356,7 +356,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
 
 // ---- run instructions: names swapped for opaque ids; unmatched names sent as written, and warned ----
 {
-  const { db, run } = started(undefined, { instructions: 'Give Annabel the 16th off. Keep Benedikt on days, and Zebulon too.' });
+  const { db, run } = started(undefined, { runInstructions: 'Give Annabel the 16th off. Keep Benedikt on days, and Zebulon too.' });
   const { client, bodies } = stub(() => turn(use('finish', {})));
   await runAgentPass(memory(db), run.id, claudeAgent(client));
   const brief = briefOf(bodies[0]);
@@ -364,7 +364,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   assert.ok(!sent.includes('Annabel') && !sent.includes('Benedikt'), 'no name is sent');
   assert.match(brief.runInstructions, /^Give P\d+ the 16th off\. Keep P\d+ on days, and Zebulon too\.$/);
   for (const id of brief.runInstructions.match(/P\d+/g)!) assert.ok(brief.people.some((p) => p.id === id), `${id} is someone in the brief`);
-  assert.strictEqual(runOf(db).instructions, 'Give Annabel the 16th off. Keep Benedikt on days, and Zebulon too.', 'the run keeps them as written');
+  assert.strictEqual(runOf(db).runInstructions, 'Give Annabel the 16th off. Keep Benedikt on days, and Zebulon too.', 'the run keeps them as written');
   assert.deepStrictEqual(agentRunPreview(db, runOf(db)).instructionWarnings, ["Couldn't match a name: 'Zebulon'"]);
 }
 
