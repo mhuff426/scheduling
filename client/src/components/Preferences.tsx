@@ -13,6 +13,15 @@ export default function Preferences({ db, currentUser, act }: Props) {
   const now = new Date();
   const [cursor, setCursor] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
   const [mode, setMode] = useState('vacation');
+  // The overnight preference: null is No preference. Choosing Target % only
+  // enables the input; the percentage is saved when it's entered.
+  const savedOvernight = currentUser.overnightPreference ?? null;
+  const [targetChosen, setTargetChosen] = useState<boolean | null>(null);
+  const overnightTarget = targetChosen ?? savedOvernight !== null;
+  const saveOvernight = (v: number | null) => {
+    if (v !== savedOvernight)
+      act(() => api.updateUser(currentUser.id, { overnightPreference: v, expectedVersion: versionOf('users', currentUser.id) }));
+  };
 
   const [year, month] = cursor.split('-').map(Number);
   const weeks = monthGrid(year, month - 1);
@@ -90,6 +99,42 @@ export default function Preferences({ db, currentUser, act }: Props) {
             }}
           />
           <span className="muted small">a hard cap — you'll never be scheduled more overnight shifts back-to-back than this</span>
+        </div>
+      </div>
+
+      {/* Overnight preference */}
+      <div className="card">
+        <h2>🌙 Overnight preference</h2>
+        <p className="muted small">
+          The share of your shifts you'd like to be overnight. It's a wish, not a promise:
+          asking for more overnight shifts is easier to grant than asking for fewer.
+        </p>
+        <div className="color-row">
+          <label>
+            <input
+              type="radio" name="overnight-preference"
+              checked={!overnightTarget}
+              onChange={() => { setTargetChosen(false); saveOvernight(null); }}
+            />{' '}
+            No preference
+          </label>
+          <label>
+            <input
+              type="radio" name="overnight-preference"
+              checked={overnightTarget}
+              onChange={() => setTargetChosen(true)}
+            />{' '}
+            Target %
+          </label>
+          <input
+            key={savedOvernight ?? 'none'}
+            aria-label="Overnight target percentage"
+            className="inline-num"
+            type="number" min="0" max="100" step="5" placeholder="%"
+            disabled={!overnightTarget}
+            defaultValue={savedOvernight ?? ''}
+            onBlur={(e) => { if (e.target.value !== '') saveOvernight(Number(e.target.value)); }}
+          />
         </div>
       </div>
 

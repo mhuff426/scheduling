@@ -34,6 +34,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`required_shifts\` INT NULL,
     \`max_shifts_override\` INT NULL,
     \`max_consecutive_nights\` INT NULL,
+    \`overnight_preference\` INT NULL,
     \`start_date\` CHAR(10) NULL,
     \`theme\` VARCHAR(8) NULL,
     \`version\` INT NOT NULL DEFAULT 1,
@@ -547,6 +548,7 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await ensureColumn(pool, 'users', 'last_name', '`last_name` VARCHAR(100) NULL');
   await ensureColumn(pool, 'users', 'email', '`email` VARCHAR(255) NULL');
   await ensureColumn(pool, 'users', 'employee_id', '`employee_id` VARCHAR(64) NULL');
+  await ensureColumn(pool, 'users', 'overnight_preference', '`overnight_preference` INT NULL');
   // MySQL UNIQUE allows multiple NULLs, so this is safe while email is still optional.
   await ensureIndex(pool, 'users', 'uq_users_email', 'UNIQUE KEY `uq_users_email` (`email`)');
   await migrateToVacationYears(pool);
