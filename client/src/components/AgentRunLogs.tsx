@@ -2,16 +2,24 @@ import { useEffect, useState } from 'react';
 import { api } from '../api';
 import { prettyDate } from '../dates';
 import { METRICS, describeMove } from './AgentPassPreview';
-import type { AgentRunLog, AppState, Schedule } from '../../../shared/types.js';
+import type { AgentRunLog, AppState } from '../../../shared/types.js';
 
-// The agent pass run logs for a schedule (#128), for schedule builders only:
+// The agent pass run logs (#128), for schedule builders only. For a schedule:
 // the runs whose result it saved, and the runs on its block that were
-// discarded or failed. Read from GET /api/agent-run-logs (employees get 403;
-// the logs never ride on /api/state or a tab).
+// discarded or failed. For a block with no saved schedule (`scheduleId` left
+// out): its discarded and failed runs. Read from GET /api/agent-run-logs
+// (employees get 403; the logs never ride on /api/state or a tab).
+
+/** The schedule, or the block where none was saved, whose logs to show. */
+export interface LogsOf {
+  startDate: string;
+  endDate: string;
+  scheduleId?: string;
+}
 
 interface Props {
   db: AppState;
-  schedule: Schedule;
+  of: LogsOf;
   onClose: () => void;
 }
 
@@ -24,12 +32,13 @@ const OUTCOMES: Record<AgentRunLog['outcome'], string> = {
 
 const when = (iso: string) => new Date(iso).toLocaleString();
 
-export default function AgentRunLogs({ db, schedule, onClose }: Props) {
+export default function AgentRunLogs({ db, of, onClose }: Props) {
   const [logs, setLogs] = useState<AgentRunLog[] | null>(null);
   const [error, setError] = useState('');
   useEffect(() => {
-    api.agentRunLogs(schedule.id).then(setLogs, (e) => setError((e as Error).message));
-  }, [schedule.id]);
+    api.agentRunLogs(of.scheduleId ? { scheduleId: of.scheduleId } : { startDate: of.startDate })
+      .then(setLogs, (e) => setError((e as Error).message));
+  }, [of.scheduleId, of.startDate]);
   const person = (id: string) => db.users.find((u) => u.id === id)?.name ?? 'Former employee';
 
   return (
@@ -42,7 +51,7 @@ export default function AgentRunLogs({ db, schedule, onClose }: Props) {
           <h2 id="agent-run-logs-title">Agent pass logs</h2>
           <button type="button" className="btn ghost sm" aria-label="Close" onClick={onClose}>✕</button>
         </div>
-        <p>{prettyDate(schedule.startDate)} → {prettyDate(schedule.endDate)}</p>
+        <p>{prettyDate(of.startDate)} → {prettyDate(of.endDate)}{!of.scheduleId && <span className="muted small"> · no schedule saved</span>}</p>
         {error && <p className="build-error" role="alert">{error}</p>}
         {logs && logs.length === 0 && <p className="muted small">No agent pass has run on this block.</p>}
         {logs?.map((log) => (

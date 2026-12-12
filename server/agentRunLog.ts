@@ -51,12 +51,15 @@ export function dropScheduleLogs(db: Db, scheduleId: string): void {
 
 /**
  * The run logs an admin may read, oldest decision first: for a schedule, its
- * own logs and those of its block's runs that saved nothing; else every log.
+ * own logs and those of its block's runs that saved nothing; for a block (by
+ * its start date), only its runs that saved nothing, so they can be read
+ * where no schedule was saved; else every log.
  */
-export function agentRunLogs(db: Db, { actor }: CommandContext, input: { scheduleId?: string }): Outcome<AgentRunLog[]> {
+export function agentRunLogs(db: Db, { actor }: CommandContext, input: { scheduleId?: string; startDate?: string }): Outcome<AgentRunLog[]> {
   const no = requireCan(actor, 'buildSchedules');
   if (no) return no;
   const logs = db.agentRunLogs ?? [];
+  if (input.startDate) return ok(logs.filter((l) => l.scheduleId === null && l.startDate === input.startDate));
   if (!input.scheduleId) return ok([...logs]);
   const schedule = db.schedules.find((s) => s.id === input.scheduleId);
   return ok(logs.filter((l) => l.scheduleId === input.scheduleId

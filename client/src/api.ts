@@ -101,7 +101,9 @@ export const api = {
   saveAgentVersion: (id: string) => request('POST', `/api/agent-runs/${id}/save-agent-version`, {}),
   saveGeneratorDraft: (id: string) => request('POST', `/api/agent-runs/${id}/save-draft`, {}),
   discardAgentRun: (id: string) => request('DELETE', `/api/agent-runs/${id}`),
-  agentRunLogs: (scheduleId: string): Promise<AgentRunLog[]> => request('GET', `/api/agent-run-logs?scheduleId=${encodeURIComponent(scheduleId)}`),
+  // Every log; a schedule's (with its block's unsaved runs'); or a block's unsaved runs' only.
+  agentRunLogs: (of: { scheduleId?: string; startDate?: string } = {}): Promise<AgentRunLog[]> =>
+    request('GET', `/api/agent-run-logs?${new URLSearchParams(of as Record<string, string>)}`),
   // The Anthropic API key: write-only, so each call returns only its status.
   anthropicKeyStatus: () => request('GET', '/api/anthropic-key'),
   saveAnthropicKey: (key: string) => request('PUT', '/api/anthropic-key', { key }),

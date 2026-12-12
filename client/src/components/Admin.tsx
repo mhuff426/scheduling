@@ -5,6 +5,7 @@ import { UNITS, selectableBlocks, isValidCadence, cadenceChangeProblem, sameCade
 import RoleMultiSelect from './RoleMultiSelect';
 import BuildScheduleModal from './BuildScheduleModal';
 import AgentPassPreview, { runStateLabel, useAgentRuns } from './AgentPassPreview';
+import AgentRunLogs, { type LogsOf } from './AgentRunLogs';
 import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
@@ -839,6 +840,21 @@ function GenerateSchedule({ db, act }: Props) {
   const [reviewing, setReviewing] = useState<string | null>(null);
   const reviewed = runs.find((r) => r.id === reviewing);
   const runFor = (startDate: string) => runs.find((r) => r.startDate === startDate);
+  // Blocks whose runs were all discarded or failed, with no schedule saved:
+  // their logs can't be reached from the Schedule tab, so they're listed here.
+  const [unsavedBlocks, setUnsavedBlocks] = useState<LogsOf[]>([]);
+  const [viewingLogs, setViewingLogs] = useState<LogsOf | null>(null);
+  const runIds = runs.map((r) => r.id).join();
+  const scheduleStarts = db.schedules.map((s) => s.startDate).join();
+  useEffect(() => {
+    api.agentRunLogs().then((logs) => {
+      const blocks = new Map<string, LogsOf>();
+      for (const l of logs)
+        if (l.scheduleId === null && !db.schedules.some((s) => s.startDate === l.startDate))
+          blocks.set(l.startDate, { startDate: l.startDate, endDate: l.endDate });
+      setUnsavedBlocks([...blocks.values()].sort((a, b) => a.startDate.localeCompare(b.startDate)));
+    }, () => setUnsavedBlocks([]));
+  }, [runIds, scheduleStarts]);
   const today = todayYmd();
   const upcoming = db.schedules
     .filter((s) => !blockHasStarted(s, today))
@@ -881,6 +897,19 @@ function GenerateSchedule({ db, act }: Props) {
           </ul>
         </>
       )}
+      {unsavedBlocks.length > 0 && (
+        <>
+          <h3>Agent pass logs with no schedule saved</h3>
+          <ul className="rebuild-list" data-testid="unsaved-agent-run-logs">
+            {unsavedBlocks.map((b) => (
+              <li key={b.startDate} data-logs-block={b.startDate}>
+                <span>{prettyDate(b.startDate)} → {prettyDate(b.endDate)}</span>
+                <button className="btn sm" type="button" onClick={() => setViewingLogs(b)}>Logs</button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {upcoming.length > 0 && (
         <>
           <h3>Upcoming schedules</h3>
@@ -912,6 +941,7 @@ function GenerateSchedule({ db, act }: Props) {
           onAgentRun={(run) => { refreshRuns(); setReviewing(run.id); }}
         />
       )}
+      {viewingLogs && <AgentRunLogs db={db} of={viewingLogs} onClose={() => setViewingLogs(null)} />}
       {reviewing && reviewed && (
         <AgentPassPreview db={db} act={act} run={reviewed} refresh={refreshRuns} onClose={() => setReviewing(null)} />
       )}

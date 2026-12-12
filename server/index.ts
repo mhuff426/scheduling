@@ -501,11 +501,12 @@ const agentRunner: AgentRunnerDeps = {
 };
 app.get('/api/agent-runs', handle((req, res) => sendRead(req, res, agentRunPreviews)));
 
-// The run logs (#128): every log, or with ?scheduleId= a schedule's own and
-// its block's unsaved runs'. Schedule builders only; employees get 403.
+// The run logs (#128): every log, with ?scheduleId= a schedule's own and its
+// block's unsaved runs', or with ?startDate= a block's unsaved runs' only.
+// Schedule builders only; employees get 403.
 const queryString = (v: unknown) => (typeof v === 'string' ? v : undefined);
 app.get('/api/agent-run-logs', handle((req, res) => sendRead(req, res, (db, ctx) =>
-  agentRunLogs(db, ctx, { scheduleId: queryString(req.query.scheduleId) }))));
+  agentRunLogs(db, ctx, { scheduleId: queryString(req.query.scheduleId), startDate: queryString(req.query.startDate) }))));
 
 // Starts a run: `start` makes the draft and records the run (Build or
 // Rebuild), refused with no API key, then the agent works on it in the

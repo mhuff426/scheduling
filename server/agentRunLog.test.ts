@@ -161,6 +161,21 @@ async function ranRun(instructions?: string) {
   assert.ok('state' in adminState && !(adminState.state as any).agentRunLogs, 'logs are read from their own route, not /api/state');
 }
 
+// ---- admins view a block's unsaved runs' logs where no schedule was saved; employees get nothing ----
+{
+  const { db, run } = await ranRun();
+  value(discardAgentRun(db, as(db, 'admin'), { id: run.id }));
+  const forBlock = value(agentRunLogs(db, as(db, 'boss'), { startDate: '2050-01-15' }));
+  assert.deepStrictEqual(forBlock.map((l) => [l.runId, l.outcome]), [[run.id, 'discarded']]);
+  assert.deepStrictEqual(value(agentRunLogs(db, as(db, 'boss'), { startDate: '2050-01-29' })), [], 'another block has none');
+
+  const second = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people: scheduled(db) }, withKey));
+  value(saveGeneratorDraft(db, as(db, 'admin'), { id: second.id }));
+  assert.deepStrictEqual(value(agentRunLogs(db, as(db, 'boss'), { startDate: '2050-01-15' })).map((l) => l.runId), [run.id],
+    "a saved run's log is the schedule's, not the block's");
+  assert.strictEqual(refusalOf(agentRunLogs(db, as(db, 'a'), { startDate: '2050-01-15' })), 'forbidden: Admin access required.');
+}
+
 // ---- deleting a schedule deletes its logs, not its block's unsaved ones ----
 {
   const { db, run } = await ranRun();
