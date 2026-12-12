@@ -143,7 +143,7 @@ const reasonOf = (r: MoveResult) => (r.ok ? 'ok' : r.reason);
   db.users[2].vacationDays = 0; // one must-off day, no balance: unaffordable
   const draft = mkDraft([at(D2, 'day', 'c'), at(D2, 'night', 'a')]);
   const ctx = { db, generatorDraft: draft, name: byId };
-  // Cal moves to the night shift the same day: still on the day the draft had him.
+  // Cal moves to the overnight shift the same day: still on the day the draft had him.
   const swapped = moved(applyDraftMove(ctx, draft, { kind: 'swap', first: at(D2, 'day', 'c'), second: at(D2, 'night', 'a') }));
   assert.deepStrictEqual(swapped.assignments, [at(D2, 'day', 'a'), at(D2, 'night', 'c')]);
   // Moved off it, then given it back.
