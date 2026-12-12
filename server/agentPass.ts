@@ -13,7 +13,8 @@ import { logAgentRun } from './agentRunLog.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { newId } from './db.js';
 import type { DraftContext } from './draftMoves.js';
-import { parseAgentSettings, type AgentSettings } from '../shared/agentSettings.js';
+import { couldntMatchName, parseAgentSettings, type AgentSettings } from '../shared/agentSettings.js';
+import { swapNames, type NameSwap } from './runInstructions.js';
 import type { AgentRun, AgentRunPreview, Db, GeneratorDraft, Schedule, User } from '../shared/types.js';
 
 export const STALE_AGENT_RUN = 'This changed since the agent ran — run again';
@@ -22,8 +23,8 @@ const GONE = 'That agent pass is no longer pending — it was saved or discarded
 const STILL_RUNNING = 'The agent pass is still running — wait for it to finish, or save the generator draft.';
 const BREAKS_LIMITS = 'The agent version breaks a never-worse limit — only the generator draft can be saved.';
 
-/** Run agent pass's choices beside the Build's: the model and limits (shared/agentSettings.ts). */
-export type AgentPassInput = BuildInput & { model?: unknown; limits?: unknown };
+/** Run agent pass's choices beside the Build's: the model, limits and run instructions (shared/agentSettings.ts). */
+export type AgentPassInput = BuildInput & { model?: unknown; limits?: unknown; instructions?: unknown };
 
 /**
  * Run agent pass on a Build: makes the generator draft as Build would
@@ -39,7 +40,7 @@ export function startAgentPass(db: Db, ctx: CommandContext, input: AgentPassInpu
 }
 
 /** Run agent pass's choices beside the Rebuild's. */
-export type RebuildAgentPassInput = RebuildInput & { model?: unknown; limits?: unknown };
+export type RebuildAgentPassInput = RebuildInput & { model?: unknown; limits?: unknown; instructions?: unknown };
 
 /**
  * Run agent pass on a Rebuild: makes the generator draft as Rebuild would
@@ -84,6 +85,16 @@ export const agentVersionOf = (run: AgentRun): Schedule =>
 export const draftContextOf = (db: Db, run: AgentRun, name?: (u: User) => string): DraftContext =>
   ({ db, generatorDraft: run.draft.schedule, replaces: run.draft.replaces?.id, ...(name ? { name } : {}) });
 
+/**
+ * The run instructions with people's names swapped by `idOf` (the run's
+ * opaque ids; by default left as user ids, for finding unmatched names).
+ * Shift type, role and holiday names are never taken for people's.
+ */
+export function instructionNames(db: Db, instructions: string, idOf: (userId: string) => string = (id) => id): NameSwap {
+  const known = [...db.shiftTypes.map((s) => s.name), ...db.roles.map((r) => r.name), ...db.holidays.map((h) => h.name)];
+  return swapNames(instructions, db.users, idOf, known);
+}
+
 /** What an admin sees of a run: both sides' figures, the moves, and whether the agent version may be saved. */
 export function agentRunPreview(db: Db, run: AgentRun): AgentRunPreview {
   const ctx = draftContextOf(db, run);
@@ -98,6 +109,7 @@ export function agentRunPreview(db: Db, run: AgentRun): AgentRunPreview {
     agentVersion: versionMetrics(ctx, version),
     brokenLimits: broken.map((b) => b.message),
     canSaveAgentVersion: run.status !== 'running' && broken.length === 0,
+    instructionWarnings: instructionNames(db, run.instructions).unmatched.map(couldntMatchName),
   };
 }
 

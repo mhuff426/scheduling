@@ -320,6 +320,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`error\` TEXT NULL,
     \`model\` VARCHAR(64) NOT NULL DEFAULT 'claude-opus-5-5',
     \`limits\` TEXT NULL,
+    \`instructions\` TEXT NULL,
     \`tokens\` TEXT NULL,
     \`position\` INT NOT NULL,
     UNIQUE KEY \`uq_agent_runs_block\` (\`start_date\`)
@@ -629,6 +630,7 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await ensureColumn(pool, 'agent_runs', 'model', "`model` VARCHAR(64) NOT NULL DEFAULT 'claude-opus-5-5'");
   await ensureColumn(pool, 'agent_runs', 'limits', '`limits` TEXT NULL');
   await ensureColumn(pool, 'agent_runs', 'tokens', '`tokens` TEXT NULL');
+  await ensureColumn(pool, 'agent_runs', 'instructions', '`instructions` TEXT NULL');
   await ensureIndex(pool, 'time_off', 'uq_time_off_user_date', 'UNIQUE KEY `uq_time_off_user_date` (`user_id`, `date`)');
   await ensureIndex(pool, 'schedules', 'uq_schedules_start', 'UNIQUE KEY `uq_schedules_start` (`start_date`)');
   await ensureIndex(pool, 'roles', 'uq_roles_name', 'UNIQUE KEY `uq_roles_name` (`name`)');

@@ -435,6 +435,7 @@ select, input, textarea {
 .build-agent-pass { margin: var(--form-gap) 0 0; }
 .agent-pass-settings { display: flex; flex-wrap: wrap; gap: var(--form-gap); margin-top: 8px; }
 .agent-pass-settings label { display: inline-flex; align-items: center; gap: 6px; }
+.agent-pass-settings label.agent-run-instructions { display: flex; flex-direction: column; align-items: stretch; flex-basis: 100%; }
 .agent-compare { border-collapse: collapse; margin: var(--form-gap) 0; }
 .agent-compare th, .agent-compare td { padding: 4px 12px; text-align: left; border-bottom: 1px solid var(--line); }
 .agent-compare td { font-variant-numeric: tabular-nums; }

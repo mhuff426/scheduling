@@ -431,6 +431,10 @@ export interface AgentRun {
   // admin changed them for this run), and the tokens it has used so far.
   model: AgentModel;
   limits: AgentLimits;
+  // Run instructions as the admin wrote them, names and all ('' for none):
+  // the agent is sent them with names swapped for opaque ids. Kept on this
+  // run only, never carried into the next.
+  instructions: string;
   tokens: TokenUsage;
   // The run instructions the admin wrote for this run (#125), if any.
   runInstructions?: string;
@@ -519,6 +523,9 @@ export interface AgentRunPreview {
   brokenLimits: string[];
   // Finished (or failed) with moves that keep every never-worse limit.
   canSaveAgentVersion: boolean;
+  // "Couldn't match a name: '…'" for each name in the run instructions that
+  // was sent as written, not as an opaque id.
+  instructionWarnings: string[];
 }
 
 // What GET /api/state returns: the whole db plus a derived, never-persisted map.

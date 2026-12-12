@@ -107,6 +107,12 @@ export default function AgentPassPreview({ db, act, run, refresh, onClose }: Pro
         </p>
         {running && <p className="muted small">You can close this: the agent keeps working, and the Generate Schedule card shows when it's done.</p>}
         {run.error && <p className="build-error" role="status" data-testid="agent-pass-error">{run.error}</p>}
+        {run.instructionWarnings.length > 0 && (
+          <div className="build-notice" role="status" data-testid="agent-pass-instruction-warnings">
+            The run instructions were sent with these names as written, not as ids:
+            <ul>{run.instructionWarnings.map((m) => <li key={m}>{m}</li>)}</ul>
+          </div>
+        )}
 
         <table className="agent-compare" data-testid="agent-pass-compare">
           <thead><tr><th></th><th>Generator draft</th><th>Agent version</th></tr></thead>

@@ -13,7 +13,7 @@ import { scheduleCapacity } from '../../../shared/capacity.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
 import {
-  AGENT_LIMITS, AGENT_MODELS, DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL, parseAgentSettings, type AgentSettings,
+  AGENT_LIMITS, AGENT_MODELS, DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL, RUN_INSTRUCTIONS_MAX, parseAgentSettings, type AgentSettings,
 } from '../../../shared/agentSettings.js';
 import type { AgentRunPreview, ApiKeyStatus, AppState, AwayTime, Schedule, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
@@ -57,7 +57,7 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   // Run agent pass (Build or Rebuild): offered once a key is set.
   const [agentPass, setAgentPass] = useState(false);
   // Its model and limits: the app defaults every time the modal opens.
-  const [agentSettings, setAgentSettings] = useState<AgentSettings>({ model: DEFAULT_AGENT_MODEL, limits: { ...DEFAULT_AGENT_LIMITS } });
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>({ model: DEFAULT_AGENT_MODEL, limits: { ...DEFAULT_AGENT_LIMITS }, instructions: '' });
   const agentSettingsCheck = parseAgentSettings(agentSettings);
   const [keyStatus, setKeyStatus] = useState<ApiKeyStatus | null>(null);
   useEffect(() => {
@@ -221,6 +221,17 @@ function AgentPassOption({ keyStatus, checked, onChange, settings, onSettings }:
               </label>
             );
           })}
+          <label className="agent-run-instructions">
+            Run instructions <span className="muted small">(optional, this run only)</span>
+            <textarea
+              data-testid="agent-run-instructions" rows={3} maxLength={RUN_INSTRUCTIONS_MAX} value={settings.instructions}
+              placeholder="e.g. Keep Sam off nights where you can."
+              onChange={(e) => onSettings({ ...settings, instructions: e.target.value })}
+            />
+            <span className="muted small">
+              {settings.instructions.length.toLocaleString('en-US')} / {RUN_INSTRUCTIONS_MAX.toLocaleString('en-US')} · Names are sent as ids. They steer the agent but can't loosen any rule or limit.
+            </span>
+          </label>
         </div>
       )}
     </div>

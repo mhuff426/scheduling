@@ -1,5 +1,5 @@
 // What an agent pass may be started with (#124): the model and the three
-// limits. Shared so the Build modal offers the same choices and defaults the
+// limits, and the run instructions (#125). Shared so the Build modal offers the same choices and defaults the
 // server accepts; the modal always starts from these defaults, never from
 // the last run's values.
 import type { AgentLimits, AgentModel } from './types.js';
@@ -17,13 +17,25 @@ export const AGENT_LIMITS: Record<keyof AgentLimits, { label: string; min: numbe
 };
 export const DEFAULT_AGENT_LIMITS: AgentLimits = { moves: 300, turns: 40, minutes: 15 };
 
+/** Run instructions (GLOSSARY.md): for one run only, never screened, at most this long once trimmed. */
+export const RUN_INSTRUCTIONS_MAX = 2000;
+
+export const runInstructionsTooLong = (length: number) =>
+  `Run instructions can be at most ${RUN_INSTRUCTIONS_MAX.toLocaleString('en-US')} characters ` +
+  `(these have ${length.toLocaleString('en-US')}).`;
+
+/** The preview's warning for a name in the run instructions that wasn't swapped for an id. */
+export const couldntMatchName = (name: string) => `Couldn't match a name: '${name}'`;
+
 export interface AgentSettings {
   model: AgentModel;
   limits: AgentLimits;
+  // Run instructions as the admin wrote them (trimmed); '' for none.
+  instructions: string;
 }
 
 /** The settings off the wire: left-out parts take the defaults; else what's wrong, in words. */
-export function parseAgentSettings(input: { model?: unknown; limits?: unknown }): { ok: true; value: AgentSettings } | { ok: false; message: string } {
+export function parseAgentSettings(input: { model?: unknown; limits?: unknown; instructions?: unknown }): { ok: true; value: AgentSettings } | { ok: false; message: string } {
   const model = input.model ?? DEFAULT_AGENT_MODEL;
   const known = AGENT_MODELS.find((m) => m.id === model);
   if (!known) return { ok: false, message: `The agent pass runs on ${AGENT_MODELS.map((m) => m.label).join(' or ')}.` };
@@ -37,5 +49,9 @@ export function parseAgentSettings(input: { model?: unknown; limits?: unknown })
       return { ok: false, message: `${label} must be a whole number from ${min} to ${max}.` };
     limits[key] = v;
   }
-  return { ok: true, value: { model: known.id, limits } };
+  const written = input.instructions ?? '';
+  if (typeof written !== 'string') return { ok: false, message: 'Run instructions must be text.' };
+  const instructions = written.trim();
+  if (instructions.length > RUN_INSTRUCTIONS_MAX) return { ok: false, message: runInstructionsTooLong(instructions.length) };
+  return { ok: true, value: { model: known.id, limits, instructions } };
 }
