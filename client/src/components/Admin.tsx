@@ -8,7 +8,7 @@ import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
-import type { AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
+import type { ApiKeyStatus, AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 
@@ -830,10 +830,9 @@ function GenerateSchedule({ db, act }: Props) {
 // The Anthropic API key (ADR 0008). Write-only: the server only ever says
 // whether a key is set and its last four characters. Its status isn't part of
 // the app's data, so this section loads and saves it itself.
-type KeyStatus = { state: 'none' } | { state: 'set'; last4: string } | { state: 'unreadable' };
 
 function AnthropicKey() {
-  const [status, setStatus] = useState<KeyStatus | null>(null);
+  const [status, setStatus] = useState<ApiKeyStatus | null>(null);
   const [replacing, setReplacing] = useState(false);
   const [key, setKey] = useState('');
   const [busy, setBusy] = useState(false);
@@ -843,7 +842,7 @@ function AnthropicKey() {
     api.anthropicKeyStatus().then(setStatus).catch((e: Error) => setError(e.message));
   }, []);
 
-  const run = async (call: () => Promise<KeyStatus>) => {
+  const run = async (call: () => Promise<ApiKeyStatus>) => {
     setBusy(true);
     setError('');
     try {

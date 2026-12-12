@@ -12,7 +12,7 @@ import {
 import { runCommand, mapOutcome, refusalResponse, findActor, type Command, type CommandContext, type Outcome } from './outcome.js';
 import {
   apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore, appSecret,
-  type ApiKeyContext, type ApiKeyStatus,
+  type ApiKeyContext,
 } from './anthropicKey.js';
 import { checkApiKey, useScriptedClaude, type ClaudeScript } from './claude.js';
 import { testHooksEnabled } from './testHooks.js';
@@ -25,7 +25,7 @@ import { requestMustOff, withdrawMustOff } from './mustOff.js';
 import { createPerson, editPerson, removePerson, createRole, renameRole, deleteRole } from './people.js';
 import { project, tradeSeenBy, type ReadRequest, type Refusal } from './projection.js';
 import { can, capabilitiesOf, type Capability } from './capabilities.js';
-import type { Db, Trade, User } from '../shared/types.js';
+import type { ApiKeyStatus, Db, Trade, User } from '../shared/types.js';
 import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
 import { todayYmd } from '../shared/blocks.js';
 import {
