@@ -129,10 +129,11 @@ const ask = (client: NonNullable<Awaited<ReturnType<typeof getClaude>>>) =>
     fetch: async () => new Response(JSON.stringify({ type: 'error', error: { type, message } }),
       { status, headers: { 'content-type': 'application/json' } }),
   });
-  assert.match((await tryClaude(answering(402, 'billing_error', 'Payment required')))!, /no credits/i, '402 billing_error');
-  assert.match((await tryClaude(answering(400, 'billing_error', 'Out of credit')))!, /no credits/i, 'billing_error type');
-  assert.match((await tryClaude(answering(403, 'permission_error', 'nope')))!, /isn't allowed/, '403');
-  const busy = (await tryClaude(answering(529, 'overloaded_error', 'Overloaded')))!;
+  const reason = async (client: Anthropic) => (await tryClaude(client))!.refusal.message;
+  assert.match(await reason(answering(402, 'billing_error', 'Payment required')), /no credits/i, '402 billing_error');
+  assert.match(await reason(answering(400, 'billing_error', 'Out of credit')), /no credits/i, 'billing_error type');
+  assert.match(await reason(answering(403, 'permission_error', 'nope')), /isn't allowed/, '403');
+  const busy = await reason(answering(529, 'overloaded_error', 'Overloaded'));
   assert.match(busy, /Overloaded/, 'other errors carry what Anthropic said');
   assert.match(busy, /try again/i);
 }
