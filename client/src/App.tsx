@@ -322,7 +322,7 @@ export default function App() {
 
       <main className="content">
         {tab === 'schedule' && <ScheduleView db={db} currentUser={currentUser} act={act} can={can} />}
-        {tab === 'preferences' && <Preferences key={currentUser.id} db={db} currentUser={currentUser} act={act} />}
+        {tab === 'preferences' && <Preferences db={db} currentUser={currentUser} act={act} />}
         {tab === 'trades' && <Trades db={db} currentUser={currentUser} act={act} />}
         {tab === 'admin' && seesEveryonesRecords && <Admin db={db} act={act} can={can} />}
       </main>

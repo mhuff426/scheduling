@@ -34,9 +34,12 @@ export default function Preferences({ db, currentUser, act }: Props) {
       act(() => api.updateUser(currentUser.id, { overnightPreference: v, expectedVersion: versionOf('users', currentUser.id) }));
   };
 
-  // The preference note as typed; null until it's edited. Saved with Save note.
+  // The preference note as typed, kept with whose it is so it never shows for
+  // another person after a user switch; null until edited. Saved with Save note.
   const savedNote = currentUser.preferenceNote;
-  const [noteText, setNoteText] = useState<string | null>(null);
+  const [noteDraft, setNoteDraft] = useState<{ userId: string; text: string } | null>(null);
+  const noteText = noteDraft?.userId === currentUser.id ? noteDraft.text : null;
+  const setNoteText = (text: string | null) => setNoteDraft(text === null ? null : { userId: currentUser.id, text });
   const noteBox = noteText ?? savedNote?.text ?? '';
   const typedNote = preferenceNoteTextFrom(noteBox);
   const noteUnchanged = 'text' in typedNote && typedNote.text === (savedNote?.text ?? null);
