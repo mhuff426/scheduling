@@ -5,7 +5,7 @@
 import assert from 'assert';
 import Anthropic from '@anthropic-ai/sdk';
 import { readFileSync } from 'node:fs';
-import { claudeScreener, SCREENING_SKILL, screenNote, screenUnscreenedNotes, type Screener, type ScreeningDeps, type Verdict } from './preferenceScreening.js';
+import { claudeScreener, SCREENING_SKILL, screenNote, screenSavedNote, screenUnscreenedNotes, type Screener, type ScreeningDeps, type Verdict } from './preferenceScreening.js';
 import { editPerson } from './people.js';
 import type { Db, User } from '../shared/types.js';
 
@@ -133,6 +133,39 @@ for (const [flag, text, reason] of [
   let calls = 0;
   assert.strictEqual(await screenNote(depsFor(db, async () => { calls++; return { status: 'passed' }; }), 'bea'), 'nothing-to-screen');
   assert.strictEqual(calls, 0);
+}
+
+// ---- a note is screened when a save changes its text, and only then ----
+{
+  const db = mkDb();
+  const seen: string[] = [];
+  const deps = depsFor(db, async (text) => { seen.push(text); return { status: 'passed' }; });
+  const ctx = { actor: bea(db), today: '2050-01-01' };
+  // Saves an edit as the route does, then screens what that save called for.
+  const save = async (edit: Parameters<typeof editPerson>[2]) => {
+    const before = bea(db).preferenceNote;
+    const saved = editPerson(db, ctx, edit);
+    assert.ok(saved.ok);
+    return screenSavedNote(deps, before, saved.value);
+  };
+
+  // Bea's note is unscreened (no key when she wrote it); changing her theme doesn't screen it.
+  assert.strictEqual(await save({ id: 'bea', theme: 'dark' }), 'nothing-to-screen');
+  assert.deepStrictEqual(seen, [], 'an unrelated edit leaves an unscreened note alone');
+  assert.strictEqual(bea(db).preferenceNote?.status, 'unscreened');
+
+  // Re-saving the same text doesn't screen it either.
+  assert.strictEqual(await save({ id: 'bea', preferenceNote: ' Mornings, please. ' }), 'nothing-to-screen');
+  assert.deepStrictEqual(seen, []);
+
+  // Changing the text does.
+  assert.strictEqual(await save({ id: 'bea', preferenceNote: 'Early weeks.' }), 'passed');
+  assert.deepStrictEqual(seen, ['Early weeks.']);
+
+  // Clearing it has nothing to screen; a new note after that is screened.
+  assert.strictEqual(await save({ id: 'bea', preferenceNote: null }), 'nothing-to-screen');
+  assert.strictEqual(await save({ id: 'bea', preferenceNote: 'Late weeks.' }), 'passed');
+  assert.deepStrictEqual(seen, ['Early weeks.', 'Late weeks.']);
 }
 
 // ---- "screen every unscreened note" screens exactly the unscreened notes ----

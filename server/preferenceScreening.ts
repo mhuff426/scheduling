@@ -13,7 +13,7 @@ import type { Mutate } from './outcome.js';
 import { HAIKU } from './claude.js';
 import { can } from './capabilities.js';
 import { notify } from './notifications.js';
-import type { Db, PreferenceNoteFlag } from '../shared/types.js';
+import type { Db, PreferenceNote, PreferenceNoteFlag, User } from '../shared/types.js';
 
 /** What the screener makes of a note's text. */
 export type Verdict =
@@ -46,6 +46,20 @@ export async function screenNote(deps: ScreeningDeps, userId: string): Promise<S
   const note = (await deps.read()).users.find((u) => u.id === userId)?.preferenceNote;
   if (!note || note.status !== 'unscreened') return 'nothing-to-screen';
   return screenText(deps, await deps.screener(), userId, note.text);
+}
+
+/**
+ * After a save: screens the note if the save changed its text (a new note or
+ * an edit), as "screened when saved" asks. Any other save (a theme, a roster
+ * edit, the same text again) leaves the note as it is, even if unscreened.
+ * `before` is the note as it was before the save; `after` is the saved person.
+ */
+export async function screenSavedNote(
+  deps: ScreeningDeps, before: PreferenceNote | undefined, after: User
+): Promise<ScreeningResult> {
+  const note = after.preferenceNote;
+  if (!note || note.text === before?.text) return 'nothing-to-screen';
+  return screenNote(deps, after.id);
 }
 
 /**
