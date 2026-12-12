@@ -7,6 +7,9 @@ import {
   OVERNIGHT_PREFERENCE_MAX, OVERNIGHT_PREFERENCE_MIN, OVERNIGHT_PREFERENCE_RULE, OVERNIGHT_PREFERENCE_STEP,
   overnightPreferenceFrom,
 } from '../../../shared/overnightPreference.js';
+import {
+  PREFERENCE_NOTE_MAX, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteTextFrom,
+} from '../../../shared/preferenceNote.js';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import type { AppState, User, Holiday } from '../../../shared/types.js';
 import type { Act } from '../App';
@@ -29,6 +32,18 @@ export default function Preferences({ db, currentUser, act }: Props) {
   const saveOvernight = (v: number | null) => {
     if (v !== savedOvernight)
       act(() => api.updateUser(currentUser.id, { overnightPreference: v, expectedVersion: versionOf('users', currentUser.id) }));
+  };
+
+  // The preference note as typed; null until it's edited. Saved with Save note.
+  const savedNote = currentUser.preferenceNote;
+  const [noteText, setNoteText] = useState<string | null>(null);
+  const noteBox = noteText ?? savedNote?.text ?? '';
+  const typedNote = preferenceNoteTextFrom(noteBox);
+  const noteUnchanged = 'text' in typedNote && typedNote.text === (savedNote?.text ?? null);
+  const saveNote = () => {
+    if (!('text' in typedNote)) return;
+    act(() => api.updateUser(currentUser.id, { preferenceNote: typedNote.text, expectedVersion: versionOf('users', currentUser.id) }))
+      .then((saved) => { if (saved) setNoteText(null); });
   };
 
   const [year, month] = cursor.split('-').map(Number);
@@ -150,6 +165,32 @@ export default function Preferences({ db, currentUser, act }: Props) {
           {hasOvernightPreference && typedOvernight === undefined && (
             <span className="muted small">{OVERNIGHT_PREFERENCE_RULE}</span>
           )}
+        </div>
+      </div>
+
+      {/* Preference note */}
+      <div className="card">
+        <h2>📝 Preference note</h2>
+        <p className="muted small">
+          Your scheduling wishes, in your own words. Everything written here is a request, never a guarantee.
+          The note is read by an AI model when a schedule is reworked. Only you and admins can see it.
+        </p>
+        <textarea
+          aria-label="Preference note"
+          className="preference-note"
+          rows={5}
+          value={noteBox}
+          onChange={(e) => setNoteText(e.target.value)}
+        />
+        <div className="color-row">
+          <button className="btn sm" type="button" disabled={noteUnchanged || 'error' in typedNote} onClick={saveNote}>
+            Save note
+          </button>
+          <span className="muted small">{noteBox.trim().length.toLocaleString('en-US')} / {PREFERENCE_NOTE_MAX.toLocaleString('en-US')}</span>
+          {'error' in typedNote && <span className="note-error small" role="alert">{typedNote.error}</span>}
+          <span className="muted small" data-testid="preference-note-status">
+            {savedNote ? <>Status: <strong>{PREFERENCE_NOTE_STATUS_LABEL[savedNote.status]}</strong></> : 'No note saved.'}
+          </span>
         </div>
       </div>
 

@@ -8,13 +8,14 @@ import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
+import { PREFERENCE_NOTE_STATUS_LABEL } from '../../../shared/preferenceNote.js';
 import type { ApiKeyStatus, AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 
 interface Props { db: AppState; act: Act; }
 
-const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays', 'anthropic-key'] as const;
+const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays', 'preference-notes', 'anthropic-key'] as const;
 type SectionId = typeof SECTION_IDS[number];
 
 interface Collapse { collapsed: Set<SectionId>; toggle: (id: SectionId) => void; }
@@ -43,6 +44,7 @@ export default function Admin({ db, act, can }: Props & { can: (c: Capability) =
       <GenerateSchedule db={db} act={act} />
       <AwayTimeManager db={db} act={act} />
       <HolidaysManager db={db} act={act} />
+      <PreferenceNotes db={db} />
       {can('buildSchedules') && <AnthropicKey />}
     </CollapseContext.Provider>
   );
@@ -488,6 +490,37 @@ function Settings({ db, act }: Props) {
         Changing the cadence does not affect schedules already generated.
         {existingCadence ? ' Updating the anchor date requires a strictly-future date.' : ''}
       </p>
+    </AdminSection>
+  );
+}
+
+// Every person who has a preference note, with the note and its status.
+// Read-only: a note is the writer's to change.
+function PreferenceNotes({ db }: { db: AppState }) {
+  const withNotes = db.users.filter((u) => u.preferenceNote);
+  return (
+    <AdminSection id="preference-notes" title="📝 Preference notes">
+      <p className="muted small">
+        People's scheduling wishes in their own words. Each is a request, never a guarantee. Only the writer and admins see a note.
+      </p>
+      {withNotes.length > 0 ? (
+        <div className="table-scroll">
+        <table className="table">
+          <thead><tr><th>Person</th><th>Note</th><th>Status</th></tr></thead>
+          <tbody>
+            {withNotes.map((u) => (
+              <tr key={u.id}>
+                <td>{u.name}</td>
+                <td className="preference-note-text">{u.preferenceNote!.text}</td>
+                <td>{PREFERENCE_NOTE_STATUS_LABEL[u.preferenceNote!.status]}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+      ) : (
+        <p className="muted small">No one has written a preference note yet.</p>
+      )}
     </AdminSection>
   );
 }

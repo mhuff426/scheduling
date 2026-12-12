@@ -134,10 +134,15 @@ body {
 .btn.sm { padding: var(--btn-sm-py) var(--btn-sm-px); font-size: var(--fs-btn-sm); }
 .btn:disabled { opacity: 0.6; cursor: default; }
 
-select, input {
+select, input, textarea {
   font: inherit; padding: var(--input-py) var(--input-px); border: 1px solid var(--line); border-radius: 8px;
   background: var(--card); color: var(--ink);
 }
+/* The Preferences page's preference note: full width, resized only taller. */
+.preference-note { display: block; width: 100%; box-sizing: border-box; resize: vertical; margin-bottom: 8px; }
+.note-error { color: var(--danger-fg); }
+/* A note on the Admin screen keeps the writer's line breaks. */
+.preference-note-text { white-space: pre-wrap; min-width: 16rem; }
 .inline-num { width: var(--inline-num-w); padding: var(--inline-py) var(--inline-px); }
 /* Text (names, labels, notes) typed straight into a table cell. */
 .inline-text { width: 100%; min-width: var(--inline-text-min); padding: var(--inline-py) var(--inline-px); }
