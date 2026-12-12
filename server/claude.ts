@@ -3,7 +3,7 @@
 // a working key is stored, nothing when none is (or it can't be read), so with
 // no key the app behaves exactly as before.
 import Anthropic from '@anthropic-ai/sdk';
-import { readApiKey, type ApiKeyStore } from './anthropicKey.js';
+import { readApiKey, type ApiKeyStore, type KeyCheck } from './anthropicKey.js';
 import { testHooksEnabled } from './testHooks.js';
 
 export type ClaudeClient = Anthropic;
@@ -77,6 +77,48 @@ export function claudeFor(apiKey: string): ClaudeClient {
   if (stubFetch) return new Anthropic({ apiKey, fetch: stubFetch, maxRetries: 0, baseURL: 'https://scripted.invalid' });
   return new Anthropic({ apiKey });
 }
+
+// ---------------------------------------------------------------------------
+// Trying a key before it is saved
+// ---------------------------------------------------------------------------
+
+// The cheapest call that proves a key both works and has credits: one output
+// token from the smallest model. (Listing models is free but succeeds on an
+// unfunded key.)
+const KEY_CHECK_MODEL = 'claude-haiku-5-5';
+
+export const UNREACHABLE = "Couldn't reach Anthropic — try again.";
+
+/** Why Anthropic refused a call, in words for the admin. Rethrows anything that isn't from the API. */
+export function refusalReason(err: unknown): string {
+  if (err instanceof Anthropic.APIConnectionError) return UNREACHABLE;
+  if (err instanceof Anthropic.AuthenticationError) {
+    return "Anthropic didn't accept this key: it's invalid or has been revoked. Check you copied all of it.";
+  }
+  if (err instanceof Anthropic.PermissionDeniedError) {
+    return "Anthropic says this key isn't allowed to use the API. Check the key's workspace and permissions in the Anthropic Console.";
+  }
+  if (err instanceof Anthropic.APIError) {
+    const noCredits = err instanceof Anthropic.PaymentRequiredError || err.type === 'billing_error'
+      || (err instanceof Anthropic.BadRequestError && /credit balance/i.test(err.message));
+    if (noCredits) return 'This key has no credits. Add credits in the Anthropic Console under Settings → Billing, then save it again.';
+    return `Anthropic couldn't check the key (${err.message}). Try again.`;
+  }
+  throw err;
+}
+
+/** Tries `client` with one tiny call: null when it works, else the reason it doesn't. */
+export async function tryClaude(client: ClaudeClient): Promise<string | null> {
+  try {
+    await client.messages.create({ model: KEY_CHECK_MODEL, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] });
+    return null;
+  } catch (err) {
+    return refusalReason(err);
+  }
+}
+
+/** The KeyCheck for saveApiKey: tries the key with Anthropic before it is stored. */
+export const checkApiKey: KeyCheck = (key) => tryClaude(claudeFor(key));
 
 /** A Claude client on the stored key, or null when no key is set or it can't be read. */
 export async function getClaude(store: ApiKeyStore, secret: string | undefined): Promise<ClaudeClient | null> {
