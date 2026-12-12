@@ -436,8 +436,6 @@ export interface AgentRun {
   // run only, never carried into the next.
   runInstructions?: string;
   tokens: TokenUsage;
-  // The run instructions the admin wrote for this run (#125), if any.
-  runInstructions?: string;
 }
 
 // How an agent pass ended: an admin saved the agent version or the generator
