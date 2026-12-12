@@ -4,7 +4,7 @@ import assert from 'assert';
 import { runAgentPass, type AgentRunnerDeps } from './agentRunner.js';
 import { scriptedAgent, useScriptedAgent } from './scriptedAgent.js';
 import { agentRunPreview, discardAgentRun, startAgentPass } from './agentPass.js';
-import type { AgentToolCall, SchedulingAgent } from './agent.js';
+import type { AgentSession, AgentToolCall, SchedulingAgent } from './agent.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
 import type { AgentRun, Assignment, Db, ShiftType, User } from '../shared/types.js';
@@ -52,7 +52,8 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
   await runAgentPass(memory(db), run.id, agent);
 
   assert.deepStrictEqual(agent.results[0], { ok: true });
-  assert.deepStrictEqual(agent.results[1], { ok: false, reason: 'b already holds that shift.' }, 'the agent sees the blocking reason, by id');
+  const blockedMove = agent.results[1];
+  assert.ok(!blockedMove.ok && /^P\d+ already holds that shift\.$/.test(blockedMove.reason), `the agent sees the blocking reason, by opaque id: ${JSON.stringify(blockedMove)}`);
   assert.ok(agent.results[2].ok && agent.results[2].comparison, 'compare reads the comparison');
   assert.ok(agent.results[3].ok, 'finish within the limits');
 
@@ -60,7 +61,7 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
   assert.strictEqual(after.status, 'finished');
   assert.strictEqual(after.error, null);
   assert.deepStrictEqual(after.moves.map((m) => m.reason), ['Ben asked for more']);
-  assert.deepStrictEqual(after.rejected.map((m) => m.blockingReason), ['b already holds that shift.']);
+  assert.deepStrictEqual(after.rejected.map((m) => m.blockingReason), ['Ben already holds that shift.'], 'the admin reads names');
   assert.ok(after.assignments.some((a) => a.date === mine.date && a.userId === 'b'), 'the agent version has the move');
   assert.deepStrictEqual(after.draft.schedule.assignments, run.draft.schedule.assignments, 'the draft is untouched');
   assert.deepStrictEqual(db.schedules, [], 'nothing saved');
@@ -86,7 +87,7 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
   const agent = scriptedAgent({ calls: [...heldBy(run, 'a').map((a) => handTo(a, 'b')), { tool: 'finish' }] });
   await runAgentPass(memory(db), run.id, agent);
   const finish = agent.results.at(-1)!;
-  assert.ok(!finish.ok && finish.reason.includes("raises a's uncovered shortfall"), JSON.stringify(finish));
+  assert.ok(!finish.ok && /raises P\d+'s uncovered shortfall/.test(finish.reason), JSON.stringify(finish));
   const preview = agentRunPreview(db, runOf(db));
   assert.strictEqual(preview.status, 'finished');
   assert.strictEqual(preview.canSaveAgentVersion, false, 'only the generator draft can be saved');
@@ -134,6 +135,53 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
   await runAgentPass(memory(db), run.id, agent);
   assert.strictEqual(turns, 1);
   assert.deepStrictEqual(db.agentRuns, [], 'nothing written back for a discarded run');
+}
+
+// ---- the brief: the draft, the generator's figures, the run's opaque ids, model and limits ----
+{
+  const { db, run } = started();
+  let brief: AgentSession['brief'] | null = null;
+  await runAgentPass(memory(db), run.id, { run: async (session) => { brief = session.brief; } });
+  const b = brief!;
+  assert.deepStrictEqual(b.draft.assignments, run.draft.schedule.assignments);
+  assert.deepStrictEqual(b.figures.people.map((p) => p.id), ['admin', 'a', 'b']);
+  assert.match(b.ids.of('b'), /^P\d+$/);
+  assert.strictEqual(b.ids.toNames(`${b.ids.of('b')} helps`), 'Ben helps');
+  assert.strictEqual(b.model, 'claude-opus-5-5');
+  assert.deepStrictEqual(b.limits, { moves: 300, turns: 40, minutes: 15 });
+}
+
+// ---- checking a move changes nothing and records nothing ----
+{
+  const { db, run } = started();
+  const [mine] = heldBy(run, 'a');
+  const [bens] = heldBy(run, 'b');
+  const move = (a: Assignment, to: string) => ({ kind: 'reassign' as const, date: a.date, shiftTypeId: a.shiftTypeId, from: { kind: 'person' as const, userId: a.userId }, to: { kind: 'person' as const, userId: to } });
+  const agent = scriptedAgent({ calls: [{ tool: 'check', move: move(mine, 'b') }, { tool: 'check', move: move(bens, 'b') }] });
+  await runAgentPass(memory(db), run.id, agent);
+  assert.deepStrictEqual(agent.results[0], { ok: true });
+  assert.ok(!agent.results[1].ok && /already holds/.test(agent.results[1].reason));
+  assert.deepStrictEqual(runOf(db).moves, []);
+  assert.deepStrictEqual(runOf(db).rejected, []);
+  assert.deepStrictEqual(runOf(db).assignments, run.draft.schedule.assignments);
+}
+
+// ---- the agent's reasons reach the admin with names; tokens used are recorded ----
+{
+  const { db, run } = started();
+  const [mine] = heldBy(run, 'a');
+  const agent: SchedulingAgent = {
+    async run(session) {
+      const ids = session.brief.ids;
+      session.call(handTo(mine, 'b', `${ids.of('b')} is short of shifts`));
+      session.addTokens({ input: 10, output: 5, cacheRead: 100, cacheWrite: 20 });
+      await session.endTurn();
+      session.addTokens({ input: 1, output: 2, cacheRead: 3, cacheWrite: 4 });
+    },
+  };
+  await runAgentPass(memory(db), run.id, agent);
+  assert.deepStrictEqual(runOf(db).moves.map((m) => m.reason), ['Ben is short of shifts']);
+  assert.deepStrictEqual(runOf(db).tokens, { input: 11, output: 7, cacheRead: 103, cacheWrite: 24 });
 }
 
 // ---- the scripted agent is test-only ----

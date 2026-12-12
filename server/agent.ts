@@ -8,17 +8,28 @@
 // eligibility policy (./draftMoves.ts) and either applies it to the agent
 // version or hands back the blocking reason.
 
-import type { Assignment, SeatHolder, VersionMetrics } from '../shared/types.js';
+import type { AgentLimits, AgentModel, Assignment, DraftMove, SeatHolder, TokenUsage, VersionMetrics } from '../shared/types.js';
 import type { DraftVersion } from './draftMoves.js';
+import type { AgentFigures } from './agentBrief.js';
+import type { OpaqueIds } from './opaqueIds.js';
 
 /**
- * What the agent is told at the start. The tracer gives the generator draft
- * only; #124 adds the generator's figures (claim strength, preference
- * standing, overnight targets, the holiday tally, ...), #125 the notes and
- * run instructions. People appear by user id; #124 swaps in opaque ids.
+ * What the agent is told at the start: the generator draft and the
+ * generator's own figures (./agentBrief.ts), the model and limits the run
+ * was started with. #125 adds the notes and run instructions.
+ *
+ * The draft, the figures and every tool call name people by user id.
+ * Blocking reasons and broken limits handed back name them by the run's
+ * opaque ids (`ids`), and the agent's reasons may too: they are shown to
+ * the admin with names. An agent that sends any of this off the server (the
+ * Claude agent) must swap user ids for `ids` first (ADR 0007).
  */
 export interface AgentBrief {
   draft: DraftVersion;
+  figures: AgentFigures;
+  ids: OpaqueIds;
+  model: AgentModel;
+  limits: AgentLimits;
 }
 
 /** The tools, as calls. Each move carries the agent's reason. */
@@ -27,6 +38,8 @@ export type AgentToolCall =
   | { tool: 'reassign'; date: string; shiftTypeId: string; from: SeatHolder; to: SeatHolder; reason: string }
   // Swap two assignments between the two people holding them.
   | { tool: 'swap'; first: Assignment; second: Assignment; reason: string }
+  // Check a move without making it: ok, or its blocking reason.
+  | { tool: 'check'; move: DraftMove }
   // Read the current comparison of the agent version with the draft.
   | { tool: 'compare' }
   // Stop. Refused (with the broken limits) while the agent version breaks a
@@ -55,6 +68,8 @@ export interface AgentSession {
    * the agent must stop (the run was discarded or saved meanwhile).
    */
   endTurn(): Promise<boolean>;
+  /** Adds tokens the agent used (one request's usage); saved with the next turn's progress. */
+  addTokens(used: TokenUsage): void;
   /** True once finish succeeded. */
   readonly finished: boolean;
 }
@@ -62,8 +77,9 @@ export interface AgentSession {
 /**
  * An agent: works through `session` until it finishes, gives up or must
  * stop. Throwing ends the run as failed (the moves made so far are kept):
- * with the message of an AgentStopped, else a plain one. #124 adds limits
- * (moves, turns, minutes).
+ * with the message of an AgentStopped, else a plain one. The limits in the
+ * brief (moves, turns, minutes) are the agent's to keep: it throws
+ * AgentStopped when it reaches one.
  */
 export interface SchedulingAgent {
   run(session: AgentSession): Promise<void>;

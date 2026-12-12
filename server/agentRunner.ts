@@ -15,7 +15,9 @@ import { agentVersionOf, draftContextOf, recordAgentProgress, type AgentProgress
 import {
   AgentStopped, type AgentComparison, type AgentSession, type AgentToolCall, type AgentToolResult, type SchedulingAgent,
 } from './agent.js';
-import type { AgentMove, AgentRun, Db, DraftMove, RejectedAgentMove, User } from '../shared/types.js';
+import { agentFigures } from './agentBrief.js';
+import { opaqueIds, type OpaqueIds } from './opaqueIds.js';
+import type { AgentMove, AgentRun, Db, DraftMove, RejectedAgentMove, TokenUsage } from '../shared/types.js';
 
 export interface AgentRunnerDeps {
   read: () => Promise<Db>;
@@ -24,16 +26,13 @@ export interface AgentRunnerDeps {
 
 const UNEXPECTED = 'The agent pass stopped on an unexpected error. The generator draft can still be saved.';
 
-// The agent sees people only by id (ADR 0007): reasons and limits name them so.
-const byId = (u: User) => u.id;
-
 /** Runs `agent` on run `runId` until it stops, recording what it did. Never throws. */
 export async function runAgentPass(deps: AgentRunnerDeps, runId: string, agent: SchedulingAgent): Promise<void> {
   try {
     const db = await deps.read();
     const run = agentRunById(db, runId);
     if (!run || run.status !== 'running') return;
-    const session = new Session(deps, run, draftContextOf(db, run, byId));
+    const session = new Session(deps, run, db);
     let error: string | null = null;
     try {
       await agent.run(session);
@@ -51,19 +50,34 @@ export async function runAgentPass(deps: AgentRunnerDeps, runId: string, agent: 
 }
 
 // One run's session: the agent version so far and what the agent proposed.
+// Moves and limits are judged twice over the same data: worded with the
+// run's opaque ids for the agent (ADR 0007), with names for the admin.
 class Session implements AgentSession {
-  readonly brief;
+  readonly brief: AgentSession['brief'];
+  private ctx: DraftContext; // for the agent: people by opaque id
+  private named: DraftContext; // for the admin: people by name
+  private ids: OpaqueIds;
   private version: DraftVersion;
   private moves: AgentMove[];
   private rejected: RejectedAgentMove[];
+  private tokens: TokenUsage;
   private stopped = false;
   finished = false;
 
-  constructor(private deps: AgentRunnerDeps, private run: AgentRun, private ctx: DraftContext) {
+  constructor(private deps: AgentRunnerDeps, private run: AgentRun, db: Db) {
+    this.named = draftContextOf(db, run);
+    // Everyone gets an id, not just the people on the schedule, so a reason
+    // about someone left off it can still be worded.
+    this.ids = opaqueIds(db.users);
+    this.ctx = draftContextOf(db, run, (u) => this.ids.of(u.id));
     this.version = agentVersionOf(run);
     this.moves = [...run.moves];
     this.rejected = [...run.rejected];
-    this.brief = { draft: run.draft.schedule };
+    this.tokens = { ...run.tokens };
+    this.brief = {
+      draft: run.draft.schedule, figures: agentFigures(this.named), ids: this.ids,
+      model: run.model, limits: run.limits,
+    };
   }
 
   call(c: AgentToolCall): AgentToolResult {
@@ -73,6 +87,10 @@ class Session implements AgentSession {
         return this.move({ kind: 'reassign', date: c.date, shiftTypeId: c.shiftTypeId, from: c.from, to: c.to }, c.reason);
       case 'swap':
         return this.move({ kind: 'swap', first: c.first, second: c.second }, c.reason);
+      case 'check': {
+        const r = applyDraftMove(this.ctx, this.version, c.move);
+        return r.ok ? { ok: true } : { ok: false, reason: r.reason };
+      }
       case 'compare':
         return { ok: true, comparison: this.comparison() };
       case 'finish': {
@@ -85,15 +103,23 @@ class Session implements AgentSession {
     }
   }
 
-  private move(move: DraftMove, reason: string): AgentToolResult {
+  // Makes a move if it passes. The run records it (or the blocking reason)
+  // with the agent's reason worded for the admin: opaque ids become names.
+  private move(move: DraftMove, agentReason: string): AgentToolResult {
+    const reason = this.ids.toNames(agentReason);
     const r = applyDraftMove(this.ctx, this.version, move);
     if (!r.ok) {
-      this.rejected.push({ move, reason, blockingReason: r.reason });
+      const forAdmin = applyDraftMove(this.named, this.version, move);
+      this.rejected.push({ move, reason, blockingReason: forAdmin.ok ? r.reason : forAdmin.reason });
       return { ok: false, reason: r.reason };
     }
     this.version = r.version;
     this.moves.push({ move, reason });
     return { ok: true };
+  }
+
+  addTokens(used: TokenUsage): void {
+    for (const k of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) this.tokens[k] += used[k];
   }
 
   private comparison(): AgentComparison {
@@ -114,7 +140,7 @@ class Session implements AgentSession {
     if (this.stopped) return false;
     const progress: AgentProgress = {
       assignments: this.version.assignments, unfilled: this.version.unfilled,
-      moves: this.moves, rejected: this.rejected, ...end,
+      moves: this.moves, rejected: this.rejected, tokens: { ...this.tokens }, ...end,
     };
     const kept = await this.deps.mutate((db) => recordAgentProgress(db, this.run.id, structuredClone(progress)));
     if (!kept || end.status) this.stopped = true;
