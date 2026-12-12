@@ -13,8 +13,9 @@ import { logAgentRun } from './agentRunLog.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { newId } from './db.js';
 import type { DraftContext } from './draftMoves.js';
-import { couldntMatchName, parseAgentSettings, type AgentSettings } from '../shared/agentSettings.js';
-import { swapNames, type NameSwap } from './runInstructions.js';
+import { couldntMatchName, parseAgentSettings, type AgentSettingsInput } from '../shared/agentSettings.js';
+import { instructionNames } from './runInstructions.js';
+import { ZERO_TOKENS } from './agent.js';
 import type { AgentRun, AgentRunPreview, Db, GeneratorDraft, Schedule, User } from '../shared/types.js';
 
 export const STALE_AGENT_RUN = 'This changed since the agent ran — run again';
@@ -24,7 +25,7 @@ const STILL_RUNNING = 'The agent pass is still running — wait for it to finish
 const BREAKS_LIMITS = 'The agent version breaks a never-worse limit — only the generator draft can be saved.';
 
 /** Run agent pass's choices beside the Build's: the model, limits and run instructions (shared/agentSettings.ts). */
-export type AgentPassInput = BuildInput & { model?: unknown; limits?: unknown; runInstructions?: unknown };
+export type AgentPassInput = BuildInput & AgentSettingsInput;
 
 /**
  * Run agent pass on a Build: makes the generator draft as Build would
@@ -33,14 +34,11 @@ export type AgentPassInput = BuildInput & { model?: unknown; limits?: unknown; r
  * draft, with the model and limits chosen (the defaults where left out).
  * The caller then starts the agent (runAgentPass).
  */
-export function startAgentPass(db: Db, ctx: CommandContext, input: AgentPassInput): Outcome<AgentRun> {
-  const settings = parseAgentSettings(input);
-  if (!settings.ok) return refuse('invalid', settings.message);
-  return startRun(db, ctx, makeBuildDraft(db, ctx, input), settings.value);
-}
+export const startAgentPass = (db: Db, ctx: CommandContext, input: AgentPassInput): Outcome<AgentRun> =>
+  startRun(db, ctx, input, makeBuildDraft);
 
 /** Run agent pass's choices beside the Rebuild's. */
-export type RebuildAgentPassInput = RebuildInput & { model?: unknown; limits?: unknown; runInstructions?: unknown };
+export type RebuildAgentPassInput = RebuildInput & AgentSettingsInput;
 
 /**
  * Run agent pass on a Rebuild: makes the generator draft as Rebuild would
@@ -48,13 +46,16 @@ export type RebuildAgentPassInput = RebuildInput & { model?: unknown; limits?: u
  * not acknowledged, a run or preview pending for the block). The old schedule
  * stays as it is until a save replaces it (saveDraft, via draft.replaces).
  */
-export function startRebuildAgentPass(db: Db, ctx: CommandContext, input: RebuildAgentPassInput): Outcome<AgentRun> {
+export const startRebuildAgentPass = (db: Db, ctx: CommandContext, input: RebuildAgentPassInput): Outcome<AgentRun> =>
+  startRun(db, ctx, input, makeRebuildDraft);
+
+// Both starts: the settings checked before the draft is made, then the run recorded.
+function startRun<I extends AgentSettingsInput>(
+  db: Db, ctx: CommandContext, input: I, makeDraft: (db: Db, ctx: CommandContext, input: I) => Outcome<GeneratorDraft>,
+): Outcome<AgentRun> {
   const settings = parseAgentSettings(input);
   if (!settings.ok) return refuse('invalid', settings.message);
-  return startRun(db, ctx, makeRebuildDraft(db, ctx, input), settings.value);
-}
-
-function startRun(db: Db, ctx: CommandContext, draft: Outcome<GeneratorDraft>, settings: AgentSettings): Outcome<AgentRun> {
+  const draft = makeDraft(db, ctx, input);
   if (!draft.ok) return draft;
   const { schedule } = draft.value;
   const run: AgentRun = {
@@ -70,8 +71,8 @@ function startRun(db: Db, ctx: CommandContext, draft: Outcome<GeneratorDraft>, s
     moves: [],
     rejected: [],
     error: null,
-    ...settings,
-    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    ...settings.value,
+    tokens: { ...ZERO_TOKENS },
   };
   addAgentRun(db, run);
   return ok(run);
@@ -84,16 +85,6 @@ export const agentVersionOf = (run: AgentRun): Schedule =>
 /** The run's draft context: moves and limits are judged as the build read the data. */
 export const draftContextOf = (db: Db, run: AgentRun, name?: (u: User) => string): DraftContext =>
   ({ db, generatorDraft: run.draft.schedule, replaces: run.draft.replaces?.id, ...(name ? { name } : {}) });
-
-/**
- * The run instructions with people's names swapped by `idOf` (the run's
- * opaque ids; by default left as user ids, for finding unmatched names).
- * Shift type, role and holiday names are never taken for people's.
- */
-export function instructionNames(db: Db, instructions: string, idOf: (userId: string) => string = (id) => id): NameSwap {
-  const known = [...db.shiftTypes.map((s) => s.name), ...db.roles.map((r) => r.name), ...db.holidays.map((h) => h.name)];
-  return swapNames(instructions, db.users, idOf, known);
-}
 
 /** What an admin sees of a run: both sides' figures, the moves, and whether the agent version may be saved. */
 export function agentRunPreview(db: Db, run: AgentRun): AgentRunPreview {

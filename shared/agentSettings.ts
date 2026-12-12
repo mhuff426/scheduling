@@ -15,7 +15,14 @@ export const AGENT_LIMITS: Record<keyof AgentLimits, { label: string; min: numbe
   turns: { label: 'Agent turns', min: 1, max: 100, default: 40 },
   minutes: { label: 'Minutes', min: 1, max: 30, default: 15 },
 };
-export const DEFAULT_AGENT_LIMITS: AgentLimits = { moves: 300, turns: 40, minutes: 15 };
+export const DEFAULT_AGENT_LIMITS: AgentLimits = {
+  moves: AGENT_LIMITS.moves.default,
+  turns: AGENT_LIMITS.turns.default,
+  minutes: AGENT_LIMITS.minutes.default,
+};
+
+/** Why an agent pass can't be started or offered: no Anthropic API key is set. */
+export const NO_ANTHROPIC_KEY = 'Set an Anthropic API key on the Admin screen';
 
 /** Run instructions (GLOSSARY.md): for one run only, never screened, at most this long once trimmed. */
 export const RUN_INSTRUCTIONS_MAX = 2000;
@@ -34,8 +41,11 @@ export interface AgentSettings {
   runInstructions: string;
 }
 
+/** The settings as sent with a start: unchecked, any part may be left out. */
+export type AgentSettingsInput = { [K in keyof AgentSettings]?: unknown };
+
 /** The settings off the wire: left-out parts take the defaults; else what's wrong, in words. */
-export function parseAgentSettings(input: { model?: unknown; limits?: unknown; runInstructions?: unknown }): { ok: true; value: AgentSettings } | { ok: false; message: string } {
+export function parseAgentSettings(input: AgentSettingsInput): { ok: true; value: AgentSettings } | { ok: false; message: string } {
   const model = input.model ?? DEFAULT_AGENT_MODEL;
   const known = AGENT_MODELS.find((m) => m.id === model);
   if (!known) return { ok: false, message: `The agent pass runs on ${AGENT_MODELS.map((m) => m.label).join(' or ')}.` };

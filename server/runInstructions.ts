@@ -9,6 +9,8 @@
 // capitalised word mid-sentence that isn't a day, a month or one of the
 // app's own words such as a shift type) is reported as unmatched.
 
+import type { Db } from '../shared/types.js';
+
 export interface NameSwap {
   /** The instructions with every matched name replaced by the person's id. */
   text: string;
@@ -87,4 +89,14 @@ function unmatchedNames(text: string, ambiguous: Set<string>, knownWords: string
     add(name.join(' '));
   }
   return found;
+}
+
+/**
+ * The run instructions with people's names swapped by `idOf` (the run's
+ * opaque ids; by default left as user ids, for finding unmatched names).
+ * Shift type, role and holiday names are never taken for people's.
+ */
+export function instructionNames(db: Db, instructions: string, idOf: (userId: string) => string = (id) => id): NameSwap {
+  const known = [...db.shiftTypes.map((s) => s.name), ...db.roles.map((r) => r.name), ...db.holidays.map((h) => h.name)];
+  return swapNames(instructions, db.users, idOf, known);
 }
