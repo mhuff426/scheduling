@@ -300,11 +300,12 @@ export const SCHEMA_STATEMENTS: string[] = [
     INDEX \`idx_notifications_user\` (\`user_id\`)
   ) ${TABLE_SUFFIX}`,
   // Agent passes running or waiting for an admin's choice (#123): the Db's
-  // agentRuns. The one exception to "child tables, not JSON": a run's
-  // generator draft, agent version and moves are a working copy read and
-  // written whole, never queried by field, and dropped when the admin saves
-  // or discards, so they are kept as JSON text. UNIQUE start_date: one run
-  // or preview per schedule block.
+  // agentRuns. agent_runs and agent_run_logs are the two exceptions to
+  // "child tables, not JSON": a run's generator draft, agent version and
+  // moves are a working copy read and written whole, never queried by field,
+  // and dropped when the admin saves or discards, so they are kept as JSON
+  // text (as are its limits and tokens). UNIQUE start_date: one run or
+  // preview per schedule block.
   `CREATE TABLE IF NOT EXISTS \`agent_runs\` (
     \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
     \`start_date\` CHAR(10) NOT NULL,
@@ -318,16 +319,17 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`moves\` LONGTEXT NOT NULL,
     \`rejected\` LONGTEXT NOT NULL,
     \`error\` TEXT NULL,
-    \`model\` VARCHAR(64) NOT NULL DEFAULT 'claude-opus-5-5',
-    \`limits\` TEXT NULL,
+    \`model\` VARCHAR(64) NOT NULL,
+    \`limits\` TEXT NOT NULL,
     \`run_instructions\` TEXT NULL,
-    \`tokens\` TEXT NULL,
+    \`tokens\` TEXT NOT NULL,
     \`position\` INT NOT NULL,
     UNIQUE KEY \`uq_agent_runs_block\` (\`start_date\`)
   ) ${TABLE_SUFFIX}`,
-  // Agent pass run logs (#128): the Db's agentRunLogs. Like agent_runs, the
-  // moves, rejected moves and comparison are JSON text: an audit record read
-  // whole, never queried by field. schedule_id is the schedule the decision
+  // Agent pass run logs (#128): the Db's agentRunLogs. The other exception
+  // to "child tables, not JSON" (see agent_runs): the moves, rejected moves
+  // and comparison are JSON text, an audit record read whole, never queried
+  // by field. schedule_id is the schedule the decision
   // saved (null when discarded or failed: the log stays on its block,
   // start_date); no FK (no cross-collection FKs), so deleteSchedule drops a
   // schedule's logs itself.
@@ -626,11 +628,6 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   }
   await ensureColumn(pool, 'away_time', 'label', '`label` VARCHAR(255) NULL');
   await ensureColumn(pool, 'away_time', 'memo', '`memo` TEXT NULL');
-  // An agent run's model, limits and tokens used (#124); limits and tokens as JSON.
-  await ensureColumn(pool, 'agent_runs', 'model', "`model` VARCHAR(64) NOT NULL DEFAULT 'claude-opus-5-5'");
-  await ensureColumn(pool, 'agent_runs', 'limits', '`limits` TEXT NULL');
-  await ensureColumn(pool, 'agent_runs', 'tokens', '`tokens` TEXT NULL');
-  await ensureColumn(pool, 'agent_runs', 'run_instructions', '`run_instructions` TEXT NULL');
   await ensureIndex(pool, 'time_off', 'uq_time_off_user_date', 'UNIQUE KEY `uq_time_off_user_date` (`user_id`, `date`)');
   await ensureIndex(pool, 'schedules', 'uq_schedules_start', 'UNIQUE KEY `uq_schedules_start` (`start_date`)');
   await ensureIndex(pool, 'roles', 'uq_roles_name', 'UNIQUE KEY `uq_roles_name` (`name`)');

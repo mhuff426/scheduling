@@ -17,7 +17,6 @@ import type {
   Settings, ShiftType, TimeOff, Trade, User,
 } from '../shared/types.js';
 import type { DbConfig } from './config.js';
-import { DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL } from '../shared/agentSettings.js';
 import { ensureSchema, scheduleVersionFromRow } from './schema.js';
 import { electedVacationInYear, electedYears } from '../shared/settlement.js';
 import { overnightShare } from './overnightTargets.js';
@@ -542,11 +541,9 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     startedBy: r.started_by, startedAt: r.started_at,
     draft: JSON.parse(r.draft), assignments: JSON.parse(r.assignments), unfilled: JSON.parse(r.unfilled),
     moves: JSON.parse(r.moves), rejected: JSON.parse(r.rejected), error: r.error ?? null,
-    // Runs recorded before #124 kept no model, limits or tokens: the defaults, none used.
-    model: r.model ?? DEFAULT_AGENT_MODEL,
-    limits: r.limits ? JSON.parse(r.limits) : { ...DEFAULT_AGENT_LIMITS },
+    model: r.model, limits: JSON.parse(r.limits),
     runInstructions: r.run_instructions ?? '',
-    tokens: r.tokens ? JSON.parse(r.tokens) : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    tokens: JSON.parse(r.tokens),
   }));
 
   const agentRunLogs: AgentRunLog[] = agentRunLogRows.map((r) => ({
