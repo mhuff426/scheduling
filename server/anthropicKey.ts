@@ -3,6 +3,7 @@
 // is never sent back. It lives in its own table (`app_secrets`), outside the
 // Db collections, so no state read, tab payload, export or reset carries it.
 import crypto from 'node:crypto';
+import type { Pool } from 'mysql2/promise';
 import { ok, refuse, requireCan, type Outcome } from './outcome.js';
 import type { User } from '../shared/types.js';
 
@@ -56,6 +57,30 @@ export function memoryKeyStore(initial: string | null = null): ApiKeyStore {
     clear: async () => { stored = null; },
   };
 }
+
+const KEY_ROW = 'anthropic_api_key';
+
+/** The app's store: one row of `app_secrets`. */
+export function mysqlKeyStore(pool: Pool): ApiKeyStore {
+  return {
+    read: async () => {
+      const [rows] = await pool.query<any[]>('SELECT `value` FROM `app_secrets` WHERE `name` = ?', [KEY_ROW]);
+      return (rows as Array<{ value: string }>)[0]?.value ?? null;
+    },
+    write: async (stored) => {
+      await pool.query(
+        'INSERT INTO `app_secrets` (`name`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
+        [KEY_ROW, stored]
+      );
+    },
+    clear: async () => {
+      await pool.query('DELETE FROM `app_secrets` WHERE `name` = ?', [KEY_ROW]);
+    },
+  };
+}
+
+/** The server secret the key is encrypted with, from the environment. */
+export const appSecret = (): string | undefined => process.env.APP_SECRET || undefined;
 
 // ---------------------------------------------------------------------------
 // What counts as a key

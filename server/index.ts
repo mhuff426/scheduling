@@ -9,7 +9,11 @@ import {
   createTrade, respondToOpenTrade, withdrawResponse, acceptTrade, rejectDirect, claimGiveaway, cancelTrade,
   setExtraElection, tradeOptions, swapPartners,
 } from './trades.js';
-import { runCommand, mapOutcome, type Command, type CommandContext, type Outcome } from './outcome.js';
+import { runCommand, mapOutcome, refusalResponse, type Command, type CommandContext, type Outcome } from './outcome.js';
+import {
+  apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore, appSecret,
+  type ApiKeyContext, type ApiKeyStatus,
+} from './anthropicKey.js';
 import { updateSettings } from './cadence.js';
 import { createShiftType, editShiftType, deleteShiftType } from './shiftTypes.js';
 import { createHoliday, editHoliday, deleteHoliday } from './holidays.js';
@@ -348,6 +352,28 @@ app.delete('/api/shift-types/:id', handle((req, res) =>
 // ---- settings ----
 app.put('/api/settings', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => updateSettings(db, ctx, req.body ?? {}))));
+
+// ---- the Anthropic API key (./anthropicKey.ts, ADR 0008) ----
+// Write-only: every response is the key's status, never the key. The body of
+// a save is never logged.
+const sendKeyCommand = async (
+  req: Request, res: Response, command: (ctx: ApiKeyContext) => Promise<Outcome<ApiKeyStatus>>
+) => {
+  const actor = authedUser(await readState(), req);
+  const o = await command({ actor, store: mysqlKeyStore(getPool()), secret: appSecret() });
+  if (!o.ok) {
+    const { status, body } = refusalResponse(o.refusal);
+    return res.status(status).json(body);
+  }
+  res.json(o.value);
+};
+
+app.get('/api/anthropic-key', handle((req, res) => sendKeyCommand(req, res, apiKeyStatus)));
+
+app.put('/api/anthropic-key', handle((req, res) =>
+  sendKeyCommand(req, res, (ctx) => saveApiKey(ctx, { key: req.body?.key }))));
+
+app.delete('/api/anthropic-key', handle((req, res) => sendKeyCommand(req, res, clearApiKey)));
 
 // ---- time off requests ----
 app.post('/api/timeoff', handle((req, res) =>

@@ -306,6 +306,13 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`expires_at\` VARCHAR(32) NOT NULL,
     INDEX \`idx_sessions_user\` (\`user_id\`)
   ) ${TABLE_SUFFIX}`,
+  // Server-held secrets (today only the encrypted Anthropic API key, ADR
+  // 0008). Also OUTSIDE the Db collections, so no state read, tab payload,
+  // export or backup ever carries them. Values are ciphertext, never plain.
+  `CREATE TABLE IF NOT EXISTS \`app_secrets\` (
+    \`name\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`value\` TEXT NOT NULL
+  ) ${TABLE_SUFFIX}`,
 ];
 
 // CREATE TABLE IF NOT EXISTS skips existing tables, so columns/indexes added
