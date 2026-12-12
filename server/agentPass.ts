@@ -1,4 +1,4 @@
-// The agent pass's commands (ADR 0003, ADR 0007): start a run on a Build,
+// The agent pass's commands (ADR 0003, ADR 0007): start a run on a Build or a Rebuild,
 // then, once the admin has looked at the preview, save the agent version or
 // the generator draft, or discard the run. Nothing is saved, settled or
 // announced before that choice: starting a run only makes the generator draft
@@ -6,13 +6,13 @@
 // transaction (./agentRunner.ts).
 
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
-import { makeBuildDraft, saveDraft, type BuildInput } from './schedules.js';
+import { makeBuildDraft, makeRebuildDraft, saveDraft, type BuildInput, type RebuildInput } from './schedules.js';
 import { applySummary, summarizeSchedule } from './scheduler.js';
 import { addAgentRun, agentRunById, removeAgentRun } from './agentRuns.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { newId } from './db.js';
 import type { DraftContext } from './draftMoves.js';
-import type { AgentRun, AgentRunPreview, Db, Schedule, User } from '../shared/types.js';
+import type { AgentRun, AgentRunPreview, Db, GeneratorDraft, Schedule, User } from '../shared/types.js';
 
 export const STALE_AGENT_RUN = 'This changed since the agent ran — run again';
 export const RESTARTED = 'The server restarted during the agent pass. The generator draft can still be saved.';
@@ -27,7 +27,20 @@ const BREAKS_LIMITS = 'The agent version breaks a never-worse limit — only the
  * draft. The caller then starts the agent (runAgentPass).
  */
 export function startAgentPass(db: Db, ctx: CommandContext, input: BuildInput): Outcome<AgentRun> {
-  const draft = makeBuildDraft(db, ctx, input);
+  return startRun(db, ctx, makeBuildDraft(db, ctx, input));
+}
+
+/**
+ * Run agent pass on a Rebuild: makes the generator draft as Rebuild would
+ * (refused as Rebuild would be: a started block, a stale schedule, discards
+ * not acknowledged, a run or preview pending for the block). The old schedule
+ * stays as it is until a save replaces it (saveDraft, via draft.replaces).
+ */
+export function startRebuildAgentPass(db: Db, ctx: CommandContext, input: RebuildInput): Outcome<AgentRun> {
+  return startRun(db, ctx, makeRebuildDraft(db, ctx, input));
+}
+
+function startRun(db: Db, ctx: CommandContext, draft: Outcome<GeneratorDraft>): Outcome<AgentRun> {
   if (!draft.ok) return draft;
   const { schedule } = draft.value;
   const run: AgentRun = {

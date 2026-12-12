@@ -4,7 +4,7 @@
 import assert from 'assert';
 import {
   STALE_AGENT_RUN, RESTARTED, agentRunPreview, discardAgentRun, failInterruptedRuns, recordAgentProgress,
-  saveAgentVersion, saveGeneratorDraft, startAgentPass,
+  saveAgentVersion, saveGeneratorDraft, startAgentPass, startRebuildAgentPass,
 } from './agentPass.js';
 import { RUN_PENDING, addAgentRun } from './agentRuns.js';
 import { buildSchedule, makeRebuildDraft } from './schedules.js';
@@ -180,6 +180,75 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   assert.strictEqual(preview.moves.length, 1);
   assert.deepStrictEqual(preview.draft, { openShifts: run.draft.schedule.unfilled.length, vacationCharges: 0, uncoveredShortfall: preview.draft.uncoveredShortfall });
   assert.ok(preview.agentVersion.uncoveredShortfall >= preview.draft.uncoveredShortfall);
+}
+
+// ---- Rebuild: the same run, which replaces the old schedule once saved ----
+const rebuildInput = (db: Db, id: string, extra: Record<string, unknown> = {}) =>
+  ({ id, expectedVersion: 1, acknowledgedDiscards: false, shiftTypeIds: ['day'], people: people(db), ...extra });
+
+// An open trade on the old schedule: a rebuild discards it.
+const withTrade = (db: Db, scheduleId: string) => db.trades.push({
+  id: 't1', scheduleId, type: 'open', status: 'open', fromUserId: 'a', offered: { date: '2050-01-20', shiftTypeId: 'day' },
+  toUserId: null, requested: null, responses: [], claimedBy: null, createdAt: '2050-01-02T00:00:00Z', resolvedAt: null,
+});
+
+{
+  const db = mkDb();
+  const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
+  const before = structuredClone(db);
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id)));
+  assert.strictEqual(run.status, 'running');
+  assert.strictEqual(run.startDate, old.startDate);
+  assert.deepStrictEqual(run.draft.replaces, { id: old.id, version: 1 });
+  assert.deepStrictEqual({ ...db, agentRuns: [] }, before, 'the old schedule stays until a save');
+  assert.strictEqual(agentRunPreview(db, run).replaces, old.id);
+  // One run or preview per block covers Rebuild too.
+  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id))), `conflict: ${RUN_PENDING}`);
+  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'a'), rebuildInput(db, old.id))), 'forbidden: Admin access required.');
+}
+
+// ---- Rebuild's "I understand" still applies; saving the agent version replaces the old schedule ----
+{
+  const db = mkDb();
+  const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
+  withTrade(db, old.id);
+  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id))),
+    'invalid: This rebuild discards trades, extra-day elections or giveaway charges — tick "I understand" to run it.');
+  assert.deepStrictEqual(db.agentRuns, []);
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id, { acknowledgedDiscards: true })));
+  assert.strictEqual(db.trades.length, 1, 'nothing is discarded before a save');
+  const moved = handOver(db, run, 'a', 'b');
+  const saved = value(saveAgentVersion(db, as(db, 'admin'), { id: run.id }));
+  assert.strictEqual(saved.id, old.id);
+  assert.strictEqual(saved.version, 2);
+  assert.deepStrictEqual(db.schedules, [saved], 'replaced in place');
+  assert.ok(saved.assignments.some((a) => a.date === moved.date && a.userId === 'b'));
+  assert.deepStrictEqual(db.trades, [], "the old schedule's trades are gone");
+  assert.deepStrictEqual(db.agentRuns, []);
+}
+
+// ---- saving a rebuild's generator draft replaces the old schedule too ----
+{
+  const db = mkDb();
+  const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id)));
+  handOver(db, run, 'a', 'b');
+  const saved = value(saveGeneratorDraft(db, as(db, 'admin'), { id: run.id }));
+  assert.deepStrictEqual(db.schedules, [saved]);
+  assert.strictEqual(saved.id, old.id);
+  assert.deepStrictEqual(saved.assignments, run.draft.schedule.assignments);
+}
+
+// ---- a stale rebuild preview is refused: the old schedule changed since the run started ----
+{
+  const db = mkDb();
+  const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id)));
+  handOver(db, run, 'a', 'b');
+  db.schedules[0].version = 2; // e.g. an admin reassign
+  assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
+  assert.strictEqual(refusalOf(saveGeneratorDraft(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
+  assert.deepStrictEqual(db.schedules[0].assignments, old.assignments, 'the old schedule stays');
 }
 
 console.log('agentPass tests passed');
