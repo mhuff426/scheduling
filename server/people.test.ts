@@ -2,6 +2,7 @@
 import assert from 'assert';
 import { createPerson, editPerson, removePerson, createRole, renameRole, deleteRole } from './people.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
+import { PALETTE } from '../shared/palette.js';
 import type { Db, User } from '../shared/types.js';
 
 const TODAY = '2050-01-01';
@@ -51,6 +52,34 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
     refusalOf(createPerson(db, as(db, 'admin'), { firstName: 'B', lastName: 'Two', email: 'BEA@x.com' })),
     ['conflict', 'A user with that email already exists.']);
   assert.strictEqual(db.users.length, 2);
+}
+
+// ---- a new person gets the first colour no one else has, including after
+// someone is removed (#133) ----
+{
+  const db = mkDb(); // Ada and Bea both have '#888', which is outside the palette
+  const add = (n: number) => value(createPerson(db, as(db, 'admin'), { firstName: `P${n}`, lastName: 'X', email: `p${n}@x.com` }));
+  const [p1, p2, p3] = [add(1), add(2), add(3)];
+  assert.deepStrictEqual([p1.color, p2.color, p3.color], [PALETTE[0], PALETTE[1], PALETTE[2]]);
+  value(removePerson(db, as(db, 'admin'), { id: p2.id }));
+  assert.strictEqual(add(4).color, PALETTE[1], "the removed person's colour is free again");
+  assert.strictEqual(add(5).color, PALETTE[3]);
+}
+
+// ---- the 16th person gets a least-used colour (#133) ----
+{
+  const db = mkDb();
+  db.users[0].color = PALETTE[0];
+  db.users[1].color = PALETTE[1];
+  const add = (n: number) => value(createPerson(db, as(db, 'admin'), { firstName: `P${n}`, lastName: 'X', email: `p${n}@x.com` }));
+  const added = Array.from({ length: 13 }, (_, i) => add(i + 1));
+  assert.deepStrictEqual(added.map((u) => u.color), PALETTE.slice(2), 'the first 15 people each have a colour of their own');
+  // All 15 are used once: ties go to palette order.
+  assert.strictEqual(add(16).color, PALETTE[0], 'the 16th person');
+  assert.strictEqual(add(17).color, PALETTE[1], 'the 17th person');
+  // Removing someone leaves their colour the least used.
+  value(removePerson(db, as(db, 'admin'), { id: added[5].id }));
+  assert.strictEqual(add(18).color, PALETTE[7]);
 }
 
 // ---- only someone who manages people may create one ----

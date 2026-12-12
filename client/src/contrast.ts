@@ -1,7 +1,7 @@
 // Contrast helpers for drawing text on per-user assignment colors.
 //
-// Shift chips put text on a user's color. The default palette
-// (server/index.ts) is already AAA with the near-black chip ink, but a user
+// Shift chips put text on a user's color. The palette
+// (shared/palette.ts) is already AAA with the near-black chip ink, but a user
 // could carry any legacy/custom color. `safeBg` guarantees AAA regardless: it
 // keeps the color's hue but lightens it (in HLS space) only as far as needed so
 // near-black text clears WCAG AAA (7:1). Already-light colors pass untouched.

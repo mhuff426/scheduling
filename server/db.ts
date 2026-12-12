@@ -16,6 +16,7 @@ import type { Pool, PoolConnection } from 'mysql2/promise';
 import type { Db, RoleTag, Schedule, User } from '../shared/types.js';
 import { getDbConfig } from './config.js';
 import { migrateLegacySettlement, usualValues, type LegacySettlement } from '../shared/settlement.js';
+import { PALETTE } from '../shared/palette.js';
 
 // A schedule as it may be loaded from data saved before per-day vacation
 // years (#37): its settlement possibly still in the legacy shape.
@@ -37,7 +38,7 @@ const SYSTEM_ROLES: RoleTag[] = [
 
 export const DEFAULT_DATA: Db = {
   users: [
-    { id: 'u-admin', name: 'Admin', firstName: 'Admin', lastName: '', email: 'admin@shiftly.local', roles: ['role-admin', 'role-employee'], vacationDays: 15, color: '#6366f1', requiredShifts: null },
+    { id: 'u-admin', name: 'Admin', firstName: 'Admin', lastName: '', email: 'admin@shiftly.local', roles: ['role-admin', 'role-employee'], vacationDays: 15, color: PALETTE[0], requiredShifts: null },
   ],
   roles: SYSTEM_ROLES.map((r) => ({ ...r })),
   shiftTypes: [],
