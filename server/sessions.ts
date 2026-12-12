@@ -2,6 +2,7 @@ import crypto from 'node:crypto';
 import type { Pool } from 'mysql2/promise';
 import type { Request, Response, NextFunction } from 'express';
 import { SESSION_DAYS } from './auth.js';
+import { testHooksEnabled } from './testHooks.js';
 
 export function parseCookies(header: string | undefined): Record<string, string> {
   if (!header) return {};
@@ -66,8 +67,9 @@ export function sessionUserId(req: Request): string | null {
  * Express middleware that resolves the session and sets (req as any).authUserId.
  * Read it back with sessionUserId(req).
  *
- * E2E/dev bypass: if there is NO sid cookie at all AND E2E_TESTING==='1',
- * authenticate as the first admin. This keeps the 33 existing Playwright specs
+ * E2E bypass: if there is NO sid cookie at all AND the test hooks are on
+ * (testHooksEnabled(): E2E_TESTING=1, never in production), authenticate as
+ * the first admin. This keeps the 33 existing Playwright specs
  * working unchanged. Logout uses the 'logged-out' sentinel so the bypass
  * doesn't resurrect a logged-out state.
  */
@@ -79,7 +81,7 @@ export function attachSession(pool: Pool) {
 
       if (sid === undefined) {
         // No cookie at all.
-        if (process.env.E2E_TESTING === '1') {
+        if (testHooksEnabled()) {
           // Bypass: find first admin user.
           const [rows] = await pool.query<any[]>(
             `SELECT u.id FROM \`users\` u
