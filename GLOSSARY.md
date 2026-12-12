@@ -155,6 +155,14 @@ In one block, a person's preferred-off days beyond the roster norm (by a wide ma
 **Heavy asker**:
 A person whose preferred-off requests in a block are well above the roster's. Their preferred-off days may be taken to save someone else a vacation charge.
 
+**Preference note**:
+A person's wishes for their schedule, in their own words. Everything in it is a request, never a demand, however it is phrased, and only the agent pass weighs it. It lasts until the person changes it. Only the writer and admins see it.
+_Avoid_: Comment, free-text request
+
+**Flagged note**:
+A preference note that screening found to do more than state wishes about the writer's own schedule: ruling out a whole kind of shift or day, mentioning other people, instructing the agent, or reaching for required shifts, the shift maximum, vacation or pay. It isn't used unless an admin clears the flag. The writer and admins both see why it was flagged.
+_Avoid_: Rejected note
+
 ## Generation
 
 **Run**:
@@ -194,3 +202,19 @@ An admin's private note on away time, never shown to the person or to coworkers.
 
 **Full day**:
 A date where as many people have must-off days as the per-day limit allows, so no more can be requested.
+
+## Agent pass
+
+**Agent pass**:
+An optional second step when building or rebuilding a schedule: an AI agent starts from the generator draft and moves assignments to honour more preferences, within every rule the generator keeps. It never leaves the schedule worse than the draft on coverage, limits or shortfall. Nothing is saved, settled or announced until an admin chooses the agent version or the generator draft.
+
+**Generator draft**:
+The schedule as the generator built it, before any agent pass.
+_Avoid_: Base schedule
+
+**Agent version**:
+The generator draft with the agent pass's moves applied, each with the agent's reason.
+
+**Run instructions**:
+Extra guidance an admin writes for one agent pass only. They steer the agent but can't loosen anything the agent pass must keep, and aren't kept for later runs.
+_Avoid_: Org goals, agent config
