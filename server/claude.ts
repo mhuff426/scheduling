@@ -10,8 +10,6 @@ import { refuse, type Refused } from './outcome.js';
 /** The smallest Claude model: the key check's, and the scripted stub's. */
 export const HAIKU = 'claude-haiku-5-5';
 
-export type ClaudeClient = Anthropic;
-
 type Env = Record<string, string | undefined>;
 
 // ---------------------------------------------------------------------------
@@ -92,7 +90,7 @@ function noEnvironmentHeaders(env: Env): Record<string, null> {
 }
 
 /** A Claude client for `apiKey`: the scripted stub when it's on, else the real thing. */
-export function claudeFor(apiKey: string): ClaudeClient {
+export function claudeFor(apiKey: string): Anthropic {
   const pinned = {
     apiKey, baseURL: ANTHROPIC_API, logLevel: 'warn' as const,
     defaultHeaders: noEnvironmentHeaders(process.env),
@@ -135,7 +133,7 @@ export function refusalReason(err: unknown): string {
 }
 
 /** Tries `client` with one tiny call: null when it works, else a refusal saying why it doesn't. */
-export async function tryClaude(client: ClaudeClient): Promise<Refused | null> {
+export async function tryClaude(client: Anthropic): Promise<Refused | null> {
   try {
     await client.messages.create({ model: HAIKU, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] });
     return null;
@@ -148,7 +146,7 @@ export async function tryClaude(client: ClaudeClient): Promise<Refused | null> {
 export const checkApiKey: KeyCheck = (key) => tryClaude(claudeFor(key));
 
 /** A Claude client on the stored key, or null when no key is set or it can't be read. */
-export async function getClaude(store: ApiKeyStore, secret: string | undefined): Promise<ClaudeClient | null> {
+export async function getClaude(store: ApiKeyStore, secret: string | undefined): Promise<Anthropic | null> {
   const key = await readApiKey(store, secret);
   return key ? claudeFor(key) : null;
 }
