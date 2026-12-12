@@ -22,31 +22,26 @@ test.beforeEach(async ({ request }) => {
 });
 
 // The e2e database, read directly to see what is really stored.
-async function storedKeyRow(): Promise<string | null> {
+async function withE2eDb<T>(fn: (conn: mysql.Connection) => Promise<T>): Promise<T> {
   const conn = await mysql.createConnection({
     host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306),
     user: process.env.DB_USER || 'root', password: process.env.DB_PASSWORD || 'shiftly', database: 'ShiftlyE2E0',
   });
   try {
-    const [rows] = await conn.query('SELECT `value` FROM `app_secrets` WHERE `name` = ?', ['anthropic_api_key']);
-    return (rows as Array<{ value: string }>)[0]?.value ?? null;
+    return await fn(conn);
   } finally {
     await conn.end();
   }
 }
 
-async function writeKeyRow(value: string) {
-  const conn = await mysql.createConnection({
-    host: process.env.DB_HOST || '127.0.0.1', port: Number(process.env.DB_PORT || 3306),
-    user: process.env.DB_USER || 'root', password: process.env.DB_PASSWORD || 'shiftly', database: 'ShiftlyE2E0',
-  });
-  try {
-    await conn.query('INSERT INTO `app_secrets` (`name`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
-      ['anthropic_api_key', value]);
-  } finally {
-    await conn.end();
-  }
-}
+const storedKeyRow = () => withE2eDb(async (conn) => {
+  const [rows] = await conn.query('SELECT `value` FROM `app_secrets` WHERE `name` = ?', ['anthropic_api_key']);
+  return (rows as Array<{ value: string }>)[0]?.value ?? null;
+});
+
+const writeKeyRow = (value: string) => withE2eDb((conn) =>
+  conn.query('INSERT INTO `app_secrets` (`name`, `value`) VALUES (?, ?) ON DUPLICATE KEY UPDATE `value` = VALUES(`value`)',
+    ['anthropic_api_key', value]));
 
 const signedInAs = async (playwright, userId: string) => {
   const ctx = await playwright.request.newContext({ baseURL: BASE });
@@ -160,7 +155,7 @@ test('nobody signed in gets 401 on every key route, as on every other command', 
   expect(await storedKeyRow()).toBeNull();
 });
 
-test('no state or tab payload, for an admin or an employee, carries the key or its ciphertext', async ({ playwright, request }) => {
+test('no state, tab, user, notification or session payload, for an admin or an employee, carries the key or its ciphertext', async ({ playwright, request }) => {
   expect((await request.put('/api/anthropic-key', { data: { key: KEY } })).ok()).toBeTruthy();
   const stored = (await storedKeyRow())!;
   const [, iv, tag, ct] = stored.split(':');
@@ -172,8 +167,11 @@ test('no state or tab payload, for an admin or an employee, carries the key or i
   bodies.push(await (await admin.get('/api/state')).text());
   for (const ctx of [admin, bea]) {
     for (const tab of ['schedule', 'preferences', 'trades', 'admin']) bodies.push(await (await ctx.get(`/api/tabs/${tab}`)).text());
-    bodies.push(await (await ctx.get('/api/users')).text());
-    bodies.push(await (await ctx.get('/api/auth/me')).text());
+    for (const url of ['/api/users', '/api/notifications', '/api/auth/me']) {
+      const res = await ctx.get(url);
+      expect(res.ok(), url).toBeTruthy();
+      bodies.push(await res.text());
+    }
   }
   // The key's own route says only that it is set.
   bodies.push(await (await admin.get('/api/anthropic-key')).text());
