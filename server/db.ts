@@ -49,6 +49,7 @@ export const DEFAULT_DATA: Db = {
   awayTime: [],
   holidays: [],
   meta: { rotationCursor: 0 },
+  agentRuns: [],
 };
 
 let pool: Pool | null = null;
@@ -67,6 +68,7 @@ export function normalizeDb(loaded: Db): Db {
   loaded.notifications ??= [];
   loaded.awayTime ??= [];
   loaded.holidays ??= [];
+  loaded.agentRuns ??= [];
   loaded.settings.holidaysRequiredPerYear ??= 0;
   loaded.settings.version ??= 1;
   // Migrate legacy flat-date holidays to the recurrence shape (as one-offs, so

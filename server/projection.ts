@@ -133,6 +133,8 @@ const EMPLOYEE_VIEWS: { [K in CollectionKey]: CollectionView<K> } = {
   awayTime: ownAwayTimeWithoutMemo,
   holidays: whole,
   meta: whole,
+  // Agent runs are for schedule builders only (GET /api/agent-runs).
+  agentRuns: () => [],
 };
 
 // Admins see every collection whole: the "see everyone's records" capability.

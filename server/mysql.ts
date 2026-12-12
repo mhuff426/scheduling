@@ -13,7 +13,7 @@
 import mysql from 'mysql2/promise';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import type {
-  AwayTime, Db, Holiday, HolidayRecurrence, Notification, RoleTag, Schedule,
+  AgentRun, AwayTime, Db, Holiday, HolidayRecurrence, Notification, RoleTag, Schedule,
   Settings, ShiftType, TimeOff, Trade, User,
 } from '../shared/types.js';
 import type { DbConfig } from './config.js';
@@ -24,7 +24,7 @@ import { overnightShare } from './overnightTargets.js';
 export type CollectionKey = keyof Db;
 export const COLLECTION_KEYS: CollectionKey[] = [
   'users', 'roles', 'shiftTypes', 'settings', 'timeOff', 'schedules',
-  'trades', 'notifications', 'awayTime', 'holidays', 'meta',
+  'trades', 'notifications', 'awayTime', 'holidays', 'meta', 'agentRuns',
 ];
 
 export function createDbPool(cfg: DbConfig): Pool {
@@ -89,6 +89,7 @@ const PARENT_TABLES: Record<CollectionKey, string[]> = {
   awayTime: ['away_time'],
   holidays: ['holidays'],
   meta: ['meta'],
+  agentRuns: ['agent_runs'],
 };
 
 function rowsFor(key: CollectionKey, db: Db): TableRows[] {
@@ -247,6 +248,16 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         { table: 'trade_responses', columns: ['trade_id', 'user_id', 'date', 'shift_type_id', 'at', 'position'], rows: responses },
       ];
     }
+    case 'agentRuns':
+      return [{
+        table: 'agent_runs',
+        columns: ['id', 'start_date', 'end_date', 'status', 'started_by', 'started_at', 'draft', 'assignments', 'unfilled', 'moves', 'rejected', 'error', 'position'],
+        rows: (db.agentRuns ?? []).map((r, i) => [
+          r.id, r.startDate, r.endDate, r.status, r.startedBy, r.startedAt,
+          JSON.stringify(r.draft), JSON.stringify(r.assignments), JSON.stringify(r.unfilled),
+          JSON.stringify(r.moves), JSON.stringify(r.rejected), r.error ?? null, i,
+        ]),
+      }];
     case 'notifications':
       return [{
         table: 'notifications',
@@ -340,7 +351,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     awayRows, holidayRows, scheduleRows, schedUserRows, assignmentRows, unfilledRows,
     countRows, warningRows, vacChargeRows, electionRows, electionVacationRows, prefAskRows,
     tradeRows, responseRows, notificationRows, schedTypeRows, contractorRows, overnightShareRows,
-    preferenceNoteRows,
+    preferenceNoteRows, agentRunRows,
   ] = await Promise.all([
     all(conn, 'users'), all(conn, 'user_roles'), all(conn, 'roles'),
     all(conn, 'shift_types'), all(conn, 'shift_type_allowed_roles'), all(conn, 'time_off'),
@@ -356,6 +367,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     all(conn, 'schedule_contractor_shifts', '`schedule_id`, `position`'),
     all(conn, 'schedule_overnight_shares', '`schedule_id`, `user_id`'),
     all(conn, 'preference_notes', '`user_id`'),
+    all(conn, 'agent_runs'),
   ]);
 
   const s = settingsRows[0];
@@ -510,9 +522,17 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     createdAt: r.created_at,
   }));
 
+  const agentRuns: AgentRun[] = agentRunRows.map((r) => ({
+    id: r.id, startDate: r.start_date, endDate: r.end_date, status: r.status,
+    startedBy: r.started_by, startedAt: r.started_at,
+    draft: JSON.parse(r.draft), assignments: JSON.parse(r.assignments), unfilled: JSON.parse(r.unfilled),
+    moves: JSON.parse(r.moves), rejected: JSON.parse(r.rejected), error: r.error ?? null,
+  }));
+
   return {
     users, roles, shiftTypes, settings, timeOff, schedules, trades,
     notifications, awayTime, holidays,
     meta: { rotationCursor: metaRows[0]?.rotation_cursor ?? 0 },
+    agentRuns,
   };
 }

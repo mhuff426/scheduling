@@ -299,6 +299,28 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`position\` INT NOT NULL,
     INDEX \`idx_notifications_user\` (\`user_id\`)
   ) ${TABLE_SUFFIX}`,
+  // Agent passes running or waiting for an admin's choice (#123): the Db's
+  // agentRuns. The one exception to "child tables, not JSON": a run's
+  // generator draft, agent version and moves are a working copy read and
+  // written whole, never queried by field, and dropped when the admin saves
+  // or discards, so they are kept as JSON text. UNIQUE start_date: one run
+  // or preview per schedule block.
+  `CREATE TABLE IF NOT EXISTS \`agent_runs\` (
+    \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`start_date\` CHAR(10) NOT NULL,
+    \`end_date\` CHAR(10) NOT NULL,
+    \`status\` VARCHAR(16) NOT NULL,
+    \`started_by\` VARCHAR(64) NOT NULL,
+    \`started_at\` VARCHAR(32) NOT NULL,
+    \`draft\` LONGTEXT NOT NULL,
+    \`assignments\` LONGTEXT NOT NULL,
+    \`unfilled\` LONGTEXT NOT NULL,
+    \`moves\` LONGTEXT NOT NULL,
+    \`rejected\` LONGTEXT NOT NULL,
+    \`error\` TEXT NULL,
+    \`position\` INT NOT NULL,
+    UNIQUE KEY \`uq_agent_runs_block\` (\`start_date\`)
+  ) ${TABLE_SUFFIX}`,
   // IMPORTANT: user_credentials and sessions are deliberately OUTSIDE the Db
   // collection-replace machinery and have NO FK to users. The users collection
   // is rewritten (DELETE+re-INSERT, same ids) on every roster edit, and a

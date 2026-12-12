@@ -7,7 +7,7 @@
 import { personOnSchedule, settleSchedule, shortfall, vacationCharged } from '../shared/settlement.js';
 import { seatKey } from '../shared/slots.js';
 import { draftData, type DraftContext, type DraftVersion } from './draftMoves.js';
-import type { Db, User } from '../shared/types.js';
+import type { Db, User, VersionMetrics } from '../shared/types.js';
 
 export type BrokenLimit =
   | { limit: 'open shift'; date: string; shiftTypeId: string; message: string }
@@ -53,6 +53,18 @@ export function compareWithDraft(ctx: Pick<DraftContext, 'db' | 'generatorDraft'
       message: `It raises the team's total vacation charges from ${draft.charges} to ${after.charges}.` });
 
   return { ok: broken.length === 0, broken };
+}
+
+/**
+ * The preview's figures for one side (the draft or an agent version),
+ * settled as a dry run like the comparison: open shifts, the team's total
+ * vacation charges and total uncovered shortfall.
+ */
+export function versionMetrics(ctx: Pick<DraftContext, 'db' | 'replaces'>, version: DraftVersion): VersionMetrics {
+  const { charges, uncovered } = outcome(draftData(ctx), version);
+  let shortfallTotal = 0;
+  for (const n of uncovered.values()) shortfallTotal += n;
+  return { openShifts: version.unfilled.length, vacationCharges: charges, uncoveredShortfall: shortfallTotal };
 }
 
 // A version settled as a dry run: the team's total vacation charges and each

@@ -1,7 +1,7 @@
 // The never-worse comparison of a version with its generator draft (#122):
 // tsx server/neverWorse.test.ts
 import assert from 'assert';
-import { compareWithDraft } from './neverWorse.js';
+import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import type { DraftVersion } from './draftMoves.js';
 import type { Assignment, Db, ShiftType, TimeOff, User } from '../shared/types.js';
 
@@ -83,3 +83,11 @@ const byId = (u: Pick<User, 'id'>) => `person ${u.id}`;
 }
 
 console.log('neverWorse tests passed');
+
+// ---- each side's figures for the preview ----
+{
+  // Ann owes 2 and holds 1 with no must-off day to charge: uncovered 1. One open shift.
+  const db = mkDb();
+  const version = mkDraft([at(D1, 'a'), at(D2, 'b'), at(D3, 'b')], 2, { unfilled: [{ date: D4, shiftTypeId: 'day' }] });
+  assert.deepStrictEqual(versionMetrics({ db }, version), { openShifts: 1, vacationCharges: 0, uncoveredShortfall: 1 });
+}

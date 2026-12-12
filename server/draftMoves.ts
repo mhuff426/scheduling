@@ -8,7 +8,7 @@
 import { personOnSchedule } from '../shared/settlement.js';
 import { contractorShiftsOf } from '../shared/slots.js';
 import { checkEligibility, dbDayFacts, GENERATOR_POLICY, scheduleHeldShifts } from './eligibility.js';
-import type { Assignment, Db, ScheduleDraft, SeatHolder, ShiftType, Slot, User } from '../shared/types.js';
+import type { Assignment, Db, DraftMove, ScheduleDraft, ShiftType, Slot, User } from '../shared/types.js';
 
 // A schedule-shaped value that hasn't been saved: the generator draft, or an
 // agent version made from it. `id` is set only when it carries the id of the
@@ -33,11 +33,8 @@ export interface DraftContext {
   name?: (person: User) => string;
 }
 
-export type DraftMove =
-  // Reassign a seat: from a person, or open, to another person.
-  | { kind: 'reassign'; date: string; shiftTypeId: string; from: SeatHolder; to: SeatHolder }
-  // Swap two assignments between the two people holding them.
-  | { kind: 'swap'; first: Assignment; second: Assignment };
+// The type lives in shared/types.ts (an agent run records its moves).
+export type { DraftMove };
 
 export type MoveResult =
   | { ok: true; version: DraftVersion }

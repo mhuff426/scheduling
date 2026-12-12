@@ -336,6 +336,105 @@ export interface Db {
   awayTime: AwayTime[];
   holidays: Holiday[];
   meta: Meta;
+  // Agent passes running or waiting for an admin's choice, at most one per
+  // schedule block (#123). Never sent to employees. Absent only on data
+  // predating the field: loading fills it in.
+  agentRuns?: AgentRun[];
+}
+
+// ---------------------------------------------------------------------------
+// The agent pass (ADR 0007, GLOSSARY.md)
+// ---------------------------------------------------------------------------
+
+// A generator draft (server/generatorDraft.ts): the schedule as the generator
+// built it for a Build or Rebuild, not yet saved.
+export interface GeneratorDraft {
+  // The unsaved schedule: what saving stores. A Build's has a new id and
+  // version 1; a Rebuild's keeps the old schedule's id, one version on.
+  schedule: Schedule;
+  // The schedule a Rebuild replaces (its id and the version the draft was
+  // made from), or null for a Build.
+  replaces: { id: string; version: number } | null;
+  // Where saving moves the rotation cursor.
+  nextRotationCursor: number;
+  // A fingerprint of everything the build read (see draftFingerprint): saving
+  // is refused when the data no longer matches it.
+  fingerprint: string;
+}
+
+// A move on an unsaved draft (server/draftMoves.ts).
+export type DraftMove =
+  // Reassign a seat: from a person, or open, to another person.
+  | { kind: 'reassign'; date: string; shiftTypeId: string; from: SeatHolder; to: SeatHolder }
+  // Swap two assignments between the two people holding them.
+  | { kind: 'swap'; first: Assignment; second: Assignment };
+
+// A move the agent proposed, with its reason; a rejected one also carries
+// the blocking reason the server gave back.
+export interface AgentMove {
+  move: DraftMove;
+  reason: string;
+}
+export interface RejectedAgentMove extends AgentMove {
+  blockingReason: string;
+}
+
+// running: the agent is at work. finished: it stopped and the preview is
+// ready. failed: it stopped on an error (or a server restart): any valid
+// moves made are kept, and the generator draft can always be saved.
+export type AgentRunStatus = 'running' | 'finished' | 'failed';
+
+// One agent pass on a schedule block, from start until an admin saves the
+// agent version or the generator draft, or discards it.
+export interface AgentRun {
+  id: string;
+  // The block, as the draft's dates: one run per block, keyed by startDate.
+  startDate: string;
+  endDate: string;
+  status: AgentRunStatus;
+  startedBy: string; // user id
+  startedAt: string; // ISO timestamp
+  draft: GeneratorDraft;
+  // The agent version so far: the draft's schedule with these assignments
+  // and open shifts (moves change nothing else).
+  assignments: Assignment[];
+  unfilled: Slot[];
+  moves: AgentMove[];
+  rejected: RejectedAgentMove[];
+  // Why the run stopped short, in words for the admin; null if it didn't.
+  error: string | null;
+}
+
+// A side of the preview: the figures the admin compares (#126 adds more).
+export interface VersionMetrics {
+  openShifts: number;
+  vacationCharges: number;
+  // The team's total uncovered shortfall (GLOSSARY.md).
+  uncoveredShortfall: number;
+}
+
+// What an admin sees of an agent run (GET /api/agent-runs): the run without
+// its draft's internals, both sides' figures, and whether the agent version
+// may be saved.
+export interface AgentRunPreview {
+  id: string;
+  startDate: string;
+  endDate: string;
+  status: AgentRunStatus;
+  startedBy: string;
+  startedAt: string;
+  error: string | null;
+  // The schedule a Rebuild replaces, or null for a Build.
+  replaces: string | null;
+  moves: AgentMove[];
+  rejected: RejectedAgentMove[];
+  draft: VersionMetrics;
+  agentVersion: VersionMetrics;
+  // The never-worse comparison of the agent version with the draft: which
+  // limits it breaks, in words (empty when it keeps them all).
+  brokenLimits: string[];
+  // Finished (or failed) with moves that keep every never-worse limit.
+  canSaveAgentVersion: boolean;
 }
 
 // What GET /api/state returns: the whole db plus a derived, never-persisted map.

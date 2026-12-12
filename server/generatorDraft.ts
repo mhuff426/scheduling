@@ -8,21 +8,10 @@
 // as a pending preview.
 
 import { createHash } from 'crypto';
-import type { Db, Schedule } from '../shared/types.js';
+import type { Db, GeneratorDraft } from '../shared/types.js';
 
-export interface GeneratorDraft {
-  // The unsaved schedule: what saving stores. A Build's has a new id and
-  // version 1; a Rebuild's keeps the old schedule's id, one version on.
-  schedule: Schedule;
-  // The schedule a Rebuild replaces (its id and the version the draft was
-  // made from), or null for a Build.
-  replaces: { id: string; version: number } | null;
-  // Where saving moves the rotation cursor.
-  nextRotationCursor: number;
-  // A fingerprint of everything the build read (see draftFingerprint): saving
-  // is refused when the data no longer matches it.
-  fingerprint: string;
-}
+// The type lives in shared/types.ts (an agent run carries one).
+export type { GeneratorDraft };
 
 export const STALE_DRAFT = 'This changed since the draft was made — run again';
 

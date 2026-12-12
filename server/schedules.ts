@@ -20,6 +20,7 @@ import { schedulePersonValues } from '../shared/settlement.js';
 import { notifySettlementChanges } from './notifications.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorDraft.js';
+import { agentRunFor, RUN_PENDING } from './agentRuns.js';
 import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
   SeatHolder,
@@ -124,7 +125,8 @@ export function buildSchedule(db: Db, ctx: CommandContext, input: BuildInput): O
 
 /**
  * Makes the generator draft for schedule block `blockIndex`, which must be in
- * the selectable window and not already have a schedule, with the included
+ * the selectable window and not already have a schedule or an agent pass
+ * pending (./agentRuns.ts), with the included
  * shift types and people and the contractor shifts (see parseBuildChoices),
  * whose seats the generator leaves alone. Touches no data: saveDraft stores
  * it and moves the rotation cursor forward.
@@ -145,6 +147,7 @@ export function makeBuildDraft(db: Db, { actor, today }: CommandContext, input: 
   // two admins building the same block can't both win.
   if (db.schedules.some((s) => s.startDate === startDate))
     return refuse('invalid', 'A schedule for this block already exists — use Rebuild to redo it.');
+  if (agentRunFor(db, startDate)) return refuse('conflict', RUN_PENDING);
   const choices = parseBuildChoices(db, range, input);
   if (isRefused(choices)) return choices;
 
@@ -183,6 +186,7 @@ export function makeRebuildDraft(db: Db, { actor, today }: CommandContext, input
   const old = db.schedules.find((s) => s.id === input.id);
   if (!old) return refuse('not_found', 'Schedule not found.');
   if (blockHasStarted(old, today)) return refuse('invalid', BLOCK_STARTED);
+  if (agentRunFor(db, old.startDate)) return refuse('conflict', RUN_PENDING);
   // Anything Build refuses for the block: no cadence or shift types, or a
   // block that isn't (or, since a cadence change, is no longer) in the window.
   const cadence = cadenceToBuild(db);
