@@ -916,7 +916,10 @@ function GenerateSchedule({ db, act }: Props) {
         <AgentPassPreview db={db} act={act} run={reviewed} refresh={refreshRuns} onClose={() => setReviewing(null)} />
       )}
       {rebuilding && (
-        <BuildScheduleModal db={db} act={act} rebuild={rebuilding} onClose={() => setRebuilding(null)} />
+        <BuildScheduleModal
+          db={db} act={act} rebuild={rebuilding} onClose={() => setRebuilding(null)}
+          onAgentRun={(run) => { refreshRuns(); setReviewing(run.id); }}
+        />
       )}
     </AdminSection>
   );

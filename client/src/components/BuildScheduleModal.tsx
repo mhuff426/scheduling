@@ -21,7 +21,7 @@ interface Props {
   blocks?: Block[]; // the selectable window (a Build)
   rebuild?: Schedule; // the schedule a Rebuild replaces, as it was when opened
   onClose: () => void;
-  // A Build started an agent pass: the caller shows its progress and preview.
+  // A Build or Rebuild started an agent pass: the caller shows its progress and preview.
   onAgentRun?: (run: AgentRunPreview) => void;
 }
 
@@ -51,12 +51,12 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   // refreshed data shows, so that running again goes through.
   const [version, setVersion] = useState(rebuild?.version);
   const [acknowledged, setAcknowledged] = useState(false);
-  // Run agent pass (a Build only, for now): offered once a key is set.
+  // Run agent pass (Build or Rebuild): offered once a key is set.
   const [agentPass, setAgentPass] = useState(false);
   const [keyStatus, setKeyStatus] = useState<ApiKeyStatus | null>(null);
   useEffect(() => {
-    if (!rebuild) api.anthropicKeyStatus().then(setKeyStatus).catch(() => setKeyStatus({ state: 'none' }));
-  }, [rebuild]);
+    api.anthropicKeyStatus().then(setKeyStatus).catch(() => setKeyStatus({ state: 'none' }));
+  }, []);
   const [adoptLatest, setAdoptLatest] = useState(false);
   const [staleNotice, setStaleNotice] = useState('');
   const current = rebuild && (db.schedules.find((s) => s.id === rebuild.id) ?? rebuild);
@@ -93,8 +93,11 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
     let started = null as AgentRunPreview | null;
     const ok = await act(async () => {
       try {
-        if (rebuild) await api.rebuildSchedule(rebuild.id, rebuildRequest(draft, db, version!, acknowledged));
-        else if (agentPass) started = await api.startAgentPass(buildRequest(draft, db));
+        if (rebuild) {
+          const body = rebuildRequest(draft, db, version!, acknowledged);
+          if (agentPass) started = await api.startRebuildAgentPass(rebuild.id, body);
+          else await api.rebuildSchedule(rebuild.id, body);
+        } else if (agentPass) started = await api.startAgentPass(buildRequest(draft, db));
         else await api.createSchedule(buildRequest(draft, db));
       } catch (e) {
         setRunError((e as Error).message);
@@ -134,7 +137,7 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
             block={block} rebuild={!!rebuild} discards={discards} acknowledged={acknowledged} setAcknowledged={setAcknowledged}
           />
           {notice && <p className="build-notice" role="status">{notice}</p>}
-          {step.id === 'confirm' && !rebuild && (
+          {step.id === 'confirm' && (
             <AgentPassOption keyStatus={keyStatus} checked={agentPass} onChange={setAgentPass} />
           )}
         </div>

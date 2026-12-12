@@ -28,10 +28,10 @@ import { requestMustOff, withdrawMustOff } from './mustOff.js';
 import { createPerson, editPerson, removePerson, createRole, renameRole, deleteRole } from './people.js';
 import { project, tradeSeenBy, type ReadRequest, type Refusal } from './projection.js';
 import { can, capabilitiesOf, type Capability } from './capabilities.js';
-import type { ApiKeyStatus, Db, PreferenceNote, Trade, User } from '../shared/types.js';
+import type { AgentRun, ApiKeyStatus, Db, PreferenceNote, Trade, User } from '../shared/types.js';
 import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
 import {
-  agentRunPreview, agentRunPreviews, discardAgentRun, failInterruptedRuns, saveAgentVersion, saveGeneratorDraft, startAgentPass,
+  agentRunPreview, agentRunPreviews, discardAgentRun, failInterruptedRuns, saveAgentVersion, saveGeneratorDraft, startAgentPass, startRebuildAgentPass,
 } from './agentPass.js';
 import { runAgentPass, type AgentRunnerDeps } from './agentRunner.js';
 import { scriptedAgentIfSet, useScriptedAgent, type AgentScript } from './scriptedAgent.js';
@@ -490,23 +490,31 @@ app.get('/api/agent-runs', handle(async (req, res) => {
   res.status(status).json(body);
 }));
 
-app.post('/api/agent-runs', handle(async (req, res) => {
-  const actor = findActor((await readState()).users, sessionUserId(req));
-  const no = actor.ok ? requireCan(actor.value, 'buildSchedules') : actor;
-  if (no) {
-    const { status, body } = refusalResponse(no.refusal);
-    return res.status(status).json(body);
-  }
-  const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
-  if (!client) return res.status(400).json({ error: NO_KEY });
-  // The scripted agent under the test hooks, else Claude.
-  const agent = scriptedAgentIfSet() ?? claudeAgent(client);
-  return sendCommand(req, res, (db, ctx) => mapOutcome(startAgentPass(db, ctx, req.body), (run) => agentRunPreview(db, run)),
-    (preview) => {
-      runAgentPass(agentRunner, preview.id, agent);
-      return preview;
-    });
-}));
+// Starts a run: `start` makes the draft and records the run (Build or
+// Rebuild), then the agent works on it in the background.
+const launchAgentPass = (start: (db: Db, ctx: CommandContext, req: Request) => Outcome<AgentRun>) =>
+  handle(async (req, res) => {
+    const actor = findActor((await readState()).users, sessionUserId(req));
+    const no = actor.ok ? requireCan(actor.value, 'buildSchedules') : actor;
+    if (no) {
+      const { status, body } = refusalResponse(no.refusal);
+      return res.status(status).json(body);
+    }
+    const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
+    if (!client) return res.status(400).json({ error: NO_KEY });
+    // The scripted agent under the test hooks, else Claude.
+    const agent = scriptedAgentIfSet() ?? claudeAgent(client);
+    return sendCommand(req, res, (db, ctx) => mapOutcome(start(db, ctx, req), (run) => agentRunPreview(db, run)),
+      (preview) => {
+        runAgentPass(agentRunner, preview.id, agent);
+        return preview;
+      });
+  });
+
+app.post('/api/agent-runs', launchAgentPass((db, ctx, req) => startAgentPass(db, ctx, req.body)));
+
+app.post('/api/schedules/:id/agent-runs', launchAgentPass((db, ctx, req) =>
+  startRebuildAgentPass(db, ctx, { ...req.body, id: req.params.id })));
 
 app.post('/api/agent-runs/:id/save-agent-version', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => saveAgentVersion(db, ctx, { id: req.params.id }))));
