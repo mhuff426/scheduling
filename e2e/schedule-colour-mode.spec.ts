@@ -130,6 +130,24 @@ test('in shift-type mode the legend lists the included shift types, and clicking
   await expect(legend(page).locator('.legend-btn')).toHaveText(['Admin', 'Bea', 'Cy']);
 });
 
+test('My Shifts keeps the employee legend whatever mode is stored, and leaves the stored mode alone', async ({ page }) => {
+  // Default (shift-type) mode is stored for Month/Week…
+  await openSchedule(page);
+  await expect(colourBy(page).getByRole('button', { name: 'Shift type' })).toHaveAttribute('aria-pressed', 'true');
+  const bea = await colourOf(page, 'u-bea');
+
+  // …but My Shifts, which colours by person, shows the people legend as before #136.
+  await page.getByRole('button', { name: /My Shifts/ }).click();
+  const items = legend(page).locator('.legend-btn');
+  await expect(items).toHaveText(['Admin', 'Bea', 'Cy']);
+  await expect(items.filter({ hasText: 'Bea' }).locator('.dot')).toHaveCSS('background-color', rgb(bea));
+  await expect(legend(page)).toContainText('click a name to filter');
+
+  // Back in Month the stored shift-type mode still applies.
+  await page.getByRole('button', { name: /Month/ }).click();
+  await expect(legend(page).locator('.legend-btn')).toHaveText(['Day', 'Evening']);
+});
+
 test('an employee filter stays on across a mode switch, with Clear filter visible', async ({ page }) => {
   await openSchedule(page);
   await colourBy(page).getByRole('button', { name: 'Employee' }).click();

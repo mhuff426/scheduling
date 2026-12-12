@@ -235,6 +235,9 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
   const legendUsers = Array.isArray(scheduleUserIds)
     ? db.users.filter((u) => scheduleUserIds.includes(u.id))
     : db.users;
+  // My Shifts has no colour toggle and colours by person, as before #136, so
+  // its legend is always the employee one, whatever mode Month/Week remember.
+  const legendMode: ColourMode = view === 'list' ? 'employee' : colourMode;
 
   return (
     <div>
@@ -320,7 +323,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
       )}
 
       <div className="legend">
-        {colourMode === 'shiftType' && includedShiftTypes(db, schedule).map((s) => (
+        {legendMode === 'shiftType' && includedShiftTypes(db, schedule).map((s) => (
           <button
             key={s.id}
             className={`legend-item legend-btn ${typeFilter === s.id ? 'active' : ''} ${typeFilter && typeFilter !== s.id ? 'dim' : ''}`}
@@ -330,7 +333,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
             <span className="dot" style={{ background: safeBg(s.color || NO_USER) }} /> {s.name}
           </button>
         ))}
-        {colourMode === 'employee' && legendUsers.map((u) => (
+        {legendMode === 'employee' && legendUsers.map((u) => (
           <button
             key={u.id}
             className={`legend-item legend-btn ${employeeFilter === u.id ? 'active' : ''} ${employeeFilter && employeeFilter !== u.id ? 'dim' : ''}`}
@@ -344,7 +347,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
           <button className="btn ghost sm" onClick={() => setEmployeeFilter(null)}>✕ Clear filter</button>
         )}
         {!employeeFilter && (
-          <span className="muted small">{colourMode === 'shiftType' ? 'click a shift type to filter' : 'click a name to filter'}</span>
+          <span className="muted small">{legendMode === 'shiftType' ? 'click a shift type to filter' : 'click a name to filter'}</span>
         )}
       </div>
 
@@ -723,6 +726,9 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
       push(addDays(date, 1), 0, end - 1440, { ...item, cont: true });
     }
   };
+  // A shift type that's since been deleted has no times to place a block at,
+  // so the Week view skips it; the Month view, with no times to place, still
+  // shows such a chip as "Deleted shift".
   for (const a of assignments) {
     const st = shiftById[a.shiftTypeId];
     if (st) addItem(a.date, st, { a, st });
