@@ -137,4 +137,27 @@ const ask = (client: NonNullable<Awaited<ReturnType<typeof getClaude>>>) =>
   assert.match(busy, /try again/i);
 }
 
+// ---- anything else going wrong refuses the save with a clear reason, keeps
+// the old key, and nothing logged carries the key ----
+{
+  const ADMIN: User = { id: 'ada', name: 'ada', roles: ['role-admin'], vacationDays: 10, color: '#888' };
+  const OLD = 'sk-ant-api03-the-old-working-key-0000';
+  const store = memoryKeyStore(encryptApiKey(OLD, SECRET));
+  const broken = { messages: { create: async () => { throw new TypeError(`could not handle ${KEY}`); } } } as unknown as Anthropic;
+  const logged: unknown[] = [];
+  const realError = console.error;
+  console.error = (...args: unknown[]) => { logged.push(...args); };
+  let o;
+  try {
+    o = await saveApiKey({ actor: ADMIN, store, secret: SECRET }, { key: KEY }, () => tryClaude(broken));
+  } finally {
+    console.error = realError;
+  }
+  assert.ok(!o.ok && o.refusal.reason === 'invalid', 'refused, not thrown');
+  assert.match(o.refusal.message, /try again/i);
+  assert.ok(!o.refusal.message.includes(KEY), 'the reason has no key');
+  assert.strictEqual(await readApiKey(store, SECRET), OLD, 'the old key stays');
+  for (const line of logged) assert.ok(!String(line).includes(KEY) && !String((line as Error)?.message).includes(KEY), 'nothing logged has the key');
+}
+
 console.log('All claude tests passed.');
