@@ -143,12 +143,12 @@ import type { PersonValues, User } from '../shared/types.js';
   assert.deepStrictEqual(personColorRows([], false), [], 'no people');
 }
 
-// ---- shift type colour back-fill (#135): every existing shift type gets a
-// colour, in definition order, through the pick rule; it runs once, and a
-// second run has nothing left to migrate
+// ---- shift type colour back-fill (#135): every shift type without a colour
+// gets one, in definition order, through the pick rule against the colours
+// already present; it runs once, and a second run has nothing left to migrate
 {
   // Ordered by position; none has a colour yet (the new column's default).
-  const shiftTypes = Array.from({ length: 16 }, (_, i) => ({ id: `s${i + 1}` }));
+  const shiftTypes = Array.from({ length: 16 }, (_, i) => ({ id: `s${i + 1}`, color: '' }));
   // [colour, shift type] — UPDATE parameter order.
   const rows = shiftTypeColorRows(shiftTypes, false);
   assert.deepStrictEqual(rows.map(([, id]) => id), shiftTypes.map((s) => s.id), 'definition order');
@@ -156,6 +156,21 @@ import type { PersonValues, User } from '../shared/types.js';
   assert.deepStrictEqual(rows[15], [PALETTE[0], 's16'], 'then the least used, in palette order');
   assert.deepStrictEqual(shiftTypeColorRows(shiftTypes, true), [], 'nothing left to migrate once it has run');
   assert.deepStrictEqual(shiftTypeColorRows([], false), [], 'no shift types');
+}
+{
+  // Some already have a colour: those keep it, and the rest pick around them.
+  const shiftTypes = [
+    { id: 'a', color: '' },
+    { id: 'b', color: PALETTE[0] },
+    { id: 'c', color: '' },
+    { id: 'd', color: PALETTE[2] },
+    { id: 'e', color: '' },
+  ];
+  assert.deepStrictEqual(shiftTypeColorRows(shiftTypes, false), [
+    [PALETTE[1], 'a'],
+    [PALETTE[3], 'c'],
+    [PALETTE[4], 'e'],
+  ], 'only the uncoloured ones, avoiding colours already present');
 }
 
 console.log('All schema tests passed.');

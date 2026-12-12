@@ -12,12 +12,14 @@ const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 const NOT_FOUND = 'Shift type not found.';
 const OFF_PALETTE = 'Pick the shift type colour from the palette.';
 
-// The palette colour asked for (#135): undefined when none was given, or
-// { error } when it isn't one of the palette's colours.
-function parseColor(color: unknown): string | undefined | { error: string } {
-  if (color == null) return undefined;
-  const c = typeof color === 'string' ? color.toLowerCase() : '';
-  return PALETTE.includes(c) ? c : { error: OFF_PALETTE };
+// The palette colour asked for (#135), shaped like parseShiftType's result:
+// { error } when it isn't one of the palette's colours, else { color }, which
+// is undefined when none was given.
+function parseColor(input: unknown): { error: string; color?: undefined } | { error?: undefined; color: string | undefined } {
+  const asked = (input as any)?.color;
+  if (asked == null) return { color: undefined };
+  const c = typeof asked === 'string' ? asked.toLowerCase() : '';
+  return PALETTE.includes(c) ? { color: c } : { error: OFF_PALETTE };
 }
 
 // Validate and normalize the shift-type fields shared by create and edit.
@@ -56,10 +58,10 @@ export function createShiftType(db: Db, { actor }: CommandContext, input: unknow
   if (no) return no;
   const { error, fields } = parseShiftType(input);
   if (error) return refuse('invalid', error);
-  const asked = parseColor((input as any)?.color);
-  if (typeof asked === 'object') return refuse('invalid', asked.error);
+  const asked = parseColor(input);
+  if (asked.error) return refuse('invalid', asked.error);
   // No colour given: the palette rule, from the colours other shift types use.
-  const color = asked ?? pickColor(db.shiftTypes.map((s) => s.color));
+  const color = asked.color ?? pickColor(db.shiftTypes.map((s) => s.color));
   const st: ShiftType = { id: newId('s'), ...fields!, color };
   db.shiftTypes.push(st);
   return ok(st);
@@ -76,8 +78,8 @@ export function editShiftType(
   if (stale) return stale;
   const { error, fields } = parseShiftType(input);
   if (error) return refuse('invalid', error);
-  const color = parseColor(input.color);
-  if (typeof color === 'object') return refuse('invalid', color.error);
+  const { error: colorError, color } = parseColor(input);
+  if (colorError) return refuse('invalid', colorError);
   // Standby is locked once the type is scheduled (ADR 0005); every other
   // field stays editable.
   const locked = fields!.standby !== st.standby ? standbyLock(db, st) : null;

@@ -610,65 +610,65 @@ async function migratePersonValues(pool: Pool): Promise<void> {
 // order, onto the palette through the pick rule, so no two share a colour up
 // to 15; none once the migration has run. Pure, so it's testable without MySQL.
 export function personColorRows(users: { id: string }[], alreadyRun: boolean): [string, string][] {
-  return alreadyRun ? [] : paletteInOrder(users);
-}
-
-// [colour, id] for each row in order, each picked by the palette rule from
-// the colours given before it.
-function paletteInOrder(rows: { id: string }[]): [string, string][] {
+  if (alreadyRun) return [];
   const given: string[] = [];
-  return rows.map(({ id }) => {
+  return users.map(({ id }) => {
     const color = pickColor(given);
     given.push(color);
     return [color, id];
   });
 }
 
-const PERSON_PALETTE_MIGRATION = 'person-palette-133';
-
-// The new palette (#133): re-colour every existing person once. Their old
-// colours can't tell whether this has run (a new person also gets a palette
-// colour), so a schema_migrations row marks it, written in the same
-// transaction as the update so a restart never re-colours people again.
-async function migratePersonPalette(pool: Pool): Promise<void> {
-  await inTransaction(pool, async (conn) => {
-    const [marker] = await conn.query('SELECT 1 FROM `schema_migrations` WHERE `name` = ? FOR UPDATE', [PERSON_PALETTE_MIGRATION]);
-    const [users] = await conn.query('SELECT `id` FROM `users` ORDER BY `position`');
-    const alreadyRun = (marker as unknown[]).length > 0;
-    for (const row of personColorRows(users as { id: string }[], alreadyRun)) {
-      await conn.query('UPDATE `users` SET `color` = ? WHERE `id` = ?', row);
-    }
-    if (alreadyRun) return;
-    // IGNORE: another instance booting at the same moment re-colours the same way.
-    await conn.query('INSERT IGNORE INTO `schema_migrations` (`name`, `applied_at`) VALUES (?, ?)', [PERSON_PALETTE_MIGRATION, new Date().toISOString()]);
-  });
+// The shift_types updates ([colour, shift type]) that give every shift type
+// without a colour one (#135), in definition order, through the palette rule
+// against the colours already present; none once the back-fill has run.
+// Pure, so it's testable without MySQL.
+export function shiftTypeColorRows(shiftTypes: { id: string; color: string }[], alreadyRun: boolean): [string, string][] {
+  if (alreadyRun) return [];
+  const given = shiftTypes.map((s) => s.color).filter(Boolean);
+  const rows: [string, string][] = [];
+  for (const { id, color } of shiftTypes) {
+    if (color) continue;
+    const picked = pickColor(given);
+    given.push(picked);
+    rows.push([picked, id]);
+  }
+  return rows;
 }
 
-// The shift_types updates ([colour, shift type]) that give every existing
-// shift type a colour (#135), in definition order, through the palette rule;
-// none once the back-fill has run. Pure, so it's testable without MySQL.
-export function shiftTypeColorRows(shiftTypes: { id: string }[], alreadyRun: boolean): [string, string][] {
-  return alreadyRun ? [] : paletteInOrder(shiftTypes);
-}
-
-const SHIFT_TYPE_COLOR_MIGRATION = 'shift-type-color-135';
-
-// Shift types gain a colour (#135): back-fill one for every existing shift
-// type once, marked in schema_migrations in the same transaction, so a
-// restart never re-colours them after an admin has picked colours.
-async function migrateShiftTypeColors(pool: Pool): Promise<void> {
-  await ensureColumn(pool, 'shift_types', 'color', "`color` VARCHAR(16) NOT NULL DEFAULT ''");
+// A one-time colour migration on `table` (users or shift_types): reads every
+// row's id and colour in position order, writes the [colour, id] updates
+// `rowsFor` gives, and marks `marker` in schema_migrations, all in one
+// transaction. The rows' own colours can't tell whether it has run (a new row
+// gets a palette colour too), so the marker is what stops a restart from
+// re-colouring rows an admin has since changed.
+async function migrateColorsOnce(
+  pool: Pool,
+  table: 'users' | 'shift_types',
+  marker: string,
+  rowsFor: (rows: { id: string; color: string }[], alreadyRun: boolean) => [string, string][],
+): Promise<void> {
   await inTransaction(pool, async (conn) => {
-    const [marker] = await conn.query('SELECT 1 FROM `schema_migrations` WHERE `name` = ? FOR UPDATE', [SHIFT_TYPE_COLOR_MIGRATION]);
-    const [shiftTypes] = await conn.query('SELECT `id` FROM `shift_types` ORDER BY `position`');
-    const alreadyRun = (marker as unknown[]).length > 0;
-    for (const row of shiftTypeColorRows(shiftTypes as { id: string }[], alreadyRun)) {
-      await conn.query('UPDATE `shift_types` SET `color` = ? WHERE `id` = ?', row);
+    const [found] = await conn.query('SELECT 1 FROM `schema_migrations` WHERE `name` = ? FOR UPDATE', [marker]);
+    const [rows] = await conn.query(`SELECT \`id\`, \`color\` FROM \`${table}\` ORDER BY \`position\``);
+    const alreadyRun = (found as unknown[]).length > 0;
+    for (const row of rowsFor(rows as { id: string; color: string }[], alreadyRun)) {
+      await conn.query(`UPDATE \`${table}\` SET \`color\` = ? WHERE \`id\` = ?`, row);
     }
     if (alreadyRun) return;
     // IGNORE: another instance booting at the same moment colours the same way.
-    await conn.query('INSERT IGNORE INTO `schema_migrations` (`name`, `applied_at`) VALUES (?, ?)', [SHIFT_TYPE_COLOR_MIGRATION, new Date().toISOString()]);
+    await conn.query('INSERT IGNORE INTO `schema_migrations` (`name`, `applied_at`) VALUES (?, ?)', [marker, new Date().toISOString()]);
   });
+}
+
+// The new palette (#133): re-colour every existing person once.
+const migratePersonPalette = (pool: Pool) =>
+  migrateColorsOnce(pool, 'users', 'person-palette-133', personColorRows);
+
+// Shift types gain a colour (#135): back-fill one for each that has none, once.
+async function migrateShiftTypeColors(pool: Pool): Promise<void> {
+  await ensureColumn(pool, 'shift_types', 'color', "`color` VARCHAR(16) NOT NULL DEFAULT ''");
+  await migrateColorsOnce(pool, 'shift_types', 'shift-type-color-135', shiftTypeColorRows);
 }
 
 async function ensureIndex(pool: Pool, table: string, index: string, ddl: string): Promise<void> {
