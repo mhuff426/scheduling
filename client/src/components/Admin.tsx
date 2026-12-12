@@ -1,4 +1,4 @@
-import { createContext, useContext, useRef, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { api } from '../api';
 import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, selectableBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
@@ -10,10 +10,11 @@ import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
 import type { AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
+import type { Capability } from '../../../shared/capabilities.js';
 
 interface Props { db: AppState; act: Act; }
 
-const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays'] as const;
+const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays', 'anthropic-key'] as const;
 type SectionId = typeof SECTION_IDS[number];
 
 interface Collapse { collapsed: Set<SectionId>; toggle: (id: SectionId) => void; }
@@ -21,7 +22,7 @@ const CollapseContext = createContext<Collapse>({ collapsed: new Set(), toggle: 
 
 // Collapsed state lives only as long as this tab is mounted, so every visit to
 // the Admin tab starts with all sections expanded.
-export default function Admin({ db, act }: Props) {
+export default function Admin({ db, act, can }: Props & { can: (c: Capability) => boolean }) {
   const [collapsed, setCollapsed] = useState<Set<SectionId>>(() => new Set());
   const toggle = (id: SectionId) => setCollapsed((prev) => {
     const next = new Set(prev);
@@ -42,6 +43,7 @@ export default function Admin({ db, act }: Props) {
       <GenerateSchedule db={db} act={act} />
       <AwayTimeManager db={db} act={act} />
       <HolidaysManager db={db} act={act} />
+      {can('buildSchedules') && <AnthropicKey />}
     </CollapseContext.Provider>
   );
 }
@@ -821,6 +823,89 @@ function GenerateSchedule({ db, act }: Props) {
       {rebuilding && (
         <BuildScheduleModal db={db} act={act} rebuild={rebuilding} onClose={() => setRebuilding(null)} />
       )}
+    </AdminSection>
+  );
+}
+
+// The Anthropic API key (ADR 0008). Write-only: the server only ever says
+// whether a key is set and its last four characters. Its status isn't part of
+// the app's data, so this section loads and saves it itself.
+type KeyStatus = { state: 'none' } | { state: 'set'; last4: string } | { state: 'unreadable' };
+
+function AnthropicKey() {
+  const [status, setStatus] = useState<KeyStatus | null>(null);
+  const [replacing, setReplacing] = useState(false);
+  const [key, setKey] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api.anthropicKeyStatus().then(setStatus).catch((e: Error) => setError(e.message));
+  }, []);
+
+  const run = async (call: () => Promise<KeyStatus>) => {
+    setBusy(true);
+    setError('');
+    try {
+      setStatus(await call());
+      setKey('');
+      setReplacing(false);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const save = () => run(() => api.saveAnthropicKey(key));
+  const clear = () => {
+    if (window.confirm('Clear the Anthropic API key? The app will stop using Claude until a key is entered again.'))
+      run(() => api.clearAnthropicKey());
+  };
+  const cancel = () => { setReplacing(false); setKey(''); setError(''); };
+
+  const showForm = status && (status.state !== 'set' || replacing);
+  return (
+    <AdminSection id="anthropic-key" title="🔑 Anthropic API key">
+      <p className="muted small">
+        Lets the app call Claude. The key is stored encrypted and is never shown again after you save it.
+      </p>
+      {!status && !error && <p className="muted small">Loading…</p>}
+      {status?.state === 'set' && !replacing && (
+        <div className="row" data-testid="anthropic-key-status">
+          <span>Key set, ends …{status.last4}</span>
+          <button className="btn ghost sm" type="button" disabled={busy} onClick={() => setReplacing(true)}>Replace</button>
+          <button className="btn danger sm" type="button" disabled={busy} onClick={clear}>Clear</button>
+        </div>
+      )}
+      {status?.state === 'unreadable' && (
+        <p className="build-error" role="status" data-testid="anthropic-key-status">
+          A key is stored, but the server can't read it (its APP_SECRET is missing or has changed). Enter the key again.
+        </p>
+      )}
+      {showForm && (
+        <form className="row" onSubmit={(e) => { e.preventDefault(); save(); }}>
+          <label>
+            API key{' '}
+            <input
+              type="password" autoComplete="off" spellCheck={false} placeholder="sk-ant-…"
+              value={key} onChange={(e) => setKey(e.target.value)}
+            />
+          </label>
+          <button className="btn" type="submit" disabled={busy}>Save</button>
+          {replacing && <button className="btn ghost" type="button" disabled={busy} onClick={cancel}>Cancel</button>}
+        </form>
+      )}
+      {error && <p className="build-error" role="alert">{error}</p>}
+      <details>
+        <summary>How do I get a key?</summary>
+        <ol>
+          <li>Go to <strong>console.anthropic.com</strong> and sign in or create an account.</li>
+          <li>Open <strong>Settings → Billing</strong> and add credits. The key won't work without them.</li>
+          <li>Open <strong>Settings → API Keys</strong>, click <strong>Create Key</strong>, and name it something like "Scheduling".</li>
+          <li>Copy the key, which starts with <code>sk-ant-</code>. It's only shown once.</li>
+          <li>Paste it here and click <strong>Save</strong>.</li>
+        </ol>
+      </details>
     </AdminSection>
   );
 }
