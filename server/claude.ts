@@ -5,6 +5,7 @@
 import Anthropic from '@anthropic-ai/sdk';
 import { readApiKey, type ApiKeyStore, type KeyCheck } from './anthropicKey.js';
 import { testHooksEnabled } from './testHooks.js';
+import { refuse, type Refused } from './outcome.js';
 
 /** The smallest Claude model: the key check's, and the scripted stub's. */
 export const HAIKU = 'claude-haiku-5-5';
@@ -133,13 +134,13 @@ export function refusalReason(err: unknown): string {
   return "Something went wrong checking the key with Anthropic. Try again.";
 }
 
-/** Tries `client` with one tiny call: null when it works, else the reason it doesn't. */
-export async function tryClaude(client: ClaudeClient): Promise<string | null> {
+/** Tries `client` with one tiny call: null when it works, else a refusal saying why it doesn't. */
+export async function tryClaude(client: ClaudeClient): Promise<Refused | null> {
   try {
     await client.messages.create({ model: HAIKU, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] });
     return null;
   } catch (err) {
-    return refusalReason(err);
+    return refuse('invalid', refusalReason(err));
   }
 }
 

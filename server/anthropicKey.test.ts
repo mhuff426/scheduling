@@ -6,7 +6,7 @@ import {
   encryptApiKey, decryptApiKey, memoryKeyStore, apiKeyStatus, saveApiKey, clearApiKey, readApiKey,
   type ApiKeyStore,
 } from './anthropicKey.js';
-import type { Outcome } from './outcome.js';
+import { refuse, type Outcome } from './outcome.js';
 import type { User } from '../shared/types.js';
 
 const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-a1b2';
@@ -136,7 +136,7 @@ function value<T>(o: Outcome<T>): T {
   const before = encryptApiKey(KEY, SECRET);
   const store = memoryKeyStore(before);
   const seen: string[] = [];
-  const refusing = async (key: string) => { seen.push(key); return 'This key has no credits.'; };
+  const refusing = async (key: string) => { seen.push(key); return refuse('invalid', 'This key has no credits.'); };
   const o = await saveApiKey(ctx(ADMIN, store), { key: '  sk-ant-api03-unfunded-key-9999 ' }, refusing);
   assert.ok(!o.ok && o.refusal.reason === 'invalid', 'refused');
   assert.strictEqual(o.refusal.message, 'This key has no credits.');

@@ -4,7 +4,7 @@
 // Db collections, so no state read, tab payload, export or reset carries it.
 import crypto from 'node:crypto';
 import type { Pool } from 'mysql2/promise';
-import { ok, refuse, requireCan, type Outcome } from './outcome.js';
+import { ok, refuse, requireCan, type Outcome, type Refused } from './outcome.js';
 import type { User } from '../shared/types.js';
 
 // ---------------------------------------------------------------------------
@@ -138,11 +138,12 @@ export async function apiKeyStatus({ actor, store, secret }: ApiKeyContext): Pro
 }
 
 /**
- * Tries a well-formed key before it is stored: null when it works, else the
- * reason to show the admin. The seam for testing the key with Anthropic (#117);
- * left out, any well-formed key is accepted.
+ * Tries a well-formed key before it is stored. A guard, like requireCan: the
+ * refusal to send back when the key doesn't work (its message is the reason
+ * for the admin), or null when it does. The seam for testing the key with
+ * Anthropic (#117); left out, any well-formed key is accepted.
  */
-export type KeyCheck = (key: string) => Promise<string | null>;
+export type KeyCheck = (key: string) => Promise<Refused | null>;
 
 /** Saves (or replaces) the key. Nothing is stored unless every check passes. */
 export async function saveApiKey(
@@ -154,8 +155,8 @@ export async function saveApiKey(
   const problem = apiKeyProblem(key);
   if (problem) return refuse('invalid', problem);
   if (!secret) return refuse('invalid', "The server has no APP_SECRET set, so it can't store a key. Ask whoever runs the server to set one.");
-  const checkProblem = check ? await check(key) : null;
-  if (checkProblem) return refuse('invalid', checkProblem);
+  const refused = check ? await check(key) : null;
+  if (refused) return refused;
   await store.write(encryptApiKey(key, secret));
   return ok(await statusOf(store, secret));
 }
