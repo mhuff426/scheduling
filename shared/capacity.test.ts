@@ -6,7 +6,7 @@ import { scheduleCapacity } from './capacity.js';
 import type { ContractorShift, Holiday, ShiftType } from './types.js';
 
 const st = (id: string, standby = false, staffRequired = 1): ShiftType => ({
-  id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired, standby,
+  id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired, standby, color: '#888888',
   allowedRoles: [],
 });
 const day = st('day');

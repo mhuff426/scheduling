@@ -86,6 +86,7 @@ export interface ShiftType {
   maxRun?: number | null;
   standby: boolean; // standby shifts don't count toward required shifts or the shift maximum
   allowedRoles?: string[]; // role ids; empty/absent = anyone
+  color: string; // a palette colour (#135), separate from any person's colour
   version?: number;
 }
 

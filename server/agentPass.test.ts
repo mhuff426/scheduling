@@ -20,7 +20,7 @@ const withKey: SchedulingAgent = { run: async () => {} };
 // Two-week blocks anchored on 2050-01-01: block 1 (2050-01-15..28) hasn't started.
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User => ({
   id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 3, ...extra,
 });

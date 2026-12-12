@@ -16,6 +16,7 @@
 // - `read` -> `is_read`, awayTime `start`/`end` -> `start_date`/`end_date`
 //   (reserved words); all identifiers backtick-quoted.
 import type { Pool, PoolConnection } from 'mysql2/promise';
+import { pickColor } from '../shared/palette.js';
 import { electedVacationInYear, electedYears, keptMaximum, migrateLegacySettlement } from '../shared/settlement.js';
 
 const TABLE_SUFFIX = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
@@ -25,6 +26,13 @@ export const SCHEMA_STATEMENTS: string[] = [
   // writes serialize across requests AND app instances (see db.ts withAppLock).
   `CREATE TABLE IF NOT EXISTS \`app_lock\` (
     \`id\` TINYINT NOT NULL PRIMARY KEY CHECK (\`id\` = 1)
+  ) ${TABLE_SUFFIX}`,
+  // One row per one-time migration that has run, for migrations whose own
+  // data can't tell whether they have (#133). Not part of any Db collection,
+  // so collection writes and test resets leave it alone.
+  `CREATE TABLE IF NOT EXISTS \`schema_migrations\` (
+    \`name\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`applied_at\` VARCHAR(32) NOT NULL
   ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`users\` (
     \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
@@ -82,6 +90,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`min_run\` INT NULL,
     \`max_run\` INT NULL,
     \`standby\` BOOLEAN NOT NULL DEFAULT FALSE,
+    \`color\` VARCHAR(16) NOT NULL DEFAULT '',
     \`version\` INT NOT NULL DEFAULT 1,
     \`position\` INT NOT NULL
   ) ${TABLE_SUFFIX}`,
@@ -597,6 +606,71 @@ async function migratePersonValues(pool: Pool): Promise<void> {
   });
 }
 
+// The users updates ([colour, person]) that move every person, in list
+// order, onto the palette through the pick rule, so no two share a colour up
+// to 15; none once the migration has run. Pure, so it's testable without MySQL.
+export function personColorRows(users: { id: string }[], alreadyRun: boolean): [string, string][] {
+  if (alreadyRun) return [];
+  const given: string[] = [];
+  return users.map(({ id }) => {
+    const color = pickColor(given);
+    given.push(color);
+    return [color, id];
+  });
+}
+
+// The shift_types updates ([colour, shift type]) that give every shift type
+// without a colour one (#135), in definition order, through the palette rule
+// against the colours already present; none once the back-fill has run.
+// Pure, so it's testable without MySQL.
+export function shiftTypeColorRows(shiftTypes: { id: string; color: string }[], alreadyRun: boolean): [string, string][] {
+  if (alreadyRun) return [];
+  const given = shiftTypes.map((s) => s.color).filter(Boolean);
+  const rows: [string, string][] = [];
+  for (const { id, color } of shiftTypes) {
+    if (color) continue;
+    const picked = pickColor(given);
+    given.push(picked);
+    rows.push([picked, id]);
+  }
+  return rows;
+}
+
+// A one-time colour migration on `table` (users or shift_types): reads every
+// row's id and colour in position order, writes the [colour, id] updates
+// `rowsFor` gives, and marks `marker` in schema_migrations, all in one
+// transaction. The rows' own colours can't tell whether it has run (a new row
+// gets a palette colour too), so the marker is what stops a restart from
+// re-colouring rows an admin has since changed.
+async function migrateColorsOnce(
+  pool: Pool,
+  table: 'users' | 'shift_types',
+  marker: string,
+  rowsFor: (rows: { id: string; color: string }[], alreadyRun: boolean) => [string, string][],
+): Promise<void> {
+  await inTransaction(pool, async (conn) => {
+    const [found] = await conn.query('SELECT 1 FROM `schema_migrations` WHERE `name` = ? FOR UPDATE', [marker]);
+    const [rows] = await conn.query(`SELECT \`id\`, \`color\` FROM \`${table}\` ORDER BY \`position\``);
+    const alreadyRun = (found as unknown[]).length > 0;
+    for (const row of rowsFor(rows as { id: string; color: string }[], alreadyRun)) {
+      await conn.query(`UPDATE \`${table}\` SET \`color\` = ? WHERE \`id\` = ?`, row);
+    }
+    if (alreadyRun) return;
+    // IGNORE: another instance booting at the same moment colours the same way.
+    await conn.query('INSERT IGNORE INTO `schema_migrations` (`name`, `applied_at`) VALUES (?, ?)', [marker, new Date().toISOString()]);
+  });
+}
+
+// The new palette (#133): re-colour every existing person once.
+const migratePersonPalette = (pool: Pool) =>
+  migrateColorsOnce(pool, 'users', 'person-palette-133', personColorRows);
+
+// Shift types gain a colour (#135): back-fill one for each that has none, once.
+async function migrateShiftTypeColors(pool: Pool): Promise<void> {
+  await ensureColumn(pool, 'shift_types', 'color', "`color` VARCHAR(16) NOT NULL DEFAULT ''");
+  await migrateColorsOnce(pool, 'shift_types', 'shift-type-color-135', shiftTypeColorRows);
+}
+
 async function ensureIndex(pool: Pool, table: string, index: string, ddl: string): Promise<void> {
   const [rows] = await pool.query(
     'SELECT 1 FROM information_schema.STATISTICS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ? AND INDEX_NAME = ? LIMIT 1',
@@ -648,4 +722,6 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await migrateWeightToStandby(pool);
   await migrateIncludedShiftTypes(pool);
   await migratePersonValues(pool);
+  await migratePersonPalette(pool);
+  await migrateShiftTypeColors(pool);
 }

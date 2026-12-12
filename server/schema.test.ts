@@ -3,8 +3,9 @@
 // (migrateToVacationYears) writes, and the weight-to-standby mapping the
 // shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { includedShiftTypeRows, legacySettlementRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
+import { includedShiftTypeRows, legacySettlementRows, personColorRows, shiftTypeColorRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
 import { extraDays, personOnSchedule, shortfall, vacationYearOf } from '../shared/settlement.js';
+import { PALETTE } from '../shared/palette.js';
 import type { PersonValues, User } from '../shared/types.js';
 
 // ---- per-day vacation years migration: no year balance changes for a New-Year-spanning schedule
@@ -99,7 +100,7 @@ import type { PersonValues, User } from '../shared/types.js';
   // person as their own (pre-migration) values did.
   const personValues: Record<string, PersonValues> = {};
   for (const [requiredShifts, shiftMaximum, sid, uid] of rows) if (sid === 'sch1') personValues[uid] = { requiredShifts, shiftMaximum };
-  const shiftTypes = [{ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily' as const, dayOfWeek: null, staffRequired: 1, standby: false }];
+  const shiftTypes = [{ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily' as const, dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' }];
   const schedule = {
     personValues,
     assignments: [{ userId: 'ann', date: '2099-01-01', shiftTypeId: 'day' }, { userId: 'ben', date: '2099-01-02', shiftTypeId: 'day' }],
@@ -125,6 +126,51 @@ import type { PersonValues, User } from '../shared/types.js';
   assert.strictEqual(scheduleVersionFromRow({ version: null }), 1);
   assert.strictEqual(scheduleVersionFromRow({ version: 1 }), 1);
   assert.strictEqual(scheduleVersionFromRow({ version: 7 }), 7);
+}
+
+// ---- person re-colour migration (#133): every existing person moves onto
+// the new palette in list order, through the pick rule, so no two share a
+// colour up to 15; it runs once, and a second run has nothing left to migrate
+{
+  // Ordered by position, with old wheel-order pastels, some shared.
+  const users = Array.from({ length: 17 }, (_, i) => ({ id: `u${i + 1}`, color: i % 2 ? '#fca5a5' : '#93c5fd' }));
+  // [colour, person] — UPDATE parameter order.
+  const rows = personColorRows(users, false);
+  assert.deepStrictEqual(rows.map(([, id]) => id), users.map((u) => u.id), 'list order');
+  assert.deepStrictEqual(rows.slice(0, 15).map(([c]) => c), [...PALETTE], 'no repeats up to 15');
+  assert.deepStrictEqual(rows.slice(15).map(([c]) => c), [PALETTE[0], PALETTE[1]], 'then the least used, in palette order');
+  assert.deepStrictEqual(personColorRows(users, true), [], 'nothing left to migrate once it has run');
+  assert.deepStrictEqual(personColorRows([], false), [], 'no people');
+}
+
+// ---- shift type colour back-fill (#135): every shift type without a colour
+// gets one, in definition order, through the pick rule against the colours
+// already present; it runs once, and a second run has nothing left to migrate
+{
+  // Ordered by position; none has a colour yet (the new column's default).
+  const shiftTypes = Array.from({ length: 16 }, (_, i) => ({ id: `s${i + 1}`, color: '' }));
+  // [colour, shift type] — UPDATE parameter order.
+  const rows = shiftTypeColorRows(shiftTypes, false);
+  assert.deepStrictEqual(rows.map(([, id]) => id), shiftTypes.map((s) => s.id), 'definition order');
+  assert.deepStrictEqual(rows.slice(0, 15).map(([c]) => c), [...PALETTE], 'no repeats up to 15');
+  assert.deepStrictEqual(rows[15], [PALETTE[0], 's16'], 'then the least used, in palette order');
+  assert.deepStrictEqual(shiftTypeColorRows(shiftTypes, true), [], 'nothing left to migrate once it has run');
+  assert.deepStrictEqual(shiftTypeColorRows([], false), [], 'no shift types');
+}
+{
+  // Some already have a colour: those keep it, and the rest pick around them.
+  const shiftTypes = [
+    { id: 'a', color: '' },
+    { id: 'b', color: PALETTE[0] },
+    { id: 'c', color: '' },
+    { id: 'd', color: PALETTE[2] },
+    { id: 'e', color: '' },
+  ];
+  assert.deepStrictEqual(shiftTypeColorRows(shiftTypes, false), [
+    [PALETTE[1], 'a'],
+    [PALETTE[3], 'c'],
+    [PALETTE[4], 'e'],
+  ], 'only the uncoloured ones, avoiding colours already present');
 }
 
 console.log('All schema tests passed.');

@@ -5,7 +5,7 @@ import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import type { DraftVersion } from './draftMoves.js';
 import type { Assignment, Db, ShiftType, TimeOff, User } from '../shared/types.js';
 
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 const mkUser = (id: string, name: string): User => ({ id, name, roles: ['role-employee'], vacationDays: 10, color: '#888' });
 const D1 = '2050-01-01', D2 = '2050-01-02', D3 = '2050-01-03', D4 = '2050-01-04';
 const at = (date: string, userId: string): Assignment => ({ date, shiftTypeId: 'day', userId });

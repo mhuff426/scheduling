@@ -3,8 +3,8 @@ import assert from 'assert';
 import { applyDraftMove, type DraftMove, type DraftVersion, type MoveResult } from './draftMoves.js';
 import type { Assignment, Db, ShiftType, User } from '../shared/types.js';
 
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
-const night: ShiftType = { id: 'night', name: 'Night', startTime: '20:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+const night: ShiftType = { id: 'night', name: 'Night', startTime: '20:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 
 const mkUser = (id: string, name: string, extra: Partial<User> = {}): User => ({
   id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', ...extra,

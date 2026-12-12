@@ -353,6 +353,13 @@ select, input, textarea {
 
 /* role multi-select combobox (roster + shift-type role picker) */
 .role-pick { display: flex; flex-direction: column; gap: 4px; }
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+.swatch {
+  width: 24px; height: 24px; border-radius: 50%; padding: 0; cursor: pointer;
+  border: 2px solid transparent; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.22);
+}
+.swatch.selected { border-color: var(--ink, #111); outline: 2px solid var(--card, #fff); outline-offset: -4px; }
+.swatch:focus-visible { outline: 2px solid var(--accent-fg); outline-offset: 2px; }
 .ms { position: relative; min-width: 200px; font-size: var(--fs-body); }
 .ms-control {
   display: flex; flex-wrap: wrap; align-items: center; gap: 4px;

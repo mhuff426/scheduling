@@ -2,12 +2,14 @@
 import assert from 'assert';
 import { createShiftType, editShiftType, deleteShiftType } from './shiftTypes.js';
 import { generateSchedule } from './scheduler.js';
+import { normalizeDb } from './db.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
+import { PALETTE } from '../shared/palette.js';
 import type { Db, Schedule, ShiftType, User } from '../shared/types.js';
 
 const TODAY = '2050-01-01';
 const mkUser = (id: string, roles: string[]): User => ({ id, name: id, roles, vacationDays: 10, color: '#888' });
-const day = (): ShiftType => ({ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false });
+const day = (): ShiftType => ({ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: PALETTE[0] });
 function mkDb(): Db {
   return {
     users: [mkUser('admin', ['role-employee', 'role-admin']), mkUser('emp', ['role-employee'])],
@@ -184,6 +186,50 @@ const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule[
   // A scheduled counting type renames fine too.
   db.schedules[0].assignments.push({ date: '2026-06-03', shiftTypeId: 'day', userId: 'emp' });
   assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: 'day', standby: false })).name, 'Night');
+}
+
+// ---- colour (#135) ----
+{
+  // No colour given: the first palette colour no other shift type uses.
+  const db = mkDb(); // Day is PALETTE[0]
+  db.shiftTypes.push({ ...day(), id: 'eve', color: PALETTE[2] });
+  assert.equal(value(createShiftType(db, as(db, 'admin'), valid)).color, PALETTE[1]);
+  assert.equal(value(createShiftType(db, as(db, 'admin'), valid)).color, PALETTE[3]);
+}
+
+{
+  // Create and edit take a palette colour (any case); anything else is refused.
+  const db = mkDb();
+  const st = value(createShiftType(db, as(db, 'admin'), { ...valid, color: PALETTE[5].toUpperCase() }));
+  assert.equal(st.color, PALETTE[5]);
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: st.id, color: PALETTE[7] })).color, PALETTE[7]);
+  const offPalette = { reason: 'invalid', message: 'Pick the shift type colour from the palette.' };
+  for (const color of ['#123456', 'red', 7, '']) {
+    assert.deepEqual(refusal(createShiftType(db, as(db, 'admin'), { ...valid, color })), offPalette, `create refuses ${color}`);
+    assert.deepEqual(refusal(editShiftType(db, as(db, 'admin'), { ...valid, id: st.id, color })), offPalette, `edit refuses ${color}`);
+  }
+  assert.equal(db.shiftTypes.length, 2);
+  assert.equal(st.color, PALETTE[7]);
+  // An edit that leaves the colour out keeps it.
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: st.id, name: 'Late' })).color, PALETTE[7]);
+}
+{
+  // A colour another shift type already has can be chosen on purpose.
+  const db = mkDb();
+  assert.equal(value(createShiftType(db, as(db, 'admin'), { ...valid, color: PALETTE[0] })).color, PALETTE[0]);
+  const eve = value(createShiftType(db, as(db, 'admin'), valid));
+  assert.equal(value(editShiftType(db, as(db, 'admin'), { ...valid, id: eve.id, color: PALETTE[0] })).color, PALETTE[0]);
+  assert.deepEqual(db.shiftTypes.map((s) => s.color), [PALETTE[0], PALETTE[0], PALETTE[0]]);
+}
+
+{
+  // Loaded data (a seed, a JSON import, an e2e reset) whose shift types have
+  // no colour: each gets one by the palette rule, in definition order; a
+  // colour already there is kept.
+  const db = mkDb();
+  const { color: _, ...noColor } = day();
+  db.shiftTypes = [{ ...noColor, id: 'a' }, { ...day(), id: 'b', color: PALETTE[1] }, { ...noColor, id: 'c' }] as ShiftType[];
+  assert.deepEqual(normalizeDb(db).shiftTypes.map((s) => s.color), [PALETTE[0], PALETTE[1], PALETTE[2]]);
 }
 
 // ---- delete ----
