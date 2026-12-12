@@ -444,6 +444,7 @@ select, input, textarea {
 .agent-moves ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .rebuild-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .rebuild-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--form-gap); flex-wrap: wrap; }
+.agent-runs-notice { list-style: none; padding: 0; margin: 0 0 8px; }
 .seat-cal-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
 .seat-cal .cal-cell { min-height: 0; }
 .seat-cal .cal-cell.out { background: transparent; }

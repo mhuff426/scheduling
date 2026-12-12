@@ -13,6 +13,7 @@ import type { AppState, Assignment, ContractorShift, Holiday, Schedule, SeatHold
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 import AgentRunLogs from './AgentRunLogs';
+import { AgentRunsNotice } from './AgentPassPreview';
 
 // Neutral background for a shift with no current assignee (former/open).
 const NO_USER = '#cbd5e1';
@@ -68,6 +69,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
             ? 'Head to Admin → Generate Schedule to create the first one.'
             : 'Your admin hasn’t published a schedule yet. Check back soon!'}
         </p>
+        {buildsSchedules && <AgentRunsNotice />}
       </div>
     );
   }
@@ -190,6 +192,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
 
   return (
     <div>
+      {buildsSchedules && <AgentRunsNotice />}
       <div className="toolbar">
         <select value={schedule.id} onChange={(e) => {
           setScheduleId(e.target.value);
@@ -244,7 +247,12 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
         )}
       </div>
 
-      {showingLogs && <AgentRunLogs db={db} schedule={schedule} onClose={() => setShowingLogs(false)} />}
+      {showingLogs && (
+        <AgentRunLogs
+          db={db} of={{ scheduleId: schedule.id, startDate: schedule.startDate, endDate: schedule.endDate }}
+          onClose={() => setShowingLogs(false)}
+        />
+      )}
 
       {/* Warnings are admin-only; an employee's schedules don't carry them. */}
       {seesEveryonesRecords && schedule.warnings && schedule.warnings.length > 0 && (

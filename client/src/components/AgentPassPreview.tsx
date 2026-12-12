@@ -4,9 +4,9 @@ import { prettyDate } from '../dates';
 import type { AgentMove, AgentRunPreview, AppState, DaysOffHonoured, DraftMove, SeatHolder, VersionMetrics } from '../../../shared/types.js';
 import type { Act } from '../App';
 
-// The agent pass's runs (ADR 0007), polled while any is running. Owned by the
-// Generate Schedule card: its list shows "Agent pass running" per block and
-// opens the preview.
+// The agent pass's runs (ADR 0007), polled while any is running. The
+// Generate Schedule card lists them per block and opens the preview; the
+// Schedule tab's schedules view shows each block's state (AgentRunsNotice).
 const POLL_MS = 1000;
 
 export function useAgentRuns(): { runs: AgentRunPreview[]; refresh: () => Promise<void> } {
@@ -27,6 +27,26 @@ export function useAgentRuns(): { runs: AgentRunPreview[]; refresh: () => Promis
 /** How the list names a run's state. */
 export const runStateLabel = (r: AgentRunPreview) =>
   r.status === 'running' ? 'Agent pass running' : r.status === 'failed' ? 'Agent pass failed — review' : 'Agent pass ready to review';
+
+/**
+ * For schedule builders on the schedules view: each block with an agent pass
+ * pending and its state ("Agent pass running" and so on). Render it only for
+ * schedule builders: employees can't read the runs.
+ */
+export function AgentRunsNotice() {
+  const { runs } = useAgentRuns();
+  if (runs.length === 0) return null;
+  return (
+    <ul className="agent-runs-notice muted small" data-testid="schedules-agent-runs">
+      {runs.map((r) => (
+        <li key={r.id} data-agent-run={r.startDate}>
+          {prettyDate(r.startDate)} → {prettyDate(r.endDate)} · <span data-testid="agent-run-state">{runStateLabel(r)}</span>
+          {' '}<span>(review it on Admin → Generate Schedule)</span>
+        </li>
+      ))}
+    </ul>
+  );
+}
 
 interface Props {
   db: AppState;
