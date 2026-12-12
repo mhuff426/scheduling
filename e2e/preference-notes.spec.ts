@@ -3,8 +3,9 @@ import { readFileSync } from 'node:fs';
 
 // Preference notes (#118): a person writes their scheduling wishes in their
 // own words on the Preferences screen; admins read every note on the Admin
-// screen. Only the writer and admins can read a note (ADR 0002). No screening
-// yet: every saved note is Not yet screened. Seed: u-admin, u-bea, u-cy.
+// screen. Only the writer and admins can read a note (ADR 0002). A note is
+// screened only when an API key is set (#119, below); the seed has none, so
+// until then every saved note is Not yet screened. Seed: u-admin, u-bea, u-cy.
 
 const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
 const BASE = 'http://localhost:5173';
@@ -105,4 +106,84 @@ test("no payload sent to an employee carries a coworker's note", async ({ playwr
   expect(all.users.find((u) => u.id === 'u-bea').preferenceNote.text).toBe('bea-secret-note');
 
   await Promise.all([bea.dispose(), cy.dispose(), admin.dispose()]);
+});
+
+// Screening (#119): with a key set, a saved note is screened by Claude after
+// the save. Under the test hooks every Claude client is the scripted stub
+// (POST /api/test/claude), so the verdicts are scripted here and nothing
+// touches the network. The bare `request` fixture acts as u-admin.
+const KEY = 'sk-ant-api03-e2eScreeningKeyAAAAAAAAAAAAAA-s1s2';
+const verdict = (outcome: string, reason = '') =>
+  ({ content: [{ type: 'text', text: JSON.stringify({ outcome, reason }) }] });
+
+async function setKeyAndScript(request, replies: object[]) {
+  // The key is tried with (stock) Claude before it is saved; script the verdicts after.
+  expect((await request.put('/api/anthropic-key', { data: { key: KEY } })).ok()).toBeTruthy();
+  expect((await request.post('/api/test/claude', { data: { replies } })).ok()).toBeTruthy();
+}
+
+// The note's status as its writer gets it, once screening has had its say.
+const screenedNote = (ctx, userId: string) => async () =>
+  (await (await ctx.get('/api/users')).json()).users.find((u) => u.id === userId).preferenceNote?.status;
+
+test('a saved note is screened: one passes, one is flagged with its reason shown, and admins are told', async ({ page, request, playwright }) => {
+  await setKeyAndScript(request, [
+    verdict('passed'),
+    verdict('rules-out', 'It rules out every weekend.'),
+  ]);
+  const bea = await signedInAs(playwright, 'u-bea');
+
+  await openTabAs(page, 'u-bea', 'Preferences');
+  const section = card(page, /Preference note/);
+  await expect(section.getByText(/file a must-off request/)).toBeVisible();
+  const box = section.getByRole('textbox', { name: 'Preference note' });
+  const status = section.getByTestId('preference-note-status');
+
+  // A note that passes.
+  await box.fill('I like early weeks.');
+  await section.getByRole('button', { name: 'Save note' }).click();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect.poll(screenedNote(bea, 'u-bea')).toBe('passed');
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await expect(status).toHaveText('Status: Passed');
+
+  // Edited, it is screened again, and this time flagged, with the reason.
+  await box.fill('Never weekends.');
+  await section.getByRole('button', { name: 'Save note' }).click();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect.poll(screenedNote(bea, 'u-bea')).toBe('flagged');
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await expect(status).toContainText('Status: Flagged');
+  await expect(section.getByTestId('preference-note-reason')).toHaveText(
+    'Rules out a whole kind of shift or day: It rules out every weekend.');
+
+  // The admin is told, and sees the status and reason on the Admin screen.
+  const notifications = (await (await request.get('/api/notifications')).json()).notifications;
+  expect(notifications.map((n) => n.message)).toContain(
+    "Bea's preference note was flagged. Review it under Admin → Preference notes.");
+  await openTabAs(page, 'u-admin', 'Admin');
+  const row = page.locator('section[data-section="preference-notes"] tr', { hasText: 'Bea' });
+  await expect(row).toContainText('Flagged');
+  await expect(row).toContainText('It rules out every weekend.');
+
+  // A coworker never gets the note, its status or its reason.
+  const cy = await signedInAs(playwright, 'u-cy');
+  for (const url of ['/api/state', '/api/tabs/preferences', '/api/tabs/admin', '/api/users', '/api/notifications']) {
+    const text = await (await cy.get(url)).text();
+    expect(text, url).not.toContain('Never weekends');
+    expect(text, url).not.toContain('every weekend');
+    expect(text, url).not.toContain('flagged');
+  }
+  await Promise.all([bea.dispose(), cy.dispose()]);
+});
+
+test('with no key set, a saved note stays Not yet screened', async ({ playwright }) => {
+  const bea = await signedInAs(playwright, 'u-bea');
+  expect((await bea.put('/api/users/u-bea', { data: { preferenceNote: 'Mornings, please.' } })).ok()).toBeTruthy();
+  // Give any (wrongly) started screening a moment to land, then check it didn't.
+  await new Promise((r) => setTimeout(r, 500));
+  expect(await screenedNote(bea, 'u-bea')()).toBe('unscreened');
+  await bea.dispose();
 });

@@ -8,7 +8,7 @@ import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
-import { PREFERENCE_NOTE_STATUS_LABEL } from '../../../shared/preferenceNote.js';
+import { PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagText } from '../../../shared/preferenceNote.js';
 import type { ApiKeyStatus, AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
@@ -512,7 +512,12 @@ function PreferenceNotes({ db }: { db: AppState }) {
               <tr key={u.id}>
                 <td>{u.name}</td>
                 <td className="preference-note-text">{u.preferenceNote!.text}</td>
-                <td>{PREFERENCE_NOTE_STATUS_LABEL[u.preferenceNote!.status]}</td>
+                <td>
+                  {PREFERENCE_NOTE_STATUS_LABEL[u.preferenceNote!.status]}
+                  {preferenceNoteFlagText(u.preferenceNote!) && (
+                    <div className="muted small">{preferenceNoteFlagText(u.preferenceNote!)}</div>
+                  )}
+                </td>
               </tr>
             ))}
           </tbody>

@@ -8,7 +8,7 @@ import {
   overnightPreferenceFrom,
 } from '../../../shared/overnightPreference.js';
 import {
-  PREFERENCE_NOTE_MAX, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteTextFrom,
+  PREFERENCE_NOTE_MAX, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagText, preferenceNoteTextFrom,
 } from '../../../shared/preferenceNote.js';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import type { AppState, User, Holiday } from '../../../shared/types.js';
@@ -177,6 +177,7 @@ export default function Preferences({ db, currentUser, act }: Props) {
         <p className="muted small">
           Your scheduling wishes, in your own words. Everything written here is a request, never a guarantee.
           The note is read by an AI model when a schedule is reworked. Only you and admins can see it.
+          If you truly need a particular day off, file a must-off request below instead.
         </p>
         <textarea
           aria-label="Preference note"
@@ -195,6 +196,12 @@ export default function Preferences({ db, currentUser, act }: Props) {
             {savedNote ? <>Status: <strong>{PREFERENCE_NOTE_STATUS_LABEL[savedNote.status]}</strong></> : 'No note saved.'}
           </span>
         </div>
+        {savedNote && preferenceNoteFlagText(savedNote) && (
+          <p className="small note-flag">
+            <span data-testid="preference-note-reason">{preferenceNoteFlagText(savedNote)}</span>
+            <span className="muted"> A flagged note isn't used until an admin reviews it.</span>
+          </p>
+        )}
       </div>
 
       {/* Requested days off */}

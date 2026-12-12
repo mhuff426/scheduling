@@ -3,6 +3,8 @@
 // whitespace-only text means no note. The one place the rule lives: the
 // person-edit command and the Preferences page both go through it (ADR 0003).
 
+import type { PreferenceNote, PreferenceNoteFlag, PreferenceNoteStatus } from './types.js';
+
 export const PREFERENCE_NOTE_MAX = 2000;
 
 export const PREFERENCE_NOTE_NOT_TEXT = 'A preference note must be text.';
@@ -24,4 +26,20 @@ export function preferenceNoteTextFrom(v: unknown): { text: string | null } | { 
 // What the writer and admins are shown for a note's status.
 export const PREFERENCE_NOTE_STATUS_LABEL = {
   unscreened: 'Not yet screened',
-} as const;
+  passed: 'Passed',
+  flagged: 'Flagged',
+} as const satisfies Record<PreferenceNoteStatus, string>;
+
+// What the writer and admins are shown for why a note was flagged.
+export const PREFERENCE_NOTE_FLAG_LABEL = {
+  'rules-out': 'Rules out a whole kind of shift or day',
+  'other-people': 'Mentions other people',
+  'instructions': 'Gives the scheduler instructions',
+  'off-limits': 'Reaches for required shifts, the shift maximum, vacation or pay',
+} as const satisfies Record<PreferenceNoteFlag, string>;
+
+/** A flagged note's reason in words: which rule, then the screener's reason. Null unless flagged. */
+export function preferenceNoteFlagText(note: PreferenceNote): string | null {
+  if (note.status !== 'flagged' || !note.flag) return null;
+  return note.reason ? `${PREFERENCE_NOTE_FLAG_LABEL[note.flag]}: ${note.reason}` : PREFERENCE_NOTE_FLAG_LABEL[note.flag];
+}
