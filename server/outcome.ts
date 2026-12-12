@@ -46,6 +46,15 @@ export const requireCan = (
   actor: User, capability: Capability, message = 'Admin access required.'
 ): Refused | null => (can(actor, capability) ? null : refuse('forbidden', message));
 
+/**
+ * The session user (`actorId`) among `users`, or the unauthenticated refusal
+ * when there is none: how every route adapter finds who is acting.
+ */
+export const findActor = (users: User[], actorId: string | null | undefined): Outcome<User> => {
+  const actor = actorId ? users.find((u) => u.id === actorId) : undefined;
+  return actor ? ok(actor) : refuse('unauthenticated', 'Please log in.');
+};
+
 /** The success value transformed, or the refusal passed through. */
 export const mapOutcome = <T, U>(o: Outcome<T>, f: (value: T) => U): Outcome<U> =>
   o.ok ? ok(f(o.value)) : o;
@@ -108,9 +117,9 @@ export async function runCommand<T>(
 ): Promise<CommandResponse> {
   try {
     const outcome = await mutate((db) => {
-      const actor = actorId ? db.users.find((u) => u.id === actorId) : undefined;
-      if (!actor) throw new Rollback(refuse('unauthenticated', 'Please log in.').refusal);
-      const o = command(db, { actor, today });
+      const actor = findActor(db.users, actorId);
+      if (!actor.ok) throw new Rollback(actor.refusal);
+      const o = command(db, { actor: actor.value, today });
       if (!o.ok && !o.refusal.persist) throw new Rollback(o.refusal);
       return o;
     });
