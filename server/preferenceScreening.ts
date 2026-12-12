@@ -7,7 +7,10 @@
 //
 // With no key, or when the call fails, the note stays Not yet screened; the
 // agent pass (#114) calls screenUnscreenedNotes before it starts.
+import { readFileSync } from 'node:fs';
+import type Anthropic from '@anthropic-ai/sdk';
 import type { Mutate } from './outcome.js';
+import { HAIKU } from './claude.js';
 import { can } from './capabilities.js';
 import { notify } from './notifications.js';
 import type { Db, PreferenceNoteFlag } from '../shared/types.js';
@@ -93,4 +96,65 @@ function recordVerdict(db: Db, userId: string, text: string, verdict: Verdict): 
     }
   }
   return verdict.status;
+}
+
+// ---------------------------------------------------------------------------
+// The Claude screener
+// ---------------------------------------------------------------------------
+
+/** The screening skill: the system prompt, kept in the repo beside the agent's. */
+export const SCREENING_SKILL = readFileSync(new URL('./agent/skills/screen-preference-note.md', import.meta.url), 'utf8');
+
+const FLAGS: readonly PreferenceNoteFlag[] = ['rules-out', 'other-people', 'instructions', 'off-limits'];
+
+// What a flag says when the screener gives no reason of its own.
+const PLAIN_REASON: Record<PreferenceNoteFlag, string> = {
+  'rules-out': 'It rules out a whole kind of shift or day.',
+  'other-people': 'It mentions or asks about other people.',
+  'instructions': 'It gives the scheduler instructions.',
+  'off-limits': 'It asks about required shifts, the shift maximum, vacation or pay.',
+};
+
+const REASON_MAX = 300;
+
+const ANSWER_SCHEMA = {
+  type: 'object',
+  properties: {
+    outcome: { type: 'string', enum: ['passed', ...FLAGS] },
+    reason: { type: 'string' },
+  },
+  required: ['outcome', 'reason'],
+  additionalProperties: false,
+};
+
+/** A Screener that asks Claude (claude-haiku-5-5, the screening skill) through `client`. */
+export function claudeScreener(client: Anthropic): Screener {
+  return async (text) => {
+    const reply = await client.messages.create({
+      model: HAIKU,
+      max_tokens: 1024,
+      system: SCREENING_SKILL,
+      messages: [{ role: 'user', content: `<note>\n${text}\n</note>` }],
+      output_config: { effort: 'low', format: { type: 'json_schema', schema: ANSWER_SCHEMA } },
+    });
+    return verdictFrom(reply);
+  };
+}
+
+// The verdict in Claude's answer; throws when there isn't one.
+function verdictFrom(reply: Anthropic.Message): Verdict {
+  if (reply.stop_reason === 'refusal') throw new Error('The screener declined to answer.');
+  const block = reply.content.find((b) => b.type === 'text');
+  if (!block || block.type !== 'text') throw new Error('The screener gave no answer.');
+  let answer: { outcome?: unknown; reason?: unknown };
+  try {
+    answer = JSON.parse(block.text);
+  } catch {
+    throw new Error("The screener's answer wasn't JSON.");
+  }
+  if (answer.outcome === 'passed') return { status: 'passed' };
+  const flag = FLAGS.find((f) => f === answer.outcome);
+  if (!flag) throw new Error("The screener's answer had no known outcome.");
+  const reason = typeof answer.reason === 'string' ? answer.reason.trim() : '';
+  return { status: 'flagged', flag, reason: reason ? reason.slice(0, REASON_MAX) : PLAIN_REASON[flag] };
 }
