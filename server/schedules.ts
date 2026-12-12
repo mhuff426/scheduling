@@ -96,7 +96,9 @@ const outsideWindow = () => refuse('invalid', 'That block is outside the selecta
 // Runs the generator over the range with these choices: the new schedule
 // (unsaved, version 1) and where the rotation cursor moves to.
 function generate(db: Db, range: { startDate: string; endDate: string }, choices: BuildChoices) {
-  const { nextRotationCursor, ...result } = generateSchedule(db, { ...range, ...choices });
+  // Overnight shares are part of the build's summary, not of the stored
+  // schedule: they are recomputed from it by summarizeSchedule.
+  const { nextRotationCursor, overnightShares: _overnightShares, ...result } = generateSchedule(db, { ...range, ...choices });
   const schedule: Schedule = {
     id: newId('sch'),
     ...range,
