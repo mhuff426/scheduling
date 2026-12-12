@@ -83,6 +83,43 @@ test.describe('with a key', () => {
     expect((await request.put('/api/anthropic-key', { data: { key: KEY } })).ok()).toBeTruthy();
   });
 
+  test('the model and limits start from the defaults every time; the run keeps what was chosen', async ({ page, request }) => {
+    const model = buildModal(page).getByTestId('agent-model');
+    const limit = (key: string) => buildModal(page).getByTestId(`agent-limit-${key}`);
+    await toConfirm(page);
+    await expect(model).toHaveCount(0);
+    await agentPassBox(page).check();
+    await expect(model).toHaveValue('claude-opus-5-5');
+    await expect(limit('moves')).toHaveValue('300');
+    await expect(limit('turns')).toHaveValue('40');
+    await expect(limit('minutes')).toHaveValue('15');
+
+    // Out of range: Run waits until it's fixed.
+    await limit('minutes').fill('31');
+    await expect(buildModal(page).getByText('Minutes must be a whole number from 1 to 30.')).toBeVisible();
+    await expect(buildModal(page).getByRole('button', { name: 'Run', exact: true })).toBeDisabled();
+
+    await model.selectOption('claude-sonnet-5-5');
+    await limit('moves').fill('25');
+    await limit('turns').fill('5');
+    await limit('minutes').fill('2');
+    await buildModal(page).getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(preview(page)).toBeVisible();
+    const [run] = (await state(request)).agentRuns;
+    expect(run.model).toBe('claude-sonnet-5-5');
+    expect(run.limits).toEqual({ moves: 25, turns: 5, minutes: 2 });
+    expect((await request.delete(`/api/agent-runs/${run.id}`)).ok()).toBeTruthy();
+
+    // Opened again: the defaults, not the last run's values.
+    await page.reload();
+    await toConfirm(page);
+    await agentPassBox(page).check();
+    await expect(model).toHaveValue('claude-opus-5-5');
+    await expect(limit('moves')).toHaveValue('300');
+    await expect(limit('turns')).toHaveValue('40');
+    await expect(limit('minutes')).toHaveValue('15');
+  });
+
   test('build, preview, save agent version: the moves are saved and only then settled', async ({ page, request }) => {
     const { moved } = await scriptedMove(page, request);
     await page.reload();
