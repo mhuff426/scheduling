@@ -433,6 +433,8 @@ select, input, textarea {
 .build-discards { margin: var(--form-gap) 0 0; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--warn-line); }
 .build-discards p { margin: 0 0 6px; }
 .build-agent-pass { margin: var(--form-gap) 0 0; }
+.agent-pass-settings { display: flex; flex-wrap: wrap; gap: var(--form-gap); margin-top: 8px; }
+.agent-pass-settings label { display: inline-flex; align-items: center; gap: 6px; }
 .agent-compare { border-collapse: collapse; margin: var(--form-gap) 0; }
 .agent-compare th, .agent-compare td { padding: 4px 12px; text-align: left; border-bottom: 1px solid var(--line); }
 .agent-compare td { font-variant-numeric: tabular-nums; }

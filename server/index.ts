@@ -502,7 +502,8 @@ const launchAgentPass = (start: (db: Db, ctx: CommandContext, req: Request) => O
     }
     const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
     if (!client) return res.status(400).json({ error: NO_KEY });
-    // The scripted agent under the test hooks, else Claude.
+    // The scripted agent under the test hooks, else Claude. The model and
+    // limits in the body are kept on the run, where the agent reads them.
     const agent = scriptedAgentIfSet() ?? claudeAgent(client);
     return sendCommand(req, res, (db, ctx) => mapOutcome(start(db, ctx, req), (run) => agentRunPreview(db, run)),
       (preview) => {

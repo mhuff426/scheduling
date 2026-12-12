@@ -12,6 +12,9 @@ import type { Block } from '../../../shared/blocks.js';
 import { scheduleCapacity } from '../../../shared/capacity.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
+import {
+  AGENT_LIMITS, AGENT_MODELS, DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL, parseAgentSettings, type AgentSettings,
+} from '../../../shared/agentSettings.js';
 import type { AgentRunPreview, ApiKeyStatus, AppState, AwayTime, Schedule, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 
@@ -53,6 +56,9 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   const [acknowledged, setAcknowledged] = useState(false);
   // Run agent pass (Build or Rebuild): offered once a key is set.
   const [agentPass, setAgentPass] = useState(false);
+  // Its model and limits: the app defaults every time the modal opens.
+  const [agentSettings, setAgentSettings] = useState<AgentSettings>({ model: DEFAULT_AGENT_MODEL, limits: { ...DEFAULT_AGENT_LIMITS } });
+  const agentSettingsCheck = parseAgentSettings(agentSettings);
   const [keyStatus, setKeyStatus] = useState<ApiKeyStatus | null>(null);
   useEffect(() => {
     api.anthropicKeyStatus().then(setKeyStatus).catch(() => setKeyStatus({ state: 'none' }));
@@ -74,7 +80,8 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   const step = STEPS[stepIdx];
   const problem = stepProblem(step.id, draft, db)
     ?? (step.id === 'confirm' && discards && discardsAnything(discards) && !acknowledged
-      ? 'Tick "I understand" to run the rebuild.' : null);
+      ? 'Tick "I understand" to run the rebuild.' : null)
+    ?? (step.id === 'confirm' && agentPass && !agentSettingsCheck.ok ? agentSettingsCheck.message : null);
   const update = (patch: Partial<BuildDraft>) => setDraft((d) => ({ ...d, ...patch }));
   const change = ({ draft: next, removed }: DraftChange) => {
     setDraft(next);
@@ -95,9 +102,9 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
       try {
         if (rebuild) {
           const body = rebuildRequest(draft, db, version!, acknowledged);
-          if (agentPass) started = await api.startRebuildAgentPass(rebuild.id, body);
+          if (agentPass) started = await api.startRebuildAgentPass(rebuild.id, { ...body, ...agentSettings });
           else await api.rebuildSchedule(rebuild.id, body);
-        } else if (agentPass) started = await api.startAgentPass(buildRequest(draft, db));
+        } else if (agentPass) started = await api.startAgentPass({ ...buildRequest(draft, db), ...agentSettings });
         else await api.createSchedule(buildRequest(draft, db));
       } catch (e) {
         setRunError((e as Error).message);
@@ -138,7 +145,10 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
           />
           {notice && <p className="build-notice" role="status">{notice}</p>}
           {step.id === 'confirm' && (
-            <AgentPassOption keyStatus={keyStatus} checked={agentPass} onChange={setAgentPass} />
+            <AgentPassOption
+              keyStatus={keyStatus} checked={agentPass} onChange={setAgentPass}
+              settings={agentSettings} onSettings={setAgentSettings}
+            />
           )}
         </div>
 
@@ -171,8 +181,9 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
 }
 
 // Run agent pass: greyed out until an Anthropic API key is set.
-function AgentPassOption({ keyStatus, checked, onChange }: {
+function AgentPassOption({ keyStatus, checked, onChange, settings, onSettings }: {
   keyStatus: ApiKeyStatus | null; checked: boolean; onChange: (v: boolean) => void;
+  settings: AgentSettings; onSettings: (s: AgentSettings) => void;
 }) {
   const hasKey = keyStatus?.state === 'set';
   return (
@@ -186,6 +197,32 @@ function AgentPassOption({ keyStatus, checked, onChange }: {
           ? 'Set an Anthropic API key on the Admin screen'
           : 'After the generator builds its draft, an AI agent moves assignments to honour more preferences. You preview both and choose which to save.'}
       </div>
+      {checked && hasKey && (
+        <div className="agent-pass-settings">
+          <label>
+            Model
+            <select
+              data-testid="agent-model" value={settings.model}
+              onChange={(e) => onSettings({ ...settings, model: e.target.value as AgentSettings['model'] })}
+            >
+              {AGENT_MODELS.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+            </select>
+          </label>
+          {(Object.keys(AGENT_LIMITS) as (keyof AgentSettings['limits'])[]).map((key) => {
+            const { label, min, max } = AGENT_LIMITS[key];
+            return (
+              <label key={key}>
+                {label} <span className="muted small">({min}–{max})</span>
+                <input
+                  type="number" min={min} max={max} step={1} inputMode="numeric" className="inline-num" data-testid={`agent-limit-${key}`}
+                  value={Number.isNaN(settings.limits[key]) ? '' : settings.limits[key]}
+                  onChange={(e) => onSettings({ ...settings, limits: { ...settings.limits, [key]: e.target.value === '' ? NaN : Number(e.target.value) } })}
+                />
+              </label>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
