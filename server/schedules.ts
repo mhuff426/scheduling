@@ -21,6 +21,7 @@ import { notifySettlementChanges } from './notifications.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorDraft.js';
 import { agentRunFor, RUN_PENDING } from './agentRuns.js';
+import { dropScheduleLogs } from './agentRunLog.js';
 import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
   SeatHolder,
@@ -405,5 +406,6 @@ export function deleteSchedule(db: Db, { actor }: CommandContext, { id }: { id: 
   const idx = db.schedules.findIndex((s) => s.id === id);
   if (idx === -1) return refuse('not_found', 'Schedule not found.');
   db.schedules.splice(idx, 1);
+  dropScheduleLogs(db, id);
   return ok({ ok: true });
 }

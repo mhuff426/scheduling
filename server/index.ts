@@ -34,6 +34,7 @@ import {
   agentRunPreview, agentRunPreviews, discardAgentRun, failInterruptedRuns, saveAgentVersion, saveGeneratorDraft, startAgentPass, startRebuildAgentPass,
 } from './agentPass.js';
 import { runAgentPass, type AgentRunnerDeps } from './agentRunner.js';
+import { agentRunLogs } from './agentRunLog.js';
 import { scriptedAgentIfSet, useScriptedAgent, type AgentScript } from './scriptedAgent.js';
 import { claudeAgent } from './claudeAgent.js';
 import { requireCan } from './outcome.js';
@@ -486,6 +487,17 @@ app.get('/api/agent-runs', handle(async (req, res) => {
   const db = await readState();
   const actor = findActor(db.users, sessionUserId(req));
   const o = actor.ok ? agentRunPreviews(db, { actor: actor.value, today: todayYmd() }) : actor;
+  const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
+  res.status(status).json(body);
+}));
+
+// The run logs (#128): every log, or with ?scheduleId= a schedule's own and
+// its block's unsaved runs'. Schedule builders only; employees get 403.
+app.get('/api/agent-run-logs', handle(async (req, res) => {
+  const db = await readState();
+  const actor = findActor(db.users, sessionUserId(req));
+  const scheduleId = typeof req.query.scheduleId === 'string' ? req.query.scheduleId : undefined;
+  const o = actor.ok ? agentRunLogs(db, { actor: actor.value, today: todayYmd() }, { scheduleId }) : actor;
   const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
   res.status(status).json(body);
 }));

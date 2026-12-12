@@ -340,6 +340,10 @@ export interface Db {
   // schedule block (#123). Never sent to employees. Absent only on data
   // predating the field: loading fills it in.
   agentRuns?: AgentRun[];
+  // Every agent pass an admin decided (#128): with the schedule it saved, or
+  // on its block when nothing was saved. Admins only, read from their own
+  // route (GET /api/agent-run-logs), never from /api/state or a tab.
+  agentRunLogs?: AgentRunLog[];
 }
 
 // ---------------------------------------------------------------------------
@@ -427,6 +431,40 @@ export interface AgentRun {
   // admin changed them for this run), and the tokens it has used so far.
   model: AgentModel;
   limits: AgentLimits;
+  tokens: TokenUsage;
+  // The run instructions the admin wrote for this run (#125), if any.
+  runInstructions?: string;
+}
+
+// How an agent pass ended: an admin saved the agent version or the generator
+// draft, or discarded it; a failed run that was discarded is logged as failed.
+export type AgentRunOutcome = 'saved agent version' | 'saved draft' | 'discarded' | 'failed';
+
+// The record of one agent pass (#128), written when an admin decides it, so
+// admins can audit what the agent did. Never sent to employees (ADR 0002).
+export interface AgentRunLog {
+  id: string;
+  runId: string;
+  // The schedule the decision saved (deleted with it), or null when nothing
+  // was saved: then the log is kept on its block (startDate).
+  scheduleId: string | null;
+  startDate: string;
+  endDate: string;
+  startedBy: string; // user id
+  startedAt: string; // ISO timestamp
+  model: AgentModel;
+  limits: AgentLimits;
+  runInstructions: string | null;
+  // Moves worded with names (the admin's view), as the preview shows them.
+  moves: AgentMove[];
+  rejected: RejectedAgentMove[];
+  // The final comparison of the agent version with the generator draft.
+  comparison: { draft: VersionMetrics; agentVersion: VersionMetrics; brokenLimits: string[] };
+  outcome: AgentRunOutcome;
+  // Why the run stopped short, if it did.
+  error: string | null;
+  decidedBy: string; // user id
+  decidedAt: string; // ISO timestamp
   tokens: TokenUsage;
 }
 

@@ -9,6 +9,7 @@ import { ok, refuse, requireCan, type CommandContext, type Outcome } from './out
 import { makeBuildDraft, makeRebuildDraft, saveDraft, type BuildInput, type RebuildInput } from './schedules.js';
 import { applySummary, summarizeSchedule } from './scheduler.js';
 import { addAgentRun, agentRunById, removeAgentRun } from './agentRuns.js';
+import { logAgentRun } from './agentRunLog.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { newId } from './db.js';
 import type { DraftContext } from './draftMoves.js';
@@ -121,22 +122,28 @@ export function saveAgentVersion(db: Db, ctx: CommandContext, input: { id: strin
   const version = structuredClone(agentVersionOf(run));
   if (!compareWithDraft(draftContextOf(db, run), version).ok) return refuse('invalid', BREAKS_LIMITS);
   applySummary(version, summarizeSchedule(db, version));
-  return saveRun(db, ctx, run, version);
+  return saveRun(db, ctx, run, version, 'saved agent version');
 }
 
 /** Save generator draft: stores the draft as Build would have, whatever the run did, and drops the run. */
 export function saveGeneratorDraft(db: Db, ctx: CommandContext, input: { id: string }): Outcome<Schedule> {
   const found = pendingRun(db, ctx, input.id);
   if (!found.ok) return found;
-  return saveRun(db, ctx, found.value, found.value.draft.schedule);
+  return saveRun(db, ctx, found.value, found.value.draft.schedule, 'saved draft');
 }
 
-/** Discard: drops the run (a running agent stops at its next turn). Nothing else changes. */
+/**
+ * Discard: drops the run (a running agent stops at its next turn) and logs it
+ * on its block, as failed if it had failed. Nothing else changes.
+ */
 export function discardAgentRun(db: Db, ctx: CommandContext, input: { id: string }): Outcome<{ id: string }> {
   const found = pendingRun(db, ctx, input.id);
   if (!found.ok) return found;
-  removeAgentRun(db, found.value.id);
-  return ok({ id: found.value.id });
+  const run = found.value;
+  const outcome = run.status === 'failed' ? 'failed' : 'discarded';
+  logAgentRun(db, run, agentRunPreview(db, run), { outcome, scheduleId: null, decidedBy: ctx.actor.id });
+  removeAgentRun(db, run.id);
+  return ok({ id: run.id });
 }
 
 function pendingRun(db: Db, { actor }: CommandContext, id: string): Outcome<AgentRun> {
@@ -146,9 +153,12 @@ function pendingRun(db: Db, { actor }: CommandContext, id: string): Outcome<Agen
   return run ? ok(run) : refuse('not_found', GONE);
 }
 
-function saveRun(db: Db, ctx: CommandContext, run: AgentRun, schedule: Schedule): Outcome<Schedule> {
+function saveRun(db: Db, ctx: CommandContext, run: AgentRun, schedule: Schedule, outcome: 'saved agent version' | 'saved draft'): Outcome<Schedule> {
+  // The comparison the admin chose on, before saving puts the schedule in the data.
+  const preview = agentRunPreview(db, run);
   const saved = saveDraft(db, ctx, { ...run.draft, schedule });
   if (!saved.ok) return saved.refusal.reason === 'stale' ? refuse('stale', STALE_AGENT_RUN) : saved;
+  logAgentRun(db, run, preview, { outcome, scheduleId: saved.value.id, decidedBy: ctx.actor.id });
   removeAgentRun(db, run.id);
   return saved;
 }
