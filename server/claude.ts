@@ -4,11 +4,77 @@
 // no key the app behaves exactly as before.
 import Anthropic from '@anthropic-ai/sdk';
 import { readApiKey, type ApiKeyStore } from './anthropicKey.js';
+import { testHooksEnabled } from './testHooks.js';
 
 export type ClaudeClient = Anthropic;
 
-/** A Claude client for `apiKey`. */
+type Env = Record<string, string | undefined>;
+
+// ---------------------------------------------------------------------------
+// The scripted stub (test hooks only)
+// ---------------------------------------------------------------------------
+
+/**
+ * What the scripted stub answers. It is a real SDK client whose `fetch`
+ * answers the way Anthropic would, so SDK errors and replies come out exactly
+ * as they would from the network, and nothing ever leaves the process.
+ */
+export interface ClaudeScript {
+  /** Every call fails the way Anthropic would for such a key. Left out, calls succeed. */
+  fail?: 'invalid-key' | 'no-credits' | 'unreachable';
+  /**
+   * Replies handed out in order, one per call, across all clients (#114's
+   * scripted agent). Each is laid over a stock reply, so give only the fields
+   * that matter. Once they run out, every call gets the stock reply.
+   */
+  replies?: Array<Partial<Anthropic.Message>>;
+}
+
+const STOCK_REPLY: Anthropic.Message = {
+  id: 'msg_scripted', type: 'message', role: 'assistant', model: 'claude-haiku-5-5',
+  content: [{ type: 'text', text: 'OK', citations: null }],
+  stop_reason: 'end_turn', stop_sequence: null,
+  usage: { input_tokens: 1, output_tokens: 1 },
+} as Anthropic.Message;
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json' } });
+
+const apiError = (status: number, type: string, message: string) =>
+  json(status, { type: 'error', error: { type, message } });
+
+function scriptedFetch(script: ClaudeScript): typeof fetch {
+  const replies = [...(script.replies ?? [])];
+  return async () => {
+    switch (script.fail) {
+      case 'unreachable': throw new TypeError('fetch failed');
+      case 'invalid-key': return apiError(401, 'authentication_error', 'invalid x-api-key');
+      case 'no-credits': return apiError(400, 'invalid_request_error',
+        'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.');
+    }
+    return json(200, { ...STOCK_REPLY, ...replies.shift() });
+  };
+}
+
+let stubFetch: typeof fetch | null = null;
+
+/**
+ * Turns the scripted stub on (or, with null, off) for every client this
+ * module hands out. Throws unless the test hooks are on, so it can't be
+ * turned on in production.
+ */
+export function useScriptedClaude(next: ClaudeScript | null, env: Env = process.env): void {
+  if (!testHooksEnabled(env)) throw new Error('The scripted Claude stub is for tests only (E2E_TESTING=1, not production).');
+  stubFetch = next ? scriptedFetch(next) : null;
+}
+
+// ---------------------------------------------------------------------------
+// Handing out clients
+// ---------------------------------------------------------------------------
+
+/** A Claude client for `apiKey`: the scripted stub when it's on, else the real thing. */
 export function claudeFor(apiKey: string): ClaudeClient {
+  if (stubFetch) return new Anthropic({ apiKey, fetch: stubFetch, maxRetries: 0, baseURL: 'https://scripted.invalid' });
   return new Anthropic({ apiKey });
 }
 
