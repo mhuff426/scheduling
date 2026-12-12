@@ -3,8 +3,9 @@
 // (migrateToVacationYears) writes, and the weight-to-standby mapping the
 // shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { includedShiftTypeRows, legacySettlementRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
+import { includedShiftTypeRows, legacySettlementRows, personColorRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
 import { extraDays, personOnSchedule, shortfall, vacationYearOf } from '../shared/settlement.js';
+import { PALETTE } from '../shared/palette.js';
 import type { PersonValues, User } from '../shared/types.js';
 
 // ---- per-day vacation years migration: no year balance changes for a New-Year-spanning schedule
@@ -125,6 +126,21 @@ import type { PersonValues, User } from '../shared/types.js';
   assert.strictEqual(scheduleVersionFromRow({ version: null }), 1);
   assert.strictEqual(scheduleVersionFromRow({ version: 1 }), 1);
   assert.strictEqual(scheduleVersionFromRow({ version: 7 }), 7);
+}
+
+// ---- person re-colour migration (#133): every existing person moves onto
+// the new palette in list order, through the pick rule, so no two share a
+// colour up to 15; it runs once, and a second run has nothing left to migrate
+{
+  // Ordered by position, with old wheel-order pastels, some shared.
+  const users = Array.from({ length: 17 }, (_, i) => ({ id: `u${i + 1}`, color: i % 2 ? '#fca5a5' : '#93c5fd' }));
+  // [colour, person] — UPDATE parameter order.
+  const rows = personColorRows(users, false);
+  assert.deepStrictEqual(rows.map(([, id]) => id), users.map((u) => u.id), 'list order');
+  assert.deepStrictEqual(rows.slice(0, 15).map(([c]) => c), [...PALETTE], 'no repeats up to 15');
+  assert.deepStrictEqual(rows.slice(15).map(([c]) => c), [PALETTE[0], PALETTE[1]], 'then the least used, in palette order');
+  assert.deepStrictEqual(personColorRows(users, true), [], 'nothing left to migrate once it has run');
+  assert.deepStrictEqual(personColorRows([], false), [], 'no people');
 }
 
 console.log('All schema tests passed.');
