@@ -336,6 +336,194 @@ export interface Db {
   awayTime: AwayTime[];
   holidays: Holiday[];
   meta: Meta;
+  // Agent passes running or waiting for an admin's choice, at most one per
+  // schedule block (#123). Never sent to employees. Absent only on data
+  // predating the field: loading fills it in.
+  agentRuns?: AgentRun[];
+  // Every agent pass an admin decided (#128): with the schedule it saved, or
+  // on its block when nothing was saved. Admins only, read from their own
+  // route (GET /api/agent-run-logs), never from /api/state or a tab.
+  agentRunLogs?: AgentRunLog[];
+}
+
+// ---------------------------------------------------------------------------
+// The agent pass (ADR 0007, GLOSSARY.md)
+// ---------------------------------------------------------------------------
+
+// A generator draft (server/generatorDraft.ts): the schedule as the generator
+// built it for a Build or Rebuild, not yet saved.
+export interface GeneratorDraft {
+  // The unsaved schedule: what saving stores. A Build's has a new id and
+  // version 1; a Rebuild's keeps the old schedule's id, one version on.
+  schedule: Schedule;
+  // The schedule a Rebuild replaces (its id and the version the draft was
+  // made from), or null for a Build.
+  replaces: { id: string; version: number } | null;
+  // Where saving moves the rotation cursor.
+  nextRotationCursor: number;
+  // A fingerprint of everything the build read (see draftFingerprint): saving
+  // is refused when the data no longer matches it.
+  fingerprint: string;
+}
+
+// A move on an unsaved draft (server/draftMoves.ts).
+export type DraftMove =
+  // Reassign a seat: from a person, or open, to another person.
+  | { kind: 'reassign'; date: string; shiftTypeId: string; from: SeatHolder; to: SeatHolder }
+  // Swap two assignments between the two people holding them.
+  | { kind: 'swap'; first: Assignment; second: Assignment };
+
+// A move the agent proposed, with its reason; a rejected one also carries
+// the blocking reason the server gave back.
+export interface AgentMove {
+  move: DraftMove;
+  reason: string;
+}
+export interface RejectedAgentMove extends AgentMove {
+  blockingReason: string;
+}
+
+// running: the agent is at work. finished: it stopped and the preview is
+// ready. failed: it stopped on an error (or a server restart): any valid
+// moves made are kept, and the generator draft can always be saved.
+export type AgentRunStatus = 'running' | 'finished' | 'failed';
+
+// The Claude models an agent pass may run on (shared/agentSettings.ts).
+export type AgentModel = 'claude-opus-5-5' | 'claude-sonnet-5-5';
+
+// What a run may spend: proposed moves, agent turns (one Claude request
+// each) and wall-clock minutes. Reaching one stops the run.
+export interface AgentLimits {
+  moves: number;
+  turns: number;
+  minutes: number;
+}
+
+// Tokens a run used, summed over its requests, as Anthropic reported them.
+// input excludes cache reads and writes, which are counted apart.
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
+// One agent pass on a schedule block, from start until an admin saves the
+// agent version or the generator draft, or discards it.
+export interface AgentRun {
+  id: string;
+  // The block, as the draft's dates: one run per block, keyed by startDate.
+  startDate: string;
+  endDate: string;
+  status: AgentRunStatus;
+  startedBy: string; // user id
+  startedAt: string; // ISO timestamp
+  draft: GeneratorDraft;
+  // The agent version so far: the draft's schedule with these assignments
+  // and open shifts (moves change nothing else).
+  assignments: Assignment[];
+  unfilled: Slot[];
+  moves: AgentMove[];
+  rejected: RejectedAgentMove[];
+  // Why the run stopped short, in words for the admin; null if it didn't.
+  error: string | null;
+  // What the run was started with (always from the app defaults unless the
+  // admin changed them for this run), and the tokens it has used so far.
+  model: AgentModel;
+  limits: AgentLimits;
+  // Run instructions as the admin wrote them, names and all ('' for none):
+  // the agent is sent them with names swapped for opaque ids. Kept on this
+  // run only, never carried into the next.
+  runInstructions?: string;
+  tokens: TokenUsage;
+}
+
+// How an agent pass ended: an admin saved the agent version or the generator
+// draft, or discarded it; a failed run that was discarded is logged as failed.
+export type AgentRunOutcome = 'saved agent version' | 'saved draft' | 'discarded' | 'failed';
+
+// The record of one agent pass (#128), written when an admin decides it, so
+// admins can audit what the agent did. Never sent to employees (ADR 0002).
+export interface AgentRunLog {
+  id: string;
+  runId: string;
+  // The schedule the decision saved (deleted with it), or null when nothing
+  // was saved: then the log is kept on its block (startDate).
+  scheduleId: string | null;
+  startDate: string;
+  endDate: string;
+  startedBy: string; // user id
+  startedAt: string; // ISO timestamp
+  model: AgentModel;
+  limits: AgentLimits;
+  runInstructions: string | null;
+  // Moves worded with names (the admin's view), as the preview shows them.
+  moves: AgentMove[];
+  rejected: RejectedAgentMove[];
+  // The final comparison of the agent version with the generator draft.
+  comparison: { draft: VersionMetrics; agentVersion: VersionMetrics; brokenLimits: string[] };
+  outcome: AgentRunOutcome;
+  // Why the run stopped short, if it did.
+  error: string | null;
+  decidedBy: string; // user id
+  decidedAt: string; // ISO timestamp
+  tokens: TokenUsage;
+}
+
+// Of some days off a person asked for, how many a version keeps them off.
+export interface DaysOffHonoured {
+  honoured: number;
+  of: number;
+}
+
+// A side of the preview: the figures the admin compares (#126), each worked
+// out from the generator's own figures (generatorFigures) and the schedule
+// summary's definitions. See versionMetrics in server/neverWorse.ts.
+export interface VersionMetrics {
+  // Days off asked for that the version keeps free of any shift, by claim
+  // strength: preferred-off days at full claim (the person's preference
+  // standing), preferred-off days past the outlier cap (demoted), and
+  // unaffordable must-off days (the strongest claim).
+  preferredOffHonoured: { full: DaysOffHonoured; demoted: DaysOffHonoured; unaffordableMustOff: DaysOffHonoured };
+  openShifts: number;
+  vacationCharges: number;
+  // The team's total uncovered shortfall (GLOSSARY.md).
+  uncoveredShortfall: number;
+  // Everyone's distance from their overnight target, in shifts, added up.
+  overnightTargetDistance: number;
+  // Days someone works a different shift type from the day before, within
+  // a stretch of consecutive worked days.
+  runSwitches: number;
+  // Fewest to most workable holidays anyone included has worked this
+  // calendar year, this block included.
+  holidaySpread: { fewest: number; most: number };
+}
+
+// What an admin sees of an agent run (GET /api/agent-runs): the run without
+// its draft's internals, both sides' figures, and whether the agent version
+// may be saved.
+export interface AgentRunPreview {
+  id: string;
+  startDate: string;
+  endDate: string;
+  status: AgentRunStatus;
+  startedBy: string;
+  startedAt: string;
+  error: string | null;
+  // The schedule a Rebuild replaces, or null for a Build.
+  replaces: string | null;
+  moves: AgentMove[];
+  rejected: RejectedAgentMove[];
+  draft: VersionMetrics;
+  agentVersion: VersionMetrics;
+  // The never-worse comparison of the agent version with the draft: which
+  // limits it breaks, in words (empty when it keeps them all).
+  brokenLimits: string[];
+  // Finished (or failed) with moves that keep every never-worse limit.
+  canSaveAgentVersion: boolean;
+  // "Couldn't match a name: '…'" for each name in the run instructions that
+  // was sent as written, not as an opaque id.
+  instructionWarnings: string[];
 }
 
 // What GET /api/state returns: the whole db plus a derived, never-persisted map.

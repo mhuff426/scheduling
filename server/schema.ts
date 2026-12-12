@@ -299,6 +299,63 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`position\` INT NOT NULL,
     INDEX \`idx_notifications_user\` (\`user_id\`)
   ) ${TABLE_SUFFIX}`,
+  // Agent passes running or waiting for an admin's choice (#123): the Db's
+  // agentRuns. agent_runs and agent_run_logs are the two exceptions to
+  // "child tables, not JSON": a run's generator draft, agent version and
+  // moves are a working copy read and written whole, never queried by field,
+  // and dropped when the admin saves or discards, so they are kept as JSON
+  // text (as are its limits and tokens). UNIQUE start_date: one run or
+  // preview per schedule block.
+  `CREATE TABLE IF NOT EXISTS \`agent_runs\` (
+    \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`start_date\` CHAR(10) NOT NULL,
+    \`end_date\` CHAR(10) NOT NULL,
+    \`status\` VARCHAR(16) NOT NULL,
+    \`started_by\` VARCHAR(64) NOT NULL,
+    \`started_at\` VARCHAR(32) NOT NULL,
+    \`draft\` LONGTEXT NOT NULL,
+    \`assignments\` LONGTEXT NOT NULL,
+    \`unfilled\` LONGTEXT NOT NULL,
+    \`moves\` LONGTEXT NOT NULL,
+    \`rejected\` LONGTEXT NOT NULL,
+    \`error\` TEXT NULL,
+    \`model\` VARCHAR(64) NOT NULL,
+    \`limits\` TEXT NOT NULL,
+    \`run_instructions\` TEXT NULL,
+    \`tokens\` TEXT NOT NULL,
+    \`position\` INT NOT NULL,
+    UNIQUE KEY \`uq_agent_runs_block\` (\`start_date\`)
+  ) ${TABLE_SUFFIX}`,
+  // Agent pass run logs (#128): the Db's agentRunLogs. The other exception
+  // to "child tables, not JSON" (see agent_runs): the moves, rejected moves
+  // and comparison are JSON text, an audit record read whole, never queried
+  // by field. schedule_id is the schedule the decision
+  // saved (null when discarded or failed: the log stays on its block,
+  // start_date); no FK (no cross-collection FKs), so deleteSchedule drops a
+  // schedule's logs itself.
+  `CREATE TABLE IF NOT EXISTS \`agent_run_logs\` (
+    \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`run_id\` VARCHAR(64) NOT NULL,
+    \`schedule_id\` VARCHAR(64) NULL,
+    \`start_date\` CHAR(10) NOT NULL,
+    \`end_date\` CHAR(10) NOT NULL,
+    \`started_by\` VARCHAR(64) NOT NULL,
+    \`started_at\` VARCHAR(32) NOT NULL,
+    \`model\` VARCHAR(64) NOT NULL,
+    \`limits\` TEXT NOT NULL,
+    \`run_instructions\` TEXT NULL,
+    \`moves\` LONGTEXT NOT NULL,
+    \`rejected\` LONGTEXT NOT NULL,
+    \`comparison\` TEXT NOT NULL,
+    \`outcome\` VARCHAR(32) NOT NULL,
+    \`error\` TEXT NULL,
+    \`decided_by\` VARCHAR(64) NOT NULL,
+    \`decided_at\` VARCHAR(32) NOT NULL,
+    \`tokens\` TEXT NOT NULL,
+    \`position\` INT NOT NULL,
+    INDEX \`idx_agent_run_logs_schedule\` (\`schedule_id\`),
+    INDEX \`idx_agent_run_logs_block\` (\`start_date\`)
+  ) ${TABLE_SUFFIX}`,
   // IMPORTANT: user_credentials and sessions are deliberately OUTSIDE the Db
   // collection-replace machinery and have NO FK to users. The users collection
   // is rewritten (DELETE+re-INSERT, same ids) on every roster edit, and a

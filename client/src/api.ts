@@ -1,4 +1,4 @@
-import type { PreferenceNoteReview, Slot } from '../../shared/types.js';
+import type { AgentRunLog, AgentRunPreview, PreferenceNoteReview, Slot } from '../../shared/types.js';
 import { noteVersion } from './versions';
 import { withConfirmedWarnings } from './confirmWarnings';
 
@@ -93,6 +93,17 @@ export const api = {
         `&date=${encodeURIComponent(slot.date)}&shiftTypeId=${encodeURIComponent(slot.shiftTypeId)}`
     ),
   deleteSchedule: (id: string) => request('DELETE', `/api/schedules/${id}`),
+  // The agent pass (ADR 0007): start a run on a Build or a Rebuild, poll the runs, then
+  // save the agent version or the generator draft, or discard.
+  startAgentPass: (body: any): Promise<AgentRunPreview> => request('POST', '/api/agent-runs', body),
+  startRebuildAgentPass: (id: string, body: any): Promise<AgentRunPreview> => request('POST', `/api/schedules/${id}/agent-runs`, body),
+  agentRuns: (): Promise<AgentRunPreview[]> => request('GET', '/api/agent-runs'),
+  saveAgentVersion: (id: string) => request('POST', `/api/agent-runs/${id}/save-agent-version`, {}),
+  saveGeneratorDraft: (id: string) => request('POST', `/api/agent-runs/${id}/save-draft`, {}),
+  discardAgentRun: (id: string) => request('DELETE', `/api/agent-runs/${id}`),
+  // Every log; a schedule's (with its block's unsaved runs'); or a block's unsaved runs' only.
+  agentRunLogs: (of: { scheduleId?: string; startDate?: string } = {}): Promise<AgentRunLog[]> =>
+    request('GET', `/api/agent-run-logs?${new URLSearchParams(of as Record<string, string>)}`),
   // The Anthropic API key: write-only, so each call returns only its status.
   anthropicKeyStatus: () => request('GET', '/api/anthropic-key'),
   saveAnthropicKey: (key: string) => request('PUT', '/api/anthropic-key', { key }),

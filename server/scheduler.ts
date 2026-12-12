@@ -488,23 +488,138 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft): ScheduleSumm
   return { counts, warnings, overnightShares };
 }
 
+// The block a build is for, as generateSchedule and generatorFigures take it.
+export interface GeneratorBlock {
+  startDate: string; endDate: string; userIds?: string[]; shiftTypeIds?: string[];
+  personValues?: Record<string, PersonValues>; contractorShifts?: ContractorShift[];
+}
+
+// The generator's own figures for a block, worked out before it fills any
+// seat: who it schedules and what each person owes and asked for. The
+// generator steers by these; the agent-pass preview (and the agent, #124)
+// reuse them rather than re-deriving them (ADR 0007). Keyed by user id;
+// claim and unaffordable keys are `userId|date`. Plain data: nothing in it
+// changes as seats are filled.
+export interface GeneratorFigures {
+  // Included people as the schedule sees them (personOnSchedule).
+  people: User[];
+  // The seats the generator fills: the block's slots less contractor shifts.
+  seats: Slot[];
+  // Required shifts, already capped at the shift maximum.
+  required: Record<string, number>;
+  // Must-off days in the block, per person.
+  mustOffDates: Record<string, string[]>;
+  // Year balances (floored at 0) before this block, per person per vacation year.
+  balances: Record<string, Record<number, number>>;
+  // Must-off days the person's balance can't cover, keyed `userId|date`.
+  unaffordable: Set<string>;
+  // Preferred-off asks per person in the block and their median (stored on
+  // the schedule as preferenceStats).
+  stats: PreferenceStats;
+  // How many of each over-asker's preferred-off days keep full claim (the outlier cap).
+  caps: Record<string, number>;
+  // Preference standing as of the block's start.
+  standings: Record<string, number>;
+  // Claim strength per `userId|date`: the person's standing for a
+  // preferred-off day, DEMOTED_CLAIM past the outlier cap, STRONG_CLAIM for
+  // an unaffordable must-off day.
+  claims: Map<string, number>;
+  // Overnight targets.
+  overnightTargets: Record<string, number>;
+  // Workable holidays in the block's calendar year (and any cross-year tail).
+  holidayDates: Set<string>;
+  // Workable holidays each person worked in earlier blocks this calendar year.
+  holidaysBefore: Record<string, number>;
+  // settings.holidaysRequiredPerYear.
+  holidaysRequired: number;
+}
+
+export function generatorFigures(
+  db: Db, { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts = [] }: GeneratorBlock
+): GeneratorFigures {
+  // Each person as this schedule sees them: required shifts and shift maximum
+  // are the schedule's, so every read (what they need, eligibility, charges)
+  // uses them.
+  const people = includedUsers(db, { userIds }).map((u) => personOnSchedule({ personValues }, u));
+  const shiftById = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
+  // Contractor shifts are left alone: the generator fills only the other seats.
+  const seats = withoutContractorShifts(scheduleSlots(db, { startDate, endDate, shiftTypeIds }), contractorShifts);
+  // Each person's overnight target, worked out once per build from their
+  // overnight preference and the seats being filled.
+  const targets = overnightTargetsFor(people, seats, shiftById);
+
+  // Affordability check, per vacation year: when someone's must-off days in
+  // this block falling in one vacation year outnumber that year's balance,
+  // ALL their must-offs in THAT year are unaffordable: strong claims, honored
+  // when possible, schedulable over when coverage requires it. Must-offs in a
+  // year they can afford stay protected.
+  // Holiday fairness counts per calendar year; vacation per vacation year.
+  const blockYear = Number(startDate.slice(0, 4));
+  const blockYears = vacationYearsOf({ startDate, endDate });
+  // Year balances (floored) before this block. Unlike holiday seeding and
+  // standing, these count every saved schedule: a balance belongs to the
+  // vacation year, so charges a later block (built first) already made count
+  // here too.
+  const balances: Record<string, Record<number, number>> = Object.fromEntries(
+    people.map((u) => [u.id, Object.fromEntries(blockYears.map((y) => [y, Math.max(0, yearBalance(db, u, y).balance)]))])
+  );
+  const range = { startDate, endDate, userIds };
+  const mustOffDates: Record<string, string[]> = Object.fromEntries(
+    people.map((u) => [u.id, mustOffInRange(db, u.id, range).map((t) => t.date)])
+  );
+  const unaffordable = new Set<string>();
+  for (const u of people) {
+    for (const d of unaffordableMustOffDays(mustOffDates[u.id], { startDate, endDate }, (y) => balances[u.id][y] ?? 0))
+      unaffordable.add(`${u.id}|${d}`);
+  }
+
+  // Preference claims: outlier caps for this block plus standing earned in
+  // earlier blocks. db.schedules holds every other saved schedule, later
+  // blocks built first included, so standing is limited to earlier blocks.
+  const { stats, caps } = computeCaps(db, range);
+  const standings = preferenceStandings(db, startDate);
+  const claims = preferenceClaims(db, range, caps, standings);
+  for (const key of unaffordable) claims.set(key, STRONG_CLAIM);
+
+  // Required shifts are the one measure of "needs shifts": the generator works
+  // to give everyone theirs, and settlement charges vacation only for a shortfall
+  // that's left at the end. Already capped at the shift maximum (the cap is
+  // hard, the requirement is a goal); must-off days never lower it.
+  const required: Record<string, number> = Object.fromEntries(people.map((u) => [u.id, requiredShifts(u)]));
+
+  // Holiday fairness (soft): only WORKABLE holidays are schedulable/counted,
+  // seeded from earlier blocks (ones that end before this block starts) in
+  // this calendar year. A later block built first doesn't count. Resolve
+  // workable holidays across the whole block year (so earlier-block seeding
+  // sees them) plus any cross-year tail of this run.
+  const holYearEnd = endDate > `${blockYear}-12-31` ? endDate : `${blockYear}-12-31`;
+  const holidayDates = new Set(
+    holidayDatesInRange((db.holidays || []).filter((h) => h.workable), `${blockYear}-01-01`, holYearEnd).map((o) => o.date)
+  );
+  const holidaysBefore: Record<string, number> = Object.fromEntries(people.map((u) => [u.id, 0]));
+  for (const s of earlierBlocks(db.schedules || [], startDate)) {
+    if (!s.startDate.startsWith(String(blockYear))) continue;
+    for (const a of s.assignments || []) {
+      if (holidayDates.has(a.date) && a.userId in holidaysBefore) holidaysBefore[a.userId]++;
+    }
+  }
+
+  return {
+    people, seats, required, mustOffDates, balances, unaffordable, stats, caps, standings, claims,
+    overnightTargets: targets, holidayDates, holidaysBefore,
+    holidaysRequired: Math.max(0, Number(db.settings.holidaysRequiredPerYear) || 0),
+  };
+}
+
 // `personValues` are the schedule's required shifts and shift maximum per
 // person (ADR 0006); left out, everyone's usual values are used.
-export function generateSchedule(
-  db: Db,
-  { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts = [] }: {
-    startDate: string; endDate: string; userIds?: string[]; shiftTypeIds?: string[];
-    personValues?: Record<string, PersonValues>; contractorShifts?: ContractorShift[];
-  }
-) {
-  // Each person as this schedule sees them: required shifts and shift maximum
-  // are the schedule's, so every read below (what they need, eligibility, charges)
-  // uses them.
-  const employees = includedUsers(db, { userIds }).map((u) => personOnSchedule({ personValues }, u));
+export function generateSchedule(db: Db, block: GeneratorBlock) {
+  const { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts = [] } = block;
+  const figures = generatorFigures(db, block);
+  const employees = figures.people;
   const shiftById = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
   const shiftTypes = includedShiftTypes(db, { shiftTypeIds });
-  // Contractor shifts are left alone: the generator fills only the other seats.
-  const slots = withoutContractorShifts(scheduleSlots(db, { startDate, endDate, shiftTypeIds }), contractorShifts);
+  const slots = figures.seats;
 
   // Slots are processed one day at a time; the order *within* each day is
   // decided per-day, by run urgency, just before that day is filled (see the
@@ -516,74 +631,28 @@ export function generateSchedule(
     slotsByDate.get(slot.date).push(slot);
   }
   const typeIndex: Record<string, number> = Object.fromEntries(shiftTypes.map((s, i) => [s.id, i]));
-  // Each person's overnight target, worked out once per build from their
-  // overnight preference and the seats being filled.
-  const overnightTarget = gmap<number>(Object.entries(overnightTargetsFor(employees, slots, shiftById)));
+  const overnightTarget = gmap<number>(Object.entries(figures.overnightTargets));
 
-  // Affordability check, per vacation year: when someone's must-off days in
-  // this block falling in one vacation year outnumber that year's balance,
-  // ALL their must-offs in THAT year are unaffordable: strong claims, honored
-  // when possible, schedulable over when coverage requires it. Must-offs in a
-  // year they can afford stay protected.
-  // Holiday fairness counts per calendar year; vacation per vacation year.
-  const blockYear = Number(startDate.slice(0, 4));
-  const blockYears = vacationYearsOf({ startDate, endDate });
-  // Year balances (floored) before this block, per person per vacation year.
-  // Unlike holiday seeding and standing, these count every saved schedule: a
-  // balance belongs to the vacation year, so charges a later block (built
-  // first) already made count here too.
-  const balances = gmap<Map<number, number>>(
-    employees.map((u) => [u.id, new Map(blockYears.map((y) => [y, Math.max(0, yearBalance(db, u, y).balance)]))])
-  );
-  const yearBalanceOf = (uid: string) => (year: number) => balances.get(uid).get(year) ?? 0;
+  const yearBalanceOf = (uid: string) => (year: number) => figures.balances[uid]?.[year] ?? 0;
   const range = { startDate, endDate, userIds };
-  const mustOffDates = gmap<string[]>(employees.map((u) => [u.id, mustOffInRange(db, u.id, range).map((t) => t.date)]));
-  // Unaffordable must-off days, keyed `userId|date`.
-  const unaffordable = new Set<string>();
-  for (const u of employees) {
-    for (const d of unaffordableMustOffDays(mustOffDates.get(u.id), { startDate, endDate }, yearBalanceOf(u.id)))
-      unaffordable.add(`${u.id}|${d}`);
-  }
+  const mustOffDates = gmap<string[]>(Object.entries(figures.mustOffDates));
+  const unaffordable = figures.unaffordable;
 
   const mustOffKeys = new Set(
     db.timeOff.filter((t) => t.type === 'vacation').map((t) => `${t.userId}|${t.date}`)
   );
 
-  // Preference claims: outlier caps for this block plus standing earned in
-  // earlier blocks. db.schedules holds every other saved schedule, later
-  // blocks built first included, so standing is limited to earlier blocks.
-  const { stats, caps } = computeCaps(db, range);
-  const standings = preferenceStandings(db, startDate);
-  const claims = preferenceClaims(db, range, caps, standings);
-  for (const key of unaffordable) claims.set(key, STRONG_CLAIM);
+  const { stats, standings, claims } = figures;
   const claimOf = (userId: string, date: string) => claims.get(`${userId}|${date}`) ?? 0;
+  const required = gmap<number>(Object.entries(figures.required));
 
-  // Required shifts are the one measure of "needs shifts": the generator works
-  // to give everyone theirs, and settlement charges vacation only for a shortfall
-  // that's left at the end. Already capped at the shift maximum (the cap is
-  // hard, the requirement is a goal); must-off days never lower it.
-  const required = gmap<number>(employees.map((u) => [u.id, requiredShifts(u)]));
-
-  // Holiday fairness (soft): only WORKABLE holidays are schedulable/counted.
-  // `holWorked` is a live counter — seeded from earlier blocks (ones that end
-  // before this block starts) in this calendar year, then kept current by
+  // Holiday fairness (soft): `holWorked` is a live counter, seeded from
+  // earlier blocks (figures.holidaysBefore), then kept current by
   // give()/take() so the second holiday in a run goes to someone who hasn't
-  // worked one yet. A later block built first doesn't count.
-  // Resolve workable holidays across the whole block year (so earlier-block
-  // seeding sees them) plus any cross-year tail of this run.
-  const holYearEnd = endDate > `${blockYear}-12-31` ? endDate : `${blockYear}-12-31`;
-  const holidayDates = new Set(
-    holidayDatesInRange((db.holidays || []).filter((h) => h.workable), `${blockYear}-01-01`, holYearEnd).map((o) => o.date)
-  );
-  const reqHolidays = Math.max(0, Number(db.settings.holidaysRequiredPerYear) || 0);
-  const holWorked = gmap<number>(employees.map((u) => [u.id, 0]));
-  for (const s of earlierBlocks(db.schedules || [], startDate)) {
-    if (!s.startDate.startsWith(String(blockYear))) continue;
-    for (const a of s.assignments || []) {
-      if (holidayDates.has(a.date) && holWorked.has(a.userId))
-        holWorked.set(a.userId, holWorked.get(a.userId) + 1);
-    }
-  }
+  // worked one yet.
+  const { holidayDates } = figures;
+  const reqHolidays = figures.holidaysRequired;
+  const holWorked = gmap<number>(Object.entries(figures.holidaysBefore));
 
   const countingShifts = gmap<number>(employees.map((u) => [u.id, 0])); // per person
   const overnights = gmap<number>(employees.map((u) => [u.id, 0])); // overnight counting shifts held

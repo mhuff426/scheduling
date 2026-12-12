@@ -133,6 +133,10 @@ const EMPLOYEE_VIEWS: { [K in CollectionKey]: CollectionView<K> } = {
   awayTime: ownAwayTimeWithoutMemo,
   holidays: whole,
   meta: whole,
+  // Agent runs are for schedule builders only (GET /api/agent-runs).
+  agentRuns: () => [],
+  // Run logs are for schedule builders only (GET /api/agent-run-logs, #128).
+  agentRunLogs: () => [],
 };
 
 // Admins see every collection whole: the "see everyone's records" capability.
@@ -171,9 +175,12 @@ export function project(db: Db, viewerId: string | null, request: ReadRequest): 
   const ctx: ViewContext = { viewer, db };
 
   switch (request.kind) {
-    case 'state':
+    case 'state': {
       if (!seesEveryonesRecords(viewer)) return { refused: 'forbidden' };
-      return { state: { ...db, preferenceStandings: preferenceStandings(db) } };
+      // Run logs grow with every agent pass: read from their own route (#128).
+      const { agentRunLogs: _logs, ...rest } = db;
+      return { state: { ...rest, preferenceStandings: preferenceStandings(db) } };
+    }
 
     case 'tab': {
       if (!isTab(request.tab)) return { refused: 'not_found' };
