@@ -3,7 +3,7 @@
 // and it becomes Passed or Flagged with a reason. Here the screener is a stub
 // (a function from note text to verdict), so nothing needs a network or a key.
 import assert from 'assert';
-import { screenNote, type Screener, type ScreeningDeps, type Verdict } from './preferenceScreening.js';
+import { screenNote, screenUnscreenedNotes, type Screener, type ScreeningDeps, type Verdict } from './preferenceScreening.js';
 import { editPerson } from './people.js';
 import type { Db, User } from '../shared/types.js';
 
@@ -131,6 +131,30 @@ for (const [flag, text, reason] of [
   let calls = 0;
   assert.strictEqual(await screenNote(depsFor(db, async () => { calls++; return { status: 'passed' }; }), 'bea'), 'nothing-to-screen');
   assert.strictEqual(calls, 0);
+}
+
+// ---- "screen every unscreened note" screens exactly the unscreened notes ----
+{
+  const db = mkDb();
+  db.users.find((u) => u.id === 'ada')!.preferenceNote = { text: 'Already fine.', status: 'passed' };
+  db.users.find((u) => u.id === 'cy')!.preferenceNote = { text: 'Weekends off.', status: 'unscreened' };
+  db.users.push(mkUser('dee', 'Dee', ['role-employee'], {
+    preferenceNote: { text: 'No nights.', status: 'flagged', flag: 'rules-out', reason: 'Rules out nights.' },
+  }));
+  db.users.push(mkUser('eve', 'Eve', ['role-employee']));
+  const seen: string[] = [];
+  const results = await screenUnscreenedNotes(depsFor(db, async (text) => { seen.push(text); return { status: 'passed' }; }));
+  assert.deepStrictEqual(seen.sort(), ['Mornings, please.', 'Weekends off.']);
+  assert.deepStrictEqual(results, { bea: 'passed', cy: 'passed' });
+  assert.deepStrictEqual(db.users.map((u) => u.preferenceNote?.status),
+    ['passed', 'passed', 'passed', 'flagged', undefined], 'screened notes are left as they were');
+}
+
+// ---- with no key, screening every unscreened note leaves them all unscreened ----
+{
+  const db = mkDb();
+  assert.deepStrictEqual(await screenUnscreenedNotes(depsFor(db, null)), { bea: 'unscreened' });
+  assert.strictEqual(bea(db).preferenceNote?.status, 'unscreened');
 }
 
 console.log('preferenceScreening.test.ts: all passed');

@@ -42,17 +42,38 @@ export type ScreeningResult = 'passed' | 'flagged' | 'unscreened' | 'stale' | 'n
 export async function screenNote(deps: ScreeningDeps, userId: string): Promise<ScreeningResult> {
   const note = (await deps.read()).users.find((u) => u.id === userId)?.preferenceNote;
   if (!note || note.status !== 'unscreened') return 'nothing-to-screen';
+  return screenText(deps, await deps.screener(), userId, note.text);
+}
+
+/**
+ * Screens every note that is Not yet screened, one at a time, and leaves the
+ * rest as they are. The agent pass (#114) calls this before it starts.
+ * Returns how each went, by the writer's id.
+ */
+export async function screenUnscreenedNotes(deps: ScreeningDeps): Promise<Record<string, ScreeningResult>> {
+  const unscreened = (await deps.read()).users
+    .filter((u) => u.preferenceNote?.status === 'unscreened')
+    .map((u) => ({ userId: u.id, text: u.preferenceNote!.text }));
+  if (!unscreened.length) return {};
   const screener = await deps.screener();
+  const results: Record<string, ScreeningResult> = {};
+  for (const { userId, text } of unscreened) results[userId] = await screenText(deps, screener, userId, text);
+  return results;
+}
+
+async function screenText(
+  deps: ScreeningDeps, screener: Screener | null, userId: string, text: string
+): Promise<ScreeningResult> {
   if (!screener) return 'unscreened';
   let verdict: Verdict;
   try {
-    verdict = await screener(note.text);
+    verdict = await screener(text);
   } catch (err) {
     // Only the kind of failure: an SDK error's message may carry request details.
     console.error(`[screening] ${userId}'s note stays unscreened: ${err instanceof Error ? err.name : typeof err}`);
     return 'unscreened';
   }
-  return deps.mutate((db) => recordVerdict(db, userId, note.text, verdict));
+  return deps.mutate((db) => recordVerdict(db, userId, text, verdict));
 }
 
 // Writes `verdict` onto `userId`'s note, but only if it is still `text` and
