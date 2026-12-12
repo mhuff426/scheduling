@@ -229,6 +229,8 @@ export async function resetDbForTests(seed: Db): Promise<void> {
     // Clear auth state and re-seed credential rows (unregistered) for deterministic e2e resets.
     await conn.query('DELETE FROM `sessions`');
     await conn.query('DELETE FROM `user_credentials`');
+    // No Anthropic API key after a reset: e2e starts from "no key set".
+    await conn.query('DELETE FROM `app_secrets`');
     if (normalized.users.length) {
       const rows = normalized.users.map((u) => [u.id, 0]);
       await conn.query('INSERT IGNORE INTO `user_credentials` (`user_id`, `registered`) VALUES ?', [rows]);
