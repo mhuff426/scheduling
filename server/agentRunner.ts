@@ -11,7 +11,8 @@ import type { Mutate } from './outcome.js';
 import { applyDraftMove, type DraftContext, type DraftVersion } from './draftMoves.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { agentRunById } from './agentRuns.js';
-import { agentVersionOf, draftContextOf, recordAgentProgress, type AgentProgress } from './agentPass.js';
+import { agentVersionOf, draftContextOf, instructionNames, recordAgentProgress, type AgentProgress } from './agentPass.js';
+import { mayReachAgent } from '../shared/preferenceNote.js';
 import {
   AgentStopped, type AgentComparison, type AgentSession, type AgentToolCall, type AgentToolResult, type SchedulingAgent,
 } from './agent.js';
@@ -22,6 +23,12 @@ import type { AgentMove, AgentRun, Db, DraftMove, RejectedAgentMove, TokenUsage 
 export interface AgentRunnerDeps {
   read: () => Promise<Db>;
   mutate: Mutate;
+  /**
+   * Screens every unscreened preference note (screenUnscreenedNotes) before
+   * the agent is briefed, so notes written since their last chance get one.
+   * A failure only means those notes stay unscreened and aren't sent.
+   */
+  screenNotes?: () => Promise<unknown>;
 }
 
 const UNEXPECTED = 'The agent pass stopped on an unexpected error. The generator draft can still be saved.';
@@ -29,6 +36,10 @@ const UNEXPECTED = 'The agent pass stopped on an unexpected error. The generator
 /** Runs `agent` on run `runId` until it stops, recording what it did. Never throws. */
 export async function runAgentPass(deps: AgentRunnerDeps, runId: string, agent: SchedulingAgent): Promise<void> {
   try {
+    if (deps.screenNotes) {
+      await deps.screenNotes().catch((err) =>
+        console.error(`[agent pass] screening before run ${runId} failed: ${err instanceof Error ? err.name : typeof err}`));
+    }
     const db = await deps.read();
     const run = agentRunById(db, runId);
     if (!run || run.status !== 'running') return;
@@ -74,9 +85,15 @@ class Session implements AgentSession {
     this.moves = [...run.moves];
     this.rejected = [...run.rejected];
     this.tokens = { ...run.tokens };
+    const figures = agentFigures(this.named);
+    const onSchedule = new Set(figures.people.map((p) => p.id));
     this.brief = {
-      draft: run.draft.schedule, figures: agentFigures(this.named), ids: this.ids,
+      draft: run.draft.schedule, figures, ids: this.ids,
       model: run.model, limits: run.limits,
+      notes: db.users
+        .filter((u) => onSchedule.has(u.id) && mayReachAgent(u.preferenceNote))
+        .map((u) => ({ userId: u.id, text: u.preferenceNote!.text })),
+      instructions: instructionNames(db, run.instructions ?? '', (id) => this.ids.of(id)).text,
     };
   }
 

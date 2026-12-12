@@ -7,6 +7,7 @@ import Anthropic from '@anthropic-ai/sdk';
 import { claudeAgent } from './claudeAgent.js';
 import { runAgentPass, type AgentRunnerDeps } from './agentRunner.js';
 import { agentRunPreview, startAgentPass } from './agentPass.js';
+import { screenUnscreenedNotes } from './preferenceScreening.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
 import type { AgentLimits, AgentRun, Db, ShiftType, User } from '../shared/types.js';
@@ -42,11 +43,11 @@ function value<T>(o: Outcome<T>): T {
 }
 const memory = (db: Db): AgentRunnerDeps => ({ read: async () => structuredClone(db), mutate: async (fn) => fn(db) });
 
-function started(limits?: Partial<AgentLimits>) {
-  const db = mkDb();
+function started(limits?: Partial<AgentLimits>, { db = mkDb(), instructions }: { db?: Db; instructions?: string } = {}) {
   const people = db.users.filter((u) => u.id !== 'u-admin').map((u) => ({ userId: u.id, ...usualValues(u) }));
   const run = value(startAgentPass(db, as(db, 'u-admin'), {
     blockIndex: 1, shiftTypeIds: ['day'], people, ...(limits ? { limits: { moves: 300, turns: 40, minutes: 15, ...limits } } : {}),
+    ...(instructions !== undefined ? { instructions } : {}),
   }));
   return { db, run };
 }
@@ -57,6 +58,8 @@ const runOf = (db: Db): AgentRun => db.agentRuns![0];
 type Body = Anthropic.Beta.MessageCreateParams & { messages: Anthropic.Beta.BetaMessageParam[] };
 interface Brief {
   people: { id: string }[];
+  notes: { person: string; note: string }[];
+  runInstructions: string;
   draft: { assignments: { date: string; shiftTypeId: string; person: string }[]; openShifts: unknown[] };
 }
 type Reply = Partial<Anthropic.Message> | { status: number; error: { type: string; message: string } };
@@ -145,6 +148,9 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   assert.strictEqual(body.model, 'claude-sonnet-5-5');
   const system = JSON.stringify(body.system);
   assert.ok(system.includes('agent pass') && system.includes('never-worse'), 'the skill is the system prompt');
+  assert.ok(/Honour preference notes where you can, never as guarantees/.test(system), 'goal 8: notes');
+  assert.ok(/1\. Must-off days and the never-worse limits[\s\S]*2\. The run instructions[\s\S]*3\. Preferred-off days[\s\S]*4\. Overnight targets[\s\S]*5\. Preference notes/.test(JSON.parse(system)[0].text),
+    'the ranking when things conflict');
   assert.deepStrictEqual(body.tools!.map((t: any) => t.name).sort(), ['check_move', 'finish', 'read_metrics', 'reassign_seat', 'swap_assignments']);
   assert.notStrictEqual((body as any).tool_choice?.type, 'any', 'no forced tool use');
 }
@@ -162,7 +168,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   assert.ok(bodies.length >= 3);
   const sent = JSON.stringify(bodies);
   for (const secret of SECRETS) assert.ok(!sent.includes(secret), `no request contains ${secret}`);
-  assert.ok(!sent.includes('Mornings please'), 'notes are not sent yet (#125)');
+  assert.ok(sent.includes('Mornings please'), "a passed note is sent, as its writer's opaque id's");
   const brief = briefOf(bodies[0]);
   assert.ok(brief.people.every((p) => /^P\d+$/.test(p.id)), 'people by opaque id');
   assert.ok(brief.draft.assignments.every((a) => /^P\d+$/.test(a.person)));
@@ -289,6 +295,85 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   assert.strictEqual(bodies.length, 2);
   assert.match(JSON.stringify(bodies[1].messages.at(-1)), /finish/);
   assert.strictEqual(runOf(db).status, 'finished');
+}
+
+// ---- notes: only those that may reach the agent are sent, by opaque id ----
+{
+  const db = mkDb();
+  db.users.push(
+    mkUser('u-cleared', 'Cordelia', { preferenceNote: { text: 'Cleared: late starts', status: 'flagged', flag: 'rules-out', reason: 'r', review: 'cleared' } }),
+    mkUser('u-upheld', 'Dorothea', { preferenceNote: { text: 'Upheld: never weekends', status: 'flagged', flag: 'rules-out', reason: 'r', review: 'upheld' } }),
+    mkUser('u-flagged', 'Evangeline', { preferenceNote: { text: 'Flagged: no Mondays', status: 'flagged', flag: 'rules-out', reason: 'r' } }),
+    mkUser('u-unscreened', 'Florentine', { preferenceNote: { text: 'Unscreened: Fridays free', status: 'unscreened' } }),
+  );
+  const { run } = started(undefined, { db });
+  const { client, bodies } = stub(() => turn(use('finish', {})));
+  await runAgentPass(memory(db), run.id, claudeAgent(client));
+  const brief = briefOf(bodies[0]);
+  const ids = brief.people.map((p) => p.id);
+  assert.deepStrictEqual(brief.notes.map((n) => n.note).sort(), ['Cleared: late starts', 'Mornings please'], 'passed and cleared notes only');
+  assert.ok(brief.notes.every((n) => ids.includes(n.person)), 'keyed by opaque id');
+  const sent = JSON.stringify(bodies);
+  for (const never of ['Upheld: never weekends', 'Flagged: no Mondays', 'Unscreened: Fridays free', 'u-cleared', 'Cordelia'])
+    assert.ok(!sent.includes(never), `${never} is never sent`);
+}
+
+// ---- unscreened notes are screened before the agent starts; what passes is sent ----
+{
+  const db = mkDb();
+  db.users.push(
+    mkUser('u-ok', 'Gwendolyn', { preferenceNote: { text: 'Evenings suit me', status: 'unscreened' } }),
+    mkUser('u-bad', 'Hildegard', { preferenceNote: { text: 'Never put me with P1', status: 'unscreened' } }),
+  );
+  const { run } = started(undefined, { db });
+  const screened: string[] = [];
+  const deps: AgentRunnerDeps = {
+    ...memory(db),
+    screenNotes: () => screenUnscreenedNotes({
+      read: async () => structuredClone(db), mutate: async (fn) => fn(db),
+      screener: async () => async (text) => {
+        screened.push(text);
+        return text.startsWith('Never') ? { status: 'flagged', flag: 'other-people', reason: 'names someone' } : { status: 'passed' };
+      },
+    }),
+  };
+  const { client, bodies } = stub(() => turn(use('finish', {})));
+  await runAgentPass(deps, run.id, claudeAgent(client));
+  assert.deepStrictEqual(screened.sort(), ['Evenings suit me', 'Never put me with P1']);
+  assert.strictEqual(db.users.find((u) => u.id === 'u-ok')!.preferenceNote!.status, 'passed');
+  const notes = briefOf(bodies[0]).notes.map((n) => n.note).sort();
+  assert.deepStrictEqual(notes, ['Evenings suit me', 'Mornings please'], 'the newly passed note is sent, the flagged one is not');
+
+  // Screening that fails leaves the note unscreened, and the run goes on without it.
+  const other = mkDb();
+  other.users.push(mkUser('u-ok', 'Gwendolyn', { preferenceNote: { text: 'Evenings suit me', status: 'unscreened' } }));
+  const second = started(undefined, { db: other });
+  const failing = stub(() => turn(use('finish', {})));
+  await runAgentPass({ ...memory(other), screenNotes: async () => { throw new Error('down'); } }, second.run.id, claudeAgent(failing.client));
+  assert.strictEqual(runOf(other).status, 'finished');
+  assert.deepStrictEqual(briefOf(failing.bodies[0]).notes.map((n) => n.note), ['Mornings please']);
+}
+
+// ---- run instructions: names swapped for opaque ids; unmatched names sent as written, and warned ----
+{
+  const { db, run } = started(undefined, { instructions: 'Give Annabel the 16th off. Keep Benedikt on days, and Zebulon too.' });
+  const { client, bodies } = stub(() => turn(use('finish', {})));
+  await runAgentPass(memory(db), run.id, claudeAgent(client));
+  const brief = briefOf(bodies[0]);
+  const sent = JSON.stringify(bodies);
+  assert.ok(!sent.includes('Annabel') && !sent.includes('Benedikt'), 'no name is sent');
+  assert.match(brief.runInstructions, /^Give P\d+ the 16th off\. Keep P\d+ on days, and Zebulon too\.$/);
+  for (const id of brief.runInstructions.match(/P\d+/g)!) assert.ok(brief.people.some((p) => p.id === id), `${id} is someone in the brief`);
+  assert.strictEqual(runOf(db).instructions, 'Give Annabel the 16th off. Keep Benedikt on days, and Zebulon too.', 'the run keeps them as written');
+  assert.deepStrictEqual(agentRunPreview(db, runOf(db)).instructionWarnings, ["Couldn't match a name: 'Zebulon'"]);
+}
+
+// ---- no run instructions: none are sent ----
+{
+  const { db, run } = started();
+  const { client, bodies } = stub(() => turn(use('finish', {})));
+  await runAgentPass(memory(db), run.id, claudeAgent(client));
+  assert.strictEqual(briefOf(bodies[0]).runInstructions, '');
 }
 
 console.log('claudeAgent tests passed');

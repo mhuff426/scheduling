@@ -16,9 +16,12 @@ import type { OpaqueIds } from './opaqueIds.js';
 /**
  * What the agent is told at the start: the generator draft and the
  * generator's own figures (./agentBrief.ts), the model and limits the run
- * was started with. #125 adds the notes and run instructions.
+ * was started with, the preference notes that may reach the agent and the
+ * run instructions (#125).
  *
- * The draft, the figures and every tool call name people by user id.
+ * The draft, the figures, the notes and every tool call name people by user
+ * id. The run instructions already name them by the run's opaque ids: the
+ * server swapped each name it could match (./runInstructions.ts).
  * Blocking reasons and broken limits handed back name them by the run's
  * opaque ids (`ids`), and the agent's reasons may too: they are shown to
  * the admin with names. An agent that sends any of this off the server (the
@@ -30,6 +33,11 @@ export interface AgentBrief {
   ids: OpaqueIds;
   model: AgentModel;
   limits: AgentLimits;
+  // Notes of people on the schedule that passed screening or had their flag
+  // cleared (mayReachAgent), each by its writer's user id.
+  notes: { userId: string; text: string }[];
+  // The run instructions with names swapped for opaque ids; '' for none.
+  instructions: string;
 }
 
 /** The tools, as calls. Each move carries the agent's reason. */

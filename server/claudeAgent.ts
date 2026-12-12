@@ -2,8 +2,9 @@
 // shared Claude client (./claude.ts), implementing SchedulingAgent
 // (./agent.ts) as the scripted agent does. The skill
 // (./agent/skills/rework-schedule.md) is the system prompt; the brief is the
-// generator draft and the generator's figures with people as the run's
-// opaque ids, and nothing else about them (ADR 0007). Every tool call goes
+// generator draft, the generator's figures, the notes that may reach the
+// agent and the run instructions, with people as the run's opaque ids, and
+// nothing else about them (ADR 0007). Every tool call goes
 // through the session, which checks moves with the generator's rules; this
 // module only translates between Claude's tool calls and the session's, and
 // keeps the run's limits (moves, turns, minutes).
@@ -211,7 +212,7 @@ function budgetLeft(limits: { moves: number; turns: number }, turn: number, move
 // The first message: the brief as JSON, every person by the run's opaque id.
 // Built field by field so nothing else about a person can slip in.
 function briefMessage(session: AgentSession): string {
-  const { draft, figures, ids, limits } = session.brief;
+  const { draft, figures, ids, limits, notes, instructions } = session.brief;
   const brief = {
     block: figures.block,
     shiftTypes: figures.shiftTypes,
@@ -222,6 +223,10 @@ function briefMessage(session: AgentSession): string {
       assignments: draft.assignments.map((a) => ({ date: a.date, shiftTypeId: a.shiftTypeId, person: ids.of(a.userId) })),
       openShifts: draft.unfilled.map((s) => ({ date: s.date, shiftTypeId: s.shiftTypeId })),
     },
+    // Wishes in people's own words, already screened (ADR 0007).
+    notes: notes.map((n) => ({ person: ids.of(n.userId), note: n.text })),
+    // The admin's guidance for this run, names already swapped for ids.
+    runInstructions: instructions,
     limits,
   };
   return `Rework this generator draft. The brief:\n<brief>\n${JSON.stringify(brief)}\n</brief>`;

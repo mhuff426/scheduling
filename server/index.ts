@@ -15,7 +15,7 @@ import {
   type ApiKeyContext,
 } from './anthropicKey.js';
 import { checkApiKey, getClaude, useScriptedClaude, type ClaudeScript } from './claude.js';
-import { claudeScreener, screenSavedNote, type ScreeningDeps } from './preferenceScreening.js';
+import { claudeScreener, screenSavedNote, screenUnscreenedNotes, type ScreeningDeps } from './preferenceScreening.js';
 import { reviewPreferenceNote } from './preferenceReview.js';
 import { testHooksEnabled } from './testHooks.js';
 import { appSecret } from './config.js';
@@ -339,7 +339,7 @@ app.post('/api/users', handle((req, res) =>
 
 // Preference-note screening (#119): Claude, on the stored key, through the
 // shared client; no screener when no key is set. The agent pass (#114) runs
-// screenUnscreenedNotes(screening) before it starts.
+// screenUnscreenedNotes(screening) before the agent is briefed (agentRunner).
 const screening: ScreeningDeps = {
   read: readState,
   mutate: withMutation,
@@ -480,7 +480,11 @@ app.delete('/api/schedules/:id', handle((req, res) =>
 // transaction; the agent then works in the background, outside it
 // (./agentRunner.ts). The client polls GET /api/agent-runs for progress and
 // the preview.
-const agentRunner: AgentRunnerDeps = { read: readState, mutate: withMutation };
+// Before the agent is briefed, every unscreened preference note is screened
+// (#125), so only notes that passed (or were cleared) reach it.
+const agentRunner: AgentRunnerDeps = {
+  read: readState, mutate: withMutation, screenNotes: () => screenUnscreenedNotes(screening),
+};
 const NO_KEY = 'Set an Anthropic API key on the Admin screen';
 
 app.get('/api/agent-runs', handle(async (req, res) => {
@@ -514,8 +518,9 @@ const launchAgentPass = (start: (db: Db, ctx: CommandContext, req: Request) => O
     }
     const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
     if (!client) return res.status(400).json({ error: NO_KEY });
-    // The scripted agent under the test hooks, else Claude. The model and
-    // limits in the body are kept on the run, where the agent reads them.
+    // The scripted agent under the test hooks, else Claude. The model,
+    // limits and run instructions in the body are kept on the run, where the
+    // agent reads them.
     const agent = scriptedAgentIfSet() ?? claudeAgent(client);
     return sendCommand(req, res, (db, ctx) => mapOutcome(start(db, ctx, req), (run) => agentRunPreview(db, run)),
       (preview) => {
