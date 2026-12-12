@@ -91,4 +91,8 @@ export const api = {
         `&date=${encodeURIComponent(slot.date)}&shiftTypeId=${encodeURIComponent(slot.shiftTypeId)}`
     ),
   deleteSchedule: (id: string) => request('DELETE', `/api/schedules/${id}`),
+  // The Anthropic API key: write-only, so each call returns only its status.
+  anthropicKeyStatus: () => request('GET', '/api/anthropic-key'),
+  saveAnthropicKey: (key: string) => request('PUT', '/api/anthropic-key', { key }),
+  clearAnthropicKey: () => request('DELETE', '/api/anthropic-key'),
 };
