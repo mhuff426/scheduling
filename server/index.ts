@@ -14,6 +14,8 @@ import {
   apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore, appSecret,
   type ApiKeyContext, type ApiKeyStatus,
 } from './anthropicKey.js';
+import { checkApiKey, useScriptedClaude, type ClaudeScript } from './claude.js';
+import { testHooksEnabled } from './testHooks.js';
 import { updateSettings } from './cadence.js';
 import { createShiftType, editShiftType, deleteShiftType } from './shiftTypes.js';
 import { createHoliday, editHoliday, deleteHoliday } from './holidays.js';
@@ -242,15 +244,25 @@ if (process.env.NODE_ENV !== 'production') {
 }
 
 // ---------------------------------------------------------------------------
-// Test-only reset hook
+// Test-only hooks
 // ---------------------------------------------------------------------------
 
-// Test-only reset hook: e2e seeds a known DB state before each test so cases
-// never depend on ambient dev data. Gated behind E2E_TESTING so it never
-// exists in normal runs.
-if (process.env.E2E_TESTING === '1') {
+// Gated by testHooksEnabled() (E2E_TESTING=1, never in production) so they
+// never exist in normal runs.
+// - reset: e2e seeds a known DB state before each test so cases never depend
+//   on ambient dev data. It also puts Claude back on the stock script.
+// - claude: scripts the Claude stub (./claude.ts). Under the test hooks every
+//   Claude client is the stub, so e2e never needs a network or a real key; the
+//   stock script ({}) accepts any key. #114's scripted agent sets replies here.
+if (testHooksEnabled()) {
+  useScriptedClaude({});
   app.post('/api/test/reset', handle(async (req, res) => {
     await resetDbForTests(req.body as Db);
+    useScriptedClaude({});
+    res.json({ ok: true });
+  }));
+  app.post('/api/test/claude', handle(async (req, res) => {
+    useScriptedClaude((req.body ?? {}) as ClaudeScript);
     res.json({ ok: true });
   }));
 }
@@ -371,7 +383,7 @@ const sendKeyCommand = async (
 app.get('/api/anthropic-key', handle((req, res) => sendKeyCommand(req, res, apiKeyStatus)));
 
 app.put('/api/anthropic-key', handle((req, res) =>
-  sendKeyCommand(req, res, (ctx) => saveApiKey(ctx, { key: req.body?.key }))));
+  sendKeyCommand(req, res, (ctx) => saveApiKey(ctx, { key: req.body?.key }, checkApiKey))));
 
 app.delete('/api/anthropic-key', handle((req, res) => sendKeyCommand(req, res, clearApiKey)));
 
