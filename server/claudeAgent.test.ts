@@ -67,9 +67,11 @@ type Reply = Partial<Anthropic.Message> | { status: number; error: { type: strin
 /** A client whose every request is recorded, answered by `answer(body, n)`. */
 function stub(answer: (body: Body, n: number, brief: Brief) => Reply) {
   const bodies: Body[] = [];
+  const headers: Headers[] = [];
   const fetch = (async (_url: string, init: RequestInit) => {
     const body = JSON.parse(String(init.body)) as Body;
     bodies.push(body);
+    headers.push(new Headers(init.headers));
     const reply = answer(body, bodies.length - 1, briefOf(bodies[0]));
     if ('status' in reply && typeof reply.status === 'number')
       return new Response(JSON.stringify({ type: 'error', error: (reply as any).error }), { status: reply.status, headers: { 'content-type': 'application/json' } });
@@ -81,7 +83,7 @@ function stub(answer: (body: Body, n: number, brief: Brief) => Reply) {
     return new Response(JSON.stringify(message), { status: 200, headers: { 'content-type': 'application/json' } });
   }) as unknown as typeof globalThis.fetch;
   const client = new Anthropic({ apiKey: 'sk-test', baseURL: 'http://stub.invalid', fetch, maxRetries: 0 });
-  return { client, bodies };
+  return { client, bodies, headers };
 }
 
 function briefOf(body: Body): Brief {
@@ -142,10 +144,13 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   const db = mkDb();
   const people = db.users.filter((u) => u.id !== 'u-admin').map((u) => ({ userId: u.id, ...usualValues(u) }));
   const run = value(startAgentPass(db, as(db, 'u-admin'), { blockIndex: 1, shiftTypeIds: ['day'], people, model: 'claude-sonnet-5-5' }));
-  const { client, bodies } = stub(() => turn(use('finish', {})));
+  const { client, bodies, headers } = stub(() => turn(use('finish', {})));
   await runAgentPass(memory(db), run.id, claudeAgent(client));
   const [body] = bodies;
   assert.strictEqual(body.model, 'claude-sonnet-5-5');
+  // Exactly the model the admin chose (and the log records): no server-side fallback to another.
+  assert.strictEqual((body as any).fallbacks, undefined, 'no fallback models');
+  assert.ok(!/fallback/.test(headers[0].get('anthropic-beta') ?? ''), 'no fallback beta');
   const system = JSON.stringify(body.system);
   assert.ok(system.includes('agent pass') && system.includes('never-worse'), 'the skill is the system prompt');
   assert.ok(/Honour preference notes where you can, never as guarantees/.test(system), 'goal 8: notes');

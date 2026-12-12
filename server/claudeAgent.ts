@@ -161,9 +161,7 @@ async function request(
       output_config: { effort: 'high' },
       // Cache the conversation so far: each turn re-sends it.
       cache_control: { type: 'ephemeral' },
-      // On a safety decline, Anthropic re-runs the request on a fallback model.
-      betas: ['server-side-fallback-2026-07-01'],
-      fallbacks: 'default',
+      // No server-side fallback: the run uses exactly the admin's chosen model, as logged.
     }, { signal: abort.signal });
   } catch (err) {
     if (err instanceof Anthropic.APIUserAbortError) throw timedOut();
