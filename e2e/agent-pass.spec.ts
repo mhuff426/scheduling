@@ -1,0 +1,167 @@
+import { test, expect } from '@playwright/test';
+import { readFileSync } from 'node:fs';
+
+// The agent pass on Build (#123), driven by the test-only scripted agent: no
+// key is sent anywhere and no network is used (the Claude stub accepts any
+// well-shaped key). Seed: Admin, Bea, Cy (no required shifts); Day and
+// Evening, one seat each. Two-week cadence anchored today.
+
+const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
+const pad = (n: number) => String(n).padStart(2, '0');
+const d = new Date();
+const TODAY = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const KEY = 'sk-ant-api03-e2eAgentPassKeyAAAAAAAAAAAA-a1b2';
+const STALE = 'This changed since the agent ran — run again';
+const PENDING = 'An agent pass for this block is running or waiting for review — save or discard it first.';
+
+test.beforeEach(async ({ request }) => {
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  const res = await request.post('/api/test/reset', { data: { ...SEED, settings: { ...SEED.settings, cadence } } });
+  expect(res.ok()).toBeTruthy();
+});
+
+const generateCard = (page) =>
+  page.locator('.card', { has: page.getByRole('heading', { name: /Generate Schedule/ }) });
+const buildModal = (page) => page.getByRole('dialog', { name: 'Build schedule' });
+const preview = (page) => page.getByRole('dialog', { name: 'Agent pass' });
+const agentPassBox = (page) => buildModal(page).getByRole('checkbox', { name: 'Run agent pass' });
+
+// Opens the Build modal and goes to the confirmation step with the defaults.
+async function toConfirm(page) {
+  await page.goto('/');
+  await expect(page.locator('.user-switch select')).toBeVisible();
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
+  for (let i = 0; i < 3; i++) await buildModal(page).getByRole('button', { name: 'Next', exact: true }).click();
+}
+
+// Runs the Build with the agent pass ticked; the preview opens.
+async function runWithAgent(page) {
+  await toConfirm(page);
+  await agentPassBox(page).check();
+  await buildModal(page).getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(buildModal(page)).toHaveCount(0);
+  await expect(preview(page)).toBeVisible();
+}
+
+const state = async (request) => (await request.get('/api/state')).json();
+
+// The generator draft the UI's Build makes (the generator is deterministic):
+// a run with no moves, read and then discarded. Then the move the script
+// plays: one of Bea's Day shifts handed to Cy on a day Cy is free.
+async function scriptedMove(page, request, extra: Record<string, unknown> = {}) {
+  await runWithAgent(page);
+  const [run] = (await state(request)).agentRuns;
+  expect((await request.delete(`/api/agent-runs/${run.id}`)).ok()).toBeTruthy();
+  const assignments = run.draft.schedule.assignments as { date: string; shiftTypeId: string; userId: string }[];
+  const mine = assignments.find((a) => a.userId === 'u-bea' && a.shiftTypeId === 's-day'
+    && !assignments.some((b) => b.userId === 'u-cy' && b.date === a.date))!;
+  expect(mine).toBeTruthy();
+  const calls = [
+    { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-bea' }, to: { kind: 'person', userId: 'u-cy' }, reason: 'Cy prefers days' },
+    // Blocked: Bea already holds it.
+    { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-cy' }, to: { kind: 'person', userId: 'u-cy' }, reason: 'again' },
+    { tool: 'finish' },
+  ];
+  expect((await request.post('/api/test/agent', { data: { calls, ...extra } })).ok()).toBeTruthy();
+  return { draft: run.draft.schedule, moved: { ...mine, userId: 'u-cy' } };
+}
+
+test('with no key, Run agent pass is greyed out and Build behaves as today', async ({ page, request }) => {
+  await toConfirm(page);
+  await expect(agentPassBox(page)).toBeDisabled();
+  await expect(buildModal(page).getByText('Set an Anthropic API key on the Admin screen')).toBeVisible();
+  expect((await request.post('/api/agent-runs', { data: {} })).status()).toBe(400);
+  await buildModal(page).getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(buildModal(page)).toHaveCount(0);
+  await expect(generateCard(page).getByText('1 schedule created so far')).toBeVisible();
+  expect((await state(request)).agentRuns).toEqual([]);
+});
+
+test.describe('with a key', () => {
+  test.beforeEach(async ({ request }) => {
+    expect((await request.put('/api/anthropic-key', { data: { key: KEY } })).ok()).toBeTruthy();
+  });
+
+  test('build, preview, save agent version: the moves are saved and only then settled', async ({ page, request }) => {
+    const { moved } = await scriptedMove(page, request);
+    await page.reload();
+    await runWithAgent(page);
+    await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
+    await expect(preview(page).getByTestId('agent-pass-moves')).toContainText('Bea → Cy — Cy prefers days');
+    await expect(preview(page).getByTestId('agent-pass-rejected')).toContainText('1 proposed move was blocked');
+    await expect(preview(page).locator('[data-metric="openShifts"] td')).toHaveText(['0', '0']);
+
+    // Nothing saved yet: no schedule, cursor where it was.
+    let s = await state(request);
+    expect(s.schedules).toEqual([]);
+    expect(s.meta.rotationCursor).toBe(0);
+
+    await preview(page).getByRole('button', { name: 'Save agent version' }).click();
+    await expect(preview(page)).toHaveCount(0);
+    await expect(generateCard(page).getByText('1 schedule created so far')).toBeVisible();
+    s = await state(request);
+    expect(s.agentRuns).toEqual([]);
+    expect(s.schedules).toHaveLength(1);
+    expect(s.schedules[0].assignments).toContainEqual(moved);
+    expect(s.meta.rotationCursor).not.toBe(0);
+  });
+
+  test('build, preview, save generator draft', async ({ page, request }) => {
+    const { draft } = await scriptedMove(page, request);
+    await page.reload();
+    await runWithAgent(page);
+    await expect(preview(page).getByTestId('agent-pass-moves')).toContainText('Cy prefers days');
+    await preview(page).getByRole('button', { name: 'Save generator draft' }).click();
+    await expect(preview(page)).toHaveCount(0);
+    const s = await state(request);
+    expect(s.agentRuns).toEqual([]);
+    expect(s.schedules[0].assignments).toEqual(draft.assignments);
+  });
+
+  test('build, preview, discard: nothing is saved', async ({ page, request }) => {
+    await scriptedMove(page, request);
+    await page.reload();
+    await runWithAgent(page);
+    page.once('dialog', (dialog) => dialog.accept());
+    await preview(page).getByRole('button', { name: 'Discard' }).click();
+    await expect(preview(page)).toHaveCount(0);
+    const s = await state(request);
+    expect(s.agentRuns).toEqual([]);
+    expect(s.schedules).toEqual([]);
+    expect(s.meta.rotationCursor).toBe(0);
+  });
+
+  test('the run goes on with the modal closed; the block is held until it is saved', async ({ page, request }) => {
+    await scriptedMove(page, request, { turnMs: 1500 });
+    await page.reload();
+    await runWithAgent(page);
+    await expect(preview(page).getByTestId('agent-pass-status')).toContainText('Agent pass running');
+    await preview(page).getByRole('button', { name: 'Close' }).click();
+    await expect(generateCard(page).getByTestId('agent-run-state')).toHaveText(' · Agent pass running');
+
+    // Building the block again is refused while the run is pending.
+    await toConfirm(page);
+    await buildModal(page).getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(buildModal(page).getByRole('alert')).toHaveText(PENDING);
+    await buildModal(page).getByRole('button', { name: 'Cancel' }).click();
+
+    await expect(generateCard(page).getByTestId('agent-run-state')).toHaveText(' · Agent pass ready to review', { timeout: 15_000 });
+    await generateCard(page).getByRole('button', { name: 'Review' }).click();
+    await expect(preview(page).getByRole('button', { name: 'Save agent version' })).toBeVisible();
+  });
+
+  test('a stale preview cannot be saved', async ({ page, request }) => {
+    await scriptedMove(page, request);
+    await page.reload();
+    await runWithAgent(page);
+    await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
+    // Something the build read changes: a preferred-off day.
+    expect((await request.post('/api/timeoff', { data: { date: TODAY, type: 'preferred' } })).ok()).toBeTruthy();
+    await preview(page).getByRole('button', { name: 'Save agent version' }).click();
+    await expect(preview(page).getByRole('alert')).toHaveText(STALE);
+    await preview(page).getByRole('button', { name: 'Save generator draft' }).click();
+    await expect(preview(page).getByRole('alert')).toHaveText(STALE);
+    expect((await state(request)).schedules).toEqual([]);
+  });
+});

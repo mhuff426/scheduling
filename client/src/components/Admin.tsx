@@ -4,6 +4,7 @@ import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, selectableBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
 import RoleMultiSelect from './RoleMultiSelect';
 import BuildScheduleModal from './BuildScheduleModal';
+import AgentPassPreview, { runStateLabel, useAgentRuns } from './AgentPassPreview';
 import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
@@ -832,6 +833,12 @@ function GenerateSchedule({ db, act }: Props) {
   const [building, setBuilding] = useState(false);
   // The schedule being rebuilt, as it was when Rebuild was pressed.
   const [rebuilding, setRebuilding] = useState<Schedule | null>(null);
+  // Agent passes running or waiting for a choice, one per block, and the one
+  // whose preview is open.
+  const { runs, refresh: refreshRuns } = useAgentRuns();
+  const [reviewing, setReviewing] = useState<string | null>(null);
+  const reviewed = runs.find((r) => r.id === reviewing);
+  const runFor = (startDate: string) => runs.find((r) => r.startDate === startDate);
   const today = todayYmd();
   const upcoming = db.schedules
     .filter((s) => !blockHasStarted(s, today))
@@ -856,6 +863,24 @@ function GenerateSchedule({ db, act }: Props) {
       {db.schedules.length > 0 && (
         <p className="muted small">{db.schedules.length} schedule{db.schedules.length > 1 ? 's' : ''} created so far — view them on the Schedule tab.</p>
       )}
+      {runs.length > 0 && (
+        <>
+          <h3>Agent passes</h3>
+          <ul className="rebuild-list" data-testid="agent-runs">
+            {runs.map((r) => (
+              <li key={r.id} data-agent-run={r.startDate}>
+                <span>
+                  {prettyDate(r.startDate)} → {prettyDate(r.endDate)}
+                  <span className="muted small" data-testid="agent-run-state"> · {runStateLabel(r)}</span>
+                </span>
+                <button className="btn sm" type="button" onClick={() => setReviewing(r.id)}>
+                  {r.status === 'running' ? 'Progress' : 'Review'}
+                </button>
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
       {upcoming.length > 0 && (
         <>
           <h3>Upcoming schedules</h3>
@@ -869,8 +894,9 @@ function GenerateSchedule({ db, act }: Props) {
                   </span>
                 </span>
                 <button
-                  className="btn sm" type="button" onClick={() => setRebuilding(s)} disabled={!inWindow(s)}
-                  title={inWindow(s) ? undefined : 'Outside the selectable window (or no longer a block of the cadence)'}
+                  className="btn sm" type="button" onClick={() => setRebuilding(s)} disabled={!inWindow(s) || !!runFor(s.startDate)}
+                  title={runFor(s.startDate) ? 'An agent pass for this block is pending — save or discard it first'
+                    : inWindow(s) ? undefined : 'Outside the selectable window (or no longer a block of the cadence)'}
                 >
                   Rebuild
                 </button>
@@ -883,7 +909,11 @@ function GenerateSchedule({ db, act }: Props) {
       {building && cadence && (
         <BuildScheduleModal
           db={db} act={act} blocks={selectable} onClose={() => setBuilding(false)}
+          onAgentRun={(run) => { refreshRuns(); setReviewing(run.id); }}
         />
+      )}
+      {reviewing && reviewed && (
+        <AgentPassPreview db={db} act={act} run={reviewed} refresh={refreshRuns} onClose={() => setReviewing(null)} />
       )}
       {rebuilding && (
         <BuildScheduleModal db={db} act={act} rebuild={rebuilding} onClose={() => setRebuilding(null)} />

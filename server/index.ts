@@ -30,6 +30,13 @@ import { project, tradeSeenBy, type ReadRequest, type Refusal } from './projecti
 import { can, capabilitiesOf, type Capability } from './capabilities.js';
 import type { ApiKeyStatus, Db, PreferenceNote, Trade, User } from '../shared/types.js';
 import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
+import {
+  agentRunPreview, agentRunPreviews, discardAgentRun, failInterruptedRuns, saveAgentVersion, saveGeneratorDraft, startAgentPass,
+} from './agentPass.js';
+import { runAgentPass, type AgentRunnerDeps } from './agentRunner.js';
+import { scriptedAgentIfSet, useScriptedAgent, type AgentScript } from './scriptedAgent.js';
+import { claudeAgent } from './claudeAgent.js';
+import { requireCan } from './outcome.js';
 import { todayYmd } from '../shared/blocks.js';
 import {
   passwordProblem, verifyPassword, ensureCredentialRows, getCredential,
@@ -257,11 +264,24 @@ if (process.env.NODE_ENV !== 'production') {
 // - claude: scripts the Claude stub (./claude.ts). Under the test hooks every
 //   Claude client is the stub, so e2e never needs a network or a real key; the
 //   stock script ({}) accepts any key. #114's scripted agent sets replies here.
+// - agent: scripts the agent pass (./scriptedAgent.ts). Under the test hooks
+//   every agent pass plays the script (by default: no moves, then finish).
 if (testHooksEnabled()) {
   useScriptedClaude({});
+  useScriptedAgent({ calls: [] });
   app.post('/api/test/reset', handle(async (req, res) => {
     await resetDbForTests(req.body as Db);
     useScriptedClaude({});
+    useScriptedAgent({ calls: [] });
+    res.json({ ok: true });
+  }));
+  app.post('/api/test/agent', handle(async (req, res) => {
+    const body = (req.body ?? {}) as Partial<AgentScript>;
+    useScriptedAgent({
+      calls: Array.isArray(body.calls) ? body.calls : [],
+      ...(body.fail ? { fail: String(body.fail) } : {}),
+      ...(Number(body.turnMs) > 0 ? { turnMs: Math.min(Number(body.turnMs), 10_000) } : {}),
+    });
     res.json({ ok: true });
   }));
   app.post('/api/test/claude', handle(async (req, res) => {
@@ -454,6 +474,49 @@ app.post('/api/schedules/:id/reassign', handle((req, res) =>
 app.delete('/api/schedules/:id', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => deleteSchedule(db, ctx, { id: req.params.id }))));
 
+// ---- the agent pass (./agentPass.ts, ADR 0007) ----
+// Starting a run makes the generator draft and records the run in one
+// transaction; the agent then works in the background, outside it
+// (./agentRunner.ts). The client polls GET /api/agent-runs for progress and
+// the preview.
+const agentRunner: AgentRunnerDeps = { read: readState, mutate: withMutation };
+const NO_KEY = 'Set an Anthropic API key on the Admin screen';
+
+app.get('/api/agent-runs', handle(async (req, res) => {
+  const db = await readState();
+  const actor = findActor(db.users, sessionUserId(req));
+  const o = actor.ok ? agentRunPreviews(db, { actor: actor.value, today: todayYmd() }) : actor;
+  const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
+  res.status(status).json(body);
+}));
+
+app.post('/api/agent-runs', handle(async (req, res) => {
+  const actor = findActor((await readState()).users, sessionUserId(req));
+  const no = actor.ok ? requireCan(actor.value, 'buildSchedules') : actor;
+  if (no) {
+    const { status, body } = refusalResponse(no.refusal);
+    return res.status(status).json(body);
+  }
+  const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
+  if (!client) return res.status(400).json({ error: NO_KEY });
+  // The scripted agent under the test hooks, else Claude.
+  const agent = scriptedAgentIfSet() ?? claudeAgent(client);
+  return sendCommand(req, res, (db, ctx) => mapOutcome(startAgentPass(db, ctx, req.body), (run) => agentRunPreview(db, run)),
+    (preview) => {
+      runAgentPass(agentRunner, preview.id, agent);
+      return preview;
+    });
+}));
+
+app.post('/api/agent-runs/:id/save-agent-version', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => saveAgentVersion(db, ctx, { id: req.params.id }))));
+
+app.post('/api/agent-runs/:id/save-draft', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => saveGeneratorDraft(db, ctx, { id: req.params.id }))));
+
+app.delete('/api/agent-runs/:id', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => discardAgentRun(db, ctx, { id: req.params.id }))));
+
 // ---- shift trading ----
 // Trade commands (./trades.ts) run through sendCommand. The trade in a
 // response is the one the actor's projection would show, never the raw row
@@ -586,6 +649,9 @@ const PORT = process.env.API_PORT || 3001;
 initDb()
   .then(async () => {
     const pool = getPool();
+    // An agent pass still marked running lost its agent with the last server.
+    const lost = await withMutation(failInterruptedRuns);
+    if (lost) console.log(`[agent pass] ${lost} run${lost === 1 ? '' : 's'} interrupted by a restart marked failed`);
     const db = await readState();
     // Ensure every user has a credential row (idempotent).
     await ensureCredentialRows(pool, db.users.map((u) => u.id));

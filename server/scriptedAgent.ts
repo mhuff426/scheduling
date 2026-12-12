@@ -13,6 +13,8 @@ export interface AgentScript {
   calls: AgentToolCall[];
   /** After the calls, stop with this error, as an API failure or timeout would. */
   fail?: string;
+  /** Wait this long before each turn, so e2e can watch a run in progress. */
+  turnMs?: number;
 }
 
 /** A scripted agent. `results` collects what each call got back: what the agent "saw". */
@@ -22,6 +24,7 @@ export function scriptedAgent(script: AgentScript): SchedulingAgent & { results:
     results,
     async run(session: AgentSession) {
       for (const call of script.calls) {
+        if (script.turnMs) await new Promise((r) => setTimeout(r, script.turnMs));
         results.push(session.call(call));
         if (!(await session.endTurn())) return;
       }

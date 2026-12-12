@@ -12,7 +12,7 @@ import type { Block } from '../../../shared/blocks.js';
 import { scheduleCapacity } from '../../../shared/capacity.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
-import type { AppState, AwayTime, Schedule, ShiftType, User } from '../../../shared/types.js';
+import type { AgentRunPreview, ApiKeyStatus, AppState, AwayTime, Schedule, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 interface Props {
@@ -21,6 +21,8 @@ interface Props {
   blocks?: Block[]; // the selectable window (a Build)
   rebuild?: Schedule; // the schedule a Rebuild replaces, as it was when opened
   onClose: () => void;
+  // A Build started an agent pass: the caller shows its progress and preview.
+  onAgentRun?: (run: AgentRunPreview) => void;
 }
 
 const shiftLabel = (s: ShiftType) => `${s.name} · ${formatTime(s.startTime)}–${formatTime(s.endTime)}`;
@@ -33,7 +35,7 @@ const discardsText = (d: RebuildDiscards) =>
 // closing discards it (it lives only in this component), and nothing is saved
 // until Run. With `rebuild` it is a Rebuild: pre-filled from that schedule,
 // its block fixed, and Run replaces it.
-export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onClose }: Props) {
+export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onClose, onAgentRun }: Props) {
   const [initial] = useState(() => (rebuild ? rebuildDraft(db, rebuild) : { draft: newDraft(db, blocks), notices: [] }));
   const [draft, setDraft] = useState<BuildDraft>(initial.draft);
   const block = draftBlock(draft, blocks);
@@ -49,6 +51,12 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   // refreshed data shows, so that running again goes through.
   const [version, setVersion] = useState(rebuild?.version);
   const [acknowledged, setAcknowledged] = useState(false);
+  // Run agent pass (a Build only, for now): offered once a key is set.
+  const [agentPass, setAgentPass] = useState(false);
+  const [keyStatus, setKeyStatus] = useState<ApiKeyStatus | null>(null);
+  useEffect(() => {
+    if (!rebuild) api.anthropicKeyStatus().then(setKeyStatus).catch(() => setKeyStatus({ state: 'none' }));
+  }, [rebuild]);
   const [adoptLatest, setAdoptLatest] = useState(false);
   const [staleNotice, setStaleNotice] = useState('');
   const current = rebuild && (db.schedules.find((s) => s.id === rebuild.id) ?? rebuild);
@@ -82,9 +90,11 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
     setRunError('');
     setStaleNotice('');
     let stale = false;
+    let started = null as AgentRunPreview | null;
     const ok = await act(async () => {
       try {
         if (rebuild) await api.rebuildSchedule(rebuild.id, rebuildRequest(draft, db, version!, acknowledged));
+        else if (agentPass) started = await api.startAgentPass(buildRequest(draft, db));
         else await api.createSchedule(buildRequest(draft, db));
       } catch (e) {
         setRunError((e as Error).message);
@@ -93,6 +103,7 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
       }
     });
     setBusy(false);
+    if (ok && started) onAgentRun?.(started);
     if (ok) onClose();
     // act has refreshed the data by now.
     else if (stale) setAdoptLatest(true);
@@ -123,6 +134,9 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
             block={block} rebuild={!!rebuild} discards={discards} acknowledged={acknowledged} setAcknowledged={setAcknowledged}
           />
           {notice && <p className="build-notice" role="status">{notice}</p>}
+          {step.id === 'confirm' && !rebuild && (
+            <AgentPassOption keyStatus={keyStatus} checked={agentPass} onChange={setAgentPass} />
+          )}
         </div>
 
         {runError && <p className="build-error" role="alert">{runError}</p>}
@@ -148,6 +162,26 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
             )}
           </span>
         </div>
+      </div>
+    </div>
+  );
+}
+
+// Run agent pass: greyed out until an Anthropic API key is set.
+function AgentPassOption({ keyStatus, checked, onChange }: {
+  keyStatus: ApiKeyStatus | null; checked: boolean; onChange: (v: boolean) => void;
+}) {
+  const hasKey = keyStatus?.state === 'set';
+  return (
+    <div className="build-agent-pass">
+      <label className="include-item">
+        <input type="checkbox" checked={checked && hasKey} disabled={!hasKey} onChange={(e) => onChange(e.target.checked)} />
+        Run agent pass
+      </label>
+      <div className="muted small">
+        {keyStatus && !hasKey
+          ? 'Set an Anthropic API key on the Admin screen'
+          : 'After the generator builds its draft, an AI agent moves assignments to honour more preferences. You preview both and choose which to save.'}
       </div>
     </div>
   );
