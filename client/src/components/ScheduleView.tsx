@@ -10,7 +10,7 @@ import { safeBg, CHIP_INK } from '../contrast';
 import { sortDayChips } from '../../../shared/dayChips.js';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import { contractorLabel, contractorShiftsOf, includedShiftTypes } from '../../../shared/slots.js';
-import type { AppState, Assignment, ContractorShift, Holiday, Schedule, SeatHolder, Slot, User } from '../../../shared/types.js';
+import type { AppState, Assignment, ContractorShift, Holiday, Schedule, SeatHolder, ShiftType, Slot, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 import AgentRunLogs from './AgentRunLogs';
@@ -18,6 +18,30 @@ import { AgentRunsNotice } from './AgentPassPreview';
 
 // Neutral background for a shift with no current assignee (former/open).
 const NO_USER = '#cbd5e1';
+// What a chip says in place of a shift type that's since been deleted.
+const DELETED_SHIFT = 'Deleted shift';
+const shiftTitle = (st: ShiftType | undefined) =>
+  st ? `${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})` : 'a deleted shift type';
+
+// How the Month and Week views colour chips (#136): by shift type (the
+// default) or by the person working it. Remembered in this browser only.
+type ColourMode = 'shiftType' | 'employee';
+const COLOUR_MODE_KEY = 'shiftly.colourMode';
+const storedColourMode = (): ColourMode => {
+  try {
+    return localStorage.getItem(COLOUR_MODE_KEY) === 'employee' ? 'employee' : 'shiftType';
+  } catch {
+    return 'shiftType';
+  }
+};
+
+// A person or contractor chip's background in the given mode. A contractor
+// chip has no colour of its own in employee mode (its CSS styling shows), and
+// a shift type that's since been deleted is the neutral grey.
+const chipBg = (mode: ColourMode, st: ShiftType | undefined, u: User | undefined, contractor = false) =>
+  mode === 'shiftType'
+    ? safeBg(st?.color || NO_USER)
+    : contractor ? undefined : safeBg(u ? u.color : NO_USER);
 
 const HOUR_H = 28; // px per hour in the week view
 const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3));
@@ -51,6 +75,11 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
   const [contractorName, setContractorName] = useState('');
   // The agent pass logs modal (#128), schedule builders only.
   const [showingLogs, setShowingLogs] = useState(false);
+  const [colourMode, setColourModeState] = useState<ColourMode>(storedColourMode);
+  const setColourMode = (mode: ColourMode) => {
+    setColourModeState(mode);
+    try { localStorage.setItem(COLOUR_MODE_KEY, mode); } catch { /* not remembered */ }
+  };
 
   const userById = useMemo(
     () => Object.fromEntries(db.users.map((u) => [u.id, u])),
@@ -237,6 +266,17 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
           </button>
         </div>
         {view !== 'list' && (
+          <div className="row" role="group" aria-label="Colour by">
+            <span className="muted small">Colour by:</span>
+            <div className="seg">
+              <button className={colourMode === 'shiftType' ? 'active' : ''} aria-pressed={colourMode === 'shiftType'}
+                onClick={() => setColourMode('shiftType')}>Shift type</button>
+              <button className={colourMode === 'employee' ? 'active' : ''} aria-pressed={colourMode === 'employee'}
+                onClick={() => setColourMode('employee')}>Employee</button>
+            </div>
+          </div>
+        )}
+        {view !== 'list' && (
           <select value={typeFilter} onChange={(e) => setTypeFilter(e.target.value)}>
             <option value="">All shift types</option>
             {includedShiftTypes(db, schedule).map((s) => (
@@ -280,7 +320,17 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
       )}
 
       <div className="legend">
-        {legendUsers.map((u) => (
+        {colourMode === 'shiftType' && includedShiftTypes(db, schedule).map((s) => (
+          <button
+            key={s.id}
+            className={`legend-item legend-btn ${typeFilter === s.id ? 'active' : ''} ${typeFilter && typeFilter !== s.id ? 'dim' : ''}`}
+            title={typeFilter === s.id ? 'Click to show every shift type' : `Show only ${s.name} shifts`}
+            onClick={() => setTypeFilter(typeFilter === s.id ? '' : s.id)}
+          >
+            <span className="dot" style={{ background: safeBg(s.color || NO_USER) }} /> {s.name}
+          </button>
+        ))}
+        {colourMode === 'employee' && legendUsers.map((u) => (
           <button
             key={u.id}
             className={`legend-item legend-btn ${employeeFilter === u.id ? 'active' : ''} ${employeeFilter && employeeFilter !== u.id ? 'dim' : ''}`}
@@ -293,7 +343,9 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
         {employeeFilter && (
           <button className="btn ghost sm" onClick={() => setEmployeeFilter(null)}>✕ Clear filter</button>
         )}
-        {!employeeFilter && <span className="muted small">click a name to filter</span>}
+        {!employeeFilter && (
+          <span className="muted small">{colourMode === 'shiftType' ? 'click a shift type to filter' : 'click a name to filter'}</span>
+        )}
       </div>
 
       {view === 'month' && (
@@ -318,36 +370,36 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                   {date && monthChipsOn(date).map((chip) => {
                     if (chip.kind === 'contractor') {
                       const { c, j } = chip;
-                      const st = shiftById[c.shiftTypeId];
-                      if (!st) return null;
+                      const st: ShiftType | undefined = shiftById[c.shiftTypeId];
                       const key = `${c.date}|${c.shiftTypeId}|c${j}`;
                       if (isEditing(key)) return seatEditor(key, c, { kind: 'contractor', label: c.label });
+                      const bg = chipBg(colourMode, st, undefined, true);
                       return (
                         <div
                           key={key}
                           className={`chip chip-contractor ${buildsSchedules ? 'editable' : ''}`}
-                          title={`Contractor shift: ${contractorLabel(c)} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})${buildsSchedules ? ' — click to change' : ''}`}
+                          style={bg ? { background: bg, color: CHIP_INK } : undefined}
+                          title={`Contractor shift: ${contractorLabel(c)} — ${shiftTitle(st)}${buildsSchedules ? ' — click to change' : ''}`}
                           onClick={() => buildsSchedules && setEditKey(key)}
                         >
-                          {contractorLabel(c)} · {st.name}
+                          {contractorLabel(c)} · {st ? st.name : DELETED_SHIFT}
                         </div>
                       );
                     }
                     const { a } = chip;
                     const u = userById[a.userId];
-                    const st = shiftById[a.shiftTypeId];
-                    if (!st) return null;
+                    const st: ShiftType | undefined = shiftById[a.shiftTypeId];
                     const key = `${a.date}|${a.shiftTypeId}|${a.userId}`;
                     if (isEditing(key)) return seatEditor(key, a, { kind: 'person', userId: a.userId });
                     return (
                       <div
                         key={key}
                         className={`chip ${a.userId === currentUser.id ? 'mine' : ''} ${buildsSchedules ? 'editable' : ''}`}
-                        style={{ background: safeBg(u ? u.color : NO_USER), color: CHIP_INK }}
-                        title={`${u ? u.name : 'Former employee'} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})${buildsSchedules ? ' — click to reassign' : ''}`}
+                        style={{ background: chipBg(colourMode, st, u), color: CHIP_INK }}
+                        title={`${u ? u.name : 'Former employee'} — ${shiftTitle(st)}${buildsSchedules ? ' — click to reassign' : ''}`}
                         onClick={() => buildsSchedules && setEditKey(key)}
                       >
-                        {(u ? u.name : '?').split(' ')[0]} · {st.name}
+                        {(u ? u.name : '?').split(' ')[0]} · {st ? st.name : DELETED_SHIFT}
                       </div>
                     );
                   })}
@@ -385,6 +437,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
           shiftById={shiftById}
           userById={userById}
           currentUser={currentUser}
+          colourMode={colourMode}
         />
       )}
 
@@ -646,12 +699,13 @@ interface WeekViewProps {
   shiftById: any;
   userById: any;
   currentUser: User;
+  colourMode: ColourMode;
 }
 
 // Hour-by-hour week view: each day is a 24h column; shifts render as timed
-// blocks colored by employee. Overnight shifts split at midnight and continue
+// blocks coloured by shift type or by employee. Overnight shifts split at midnight and continue
 // in the next day's column.
-function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots, contractorShifts, shiftById, userById, currentUser }: WeekViewProps) {
+function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots, contractorShifts, shiftById, userById, currentUser, colourMode }: WeekViewProps) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekCursor, i));
 
   // date -> [{ start, end (minutes), a, st, open, cont }]
@@ -727,6 +781,7 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
                 {segs[d].map((s, i) => {
                   const u = s.a ? userById[s.a.userId] : null;
                   const width = 100 / (s.lanes || 1);
+                  const bg = s.open ? undefined : chipBg(colourMode, s.st, u ?? undefined, !!s.contractor);
                   const label = s.open
                     ? `OPEN · ${s.st.name}`
                     : s.contractor
@@ -745,8 +800,8 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
                         height: Math.max(((s.end - s.start) / 60) * HOUR_H - 2, 14),
                         left: `${(s.lane || 0) * width}%`,
                         width: `calc(${width}% - 3px)`,
-                        background: s.open || s.contractor ? undefined : safeBg(u ? u.color : NO_USER),
-                        color: s.open || s.contractor ? undefined : CHIP_INK,
+                        background: bg,
+                        color: bg ? CHIP_INK : undefined,
                       }}
                       title={title}
                     >

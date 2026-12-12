@@ -56,6 +56,8 @@ test('the order holds with the shift type filter and the employee filter applied
   await expect(chipsOnThe5th(page)).toHaveText(['Acme · Day', 'Admin · Day', 'Bea · Day']);
 
   await page.locator('select', { has: page.locator('option', { hasText: 'All shift types' }) }).selectOption('');
+  // The legend lists people in employee colour mode (#136).
+  await page.getByRole('group', { name: 'Colour by' }).getByRole('button', { name: 'Employee' }).click();
   await page.locator('.legend button', { hasText: 'Bea' }).click();
   await expect(chipsOnThe5th(page)).toHaveText(['Bea · Day']);
 });
