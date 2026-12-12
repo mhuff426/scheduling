@@ -2113,4 +2113,151 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
   }
 }
 
+// ---- roster overnight share: everyone is steered toward it (#109)
+{
+  // 2026-06-01 is a Monday. Each shift type runs on one weekday only.
+  const weekly = (id: string, dayOfWeek: number, times: string[], extra: Partial<ShiftType> = {}): ShiftType => ({
+    id, name: id, startTime: times[0], endTime: times[1], frequency: 'weekly', dayOfWeek, staffRequired: 1, standby: false, ...extra,
+  });
+  const DAY = ['08:00', '16:00'];
+  const NIGHT = ['22:00', '06:00'];
+  const holder = (r: { assignments: Assignment[] }, shiftTypeId: string) =>
+    r.assignments.find((x) => x.shiftTypeId === shiftTypeId)?.userId;
+
+  // ---- a day counting slot goes first to whoever is furthest above their overnight target
+  {
+    // Monday has a night shift and a day shift, one each for A and B. The
+    // roster overnight share is 1 of 3. Whoever took Monday night is above
+    // their target; whoever took Monday's day shift is below it. Both hold one
+    // counting shift and need none, so Wednesday's day shift goes to the
+    // night holder, whatever the rotation.
+    const monN = weekly('monN', 1, NIGHT), monD = weekly('monD', 1, DAY), wedD = weekly('wedD', 3, DAY);
+    for (const shiftTypes of [[monN, monD, wedD], [monD, monN, wedD]]) {
+      const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], shiftTypes);
+      for (const cursor of [0, 1]) {
+        db.meta.rotationCursor = cursor;
+        const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+        assert.strictEqual(holder(r, 'wedD'), holder(r, 'monN'),
+          `${shiftTypes[0].id} first, cursor ${cursor}: the night holder takes the day shift`);
+      }
+    }
+  }
+
+  // ---- an overnight slot goes first to whoever is furthest below their overnight target
+  {
+    // Only A may work the Monday and Tuesday day shifts, so A holds 2 counting
+    // shifts, none overnight; B holds none. The roster overnight share is 1 of
+    // 3, so A is 2/3 of a shift below target and B is on it: Thursday night
+    // (after A's rest day) goes to A, though B holds fewer shifts.
+    const db = mkDb(
+      [mkUser('a', 'A', { roles: ['rD', 'rN'] }), mkUser('b', 'B', { roles: ['rN'] })],
+      [weekly('monD', 1, DAY, { allowedRoles: ['rD'] }), weekly('tueD', 2, DAY, { allowedRoles: ['rD'] }),
+        weekly('thuN', 4, NIGHT, { allowedRoles: ['rN'] })]
+    );
+    for (const cursor of [0, 1]) {
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
+      assert.strictEqual(holder(r, 'thuN'), 'a', `cursor ${cursor}: A, furthest below target, takes the night`);
+    }
+  }
+
+  // ---- with a 70% roster overnight share, everyone otherwise equal ends up near 70% overnight
+  {
+    // Each day has 7 night seats and 3 day seats; 15 people over two weeks.
+    const night7: ShiftType = { ...night, staffRequired: 7 };
+    const day3: ShiftType = { ...day, staffRequired: 3 };
+    const people = Array.from({ length: 15 }, (_, i) => mkUser(`p${i}`, `P${i}`));
+    const r = generateSchedule(mkDb(people, [night7, day3]), { startDate: '2026-06-01', endDate: '2026-06-14' });
+    assert.deepStrictEqual(r.unfilled, []);
+    for (const u of people) {
+      const mine = r.assignments.filter((x) => x.userId === u.id);
+      const nights = mine.filter((x) => x.shiftTypeId === 'night').length;
+      assert.ok(Math.abs(nights - 0.7 * mine.length) <= 1,
+        `${u.id}: ${nights} of ${mine.length} overnight, within a shift of 70%`);
+    }
+  }
+
+  // ---- standby slots skip the overnight-share tier
+  {
+    // As in the day-slot case, but Wednesday's shift is standby: the night
+    // holder doesn't always get it.
+    const monN = weekly('monN', 1, NIGHT), monD = weekly('monD', 1, DAY);
+    const wedS = weekly('wedS', 3, DAY, { standby: true });
+    const nightHolderGotIt = new Set<boolean>();
+    for (const shiftTypes of [[monN, monD, wedS], [monD, monN, wedS]]) {
+      const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], shiftTypes);
+      for (const cursor of [0, 1]) {
+        db.meta.rotationCursor = cursor;
+        const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+        nightHolderGotIt.add(holder(r, 'wedS') === holder(r, 'monN'));
+      }
+    }
+    assert.deepStrictEqual([...nightHolderGotIt].sort(), [false, true], 'the rotation decides the standby slot');
+  }
+
+  // ---- runs aren't split to meet a target
+  {
+    // Nights run 3 in a row. Whoever starts Monday night is above target from
+    // then on, and the other person (on days) is below it, yet the run holder
+    // keeps the nights until the run reaches its minimum.
+    const nightRun: ShiftType = { ...night, minRun: 3, maxRun: 3 };
+    for (const cursor of [0, 1]) {
+      const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [nightRun, day]);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
+      const nightHolders = new Set(r.assignments.filter((x) => x.shiftTypeId === 'night').map((x) => x.userId));
+      assert.strictEqual(nightHolders.size, 1, `cursor ${cursor}: one person holds the run`);
+    }
+  }
+
+  // ---- the consecutive-night limit still blocks, however far below target
+  {
+    // As in the overnight-slot case, with nights on Thursday and Friday: A is
+    // below target but may work only one night in a row, so Friday goes to B.
+    const db = mkDb(
+      [mkUser('a', 'A', { roles: ['rD', 'rN'], maxConsecutiveNights: 1 }), mkUser('b', 'B', { roles: ['rN'] })],
+      [weekly('monD', 1, DAY, { allowedRoles: ['rD'] }), weekly('tueD', 2, DAY, { allowedRoles: ['rD'] }),
+        weekly('thuN', 4, NIGHT, { allowedRoles: ['rN'] }), weekly('friN', 5, NIGHT, { allowedRoles: ['rN'] })]
+    );
+    const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
+    assert.strictEqual(holder(r, 'thuN'), 'a');
+    assert.strictEqual(holder(r, 'friN'), 'b', 'the limit blocks A');
+  }
+
+  // ---- the summary reports each person's overnight share and target
+  {
+    // Three days, each with a night, a day and a standby night seat;
+    // contractors hold two of the day seats. Counting seats: 3 overnight of 4,
+    // so the target is 75%. A holds a night, a day and a standby night: the
+    // standby shift is left out, so A's share is 1 of 2.
+    const standbyNight: ShiftType = { ...night, id: 'sbN', name: 'Standby night', standby: true };
+    const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [night, day, standbyNight]);
+    const draft: ScheduleDraft = {
+      startDate: '2026-06-01', endDate: '2026-06-03', userIds: ['a', 'b'],
+      contractorShifts: [
+        { date: '2026-06-01', shiftTypeId: 'day', label: null },
+        { date: '2026-06-02', shiftTypeId: 'day', label: null },
+      ],
+      assignments: [
+        { date: '2026-06-01', shiftTypeId: 'night', userId: 'a' },
+        { date: '2026-06-02', shiftTypeId: 'sbN', userId: 'a' },
+        { date: '2026-06-03', shiftTypeId: 'day', userId: 'a' },
+        { date: '2026-06-02', shiftTypeId: 'night', userId: 'b' },
+        { date: '2026-06-03', shiftTypeId: 'night', userId: 'b' },
+      ],
+      unfilled: [],
+    };
+    const { overnightShares, warnings } = summarizeSchedule(db, draft);
+    assert.deepStrictEqual(overnightShares, {
+      a: { overnight: 1, counting: 2, share: 0.5, target: 0.75 },
+      b: { overnight: 2, counting: 2, share: 1, target: 0.75 },
+    });
+    assert.ok(!warnings.some((w) => /overnight/i.test(w)), `no overnight warning: ${JSON.stringify(warnings)}`);
+
+    // The build reports the same summary.
+    const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03', contractorShifts: draft.contractorShifts });
+    for (const uid of ['a', 'b']) assert.strictEqual(r.overnightShares[uid].target, 0.75);
+  }
+}
+
 console.log('All scheduler tests passed.');

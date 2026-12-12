@@ -37,6 +37,9 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Hard rule** | A rule no assignment may break (role, started, not away, one shift a day, 8 h rest). |
 | **Eligible** | Breaks no hard rule and nothing the caller's policy blocks on. |
 | **Consecutive-night limit** | The most overnight shifts in a row the generator will assign a person. |
+| **Overnight shift** | A shift that crosses midnight. |
+| **Roster overnight share** | In one block, the overnight counting shifts as a share of all the counting shifts the generator fills, leaving out contractor shifts. |
+| **Overnight target** | The share of a person's counting shifts in one block that the generator aims to make overnight. For now it is the roster overnight share for everyone. |
 | **Schedulable day** | A day with a shift where the person has started, isn't away, and has no must-off day except an unaffordable one. |
 | **Shortfall** | How many counting shifts a person is below their required shifts. |
 | **Uncovered shortfall** | The part of a shortfall no vacation charge covers (no unworked must-off day, or no balance); the person just works fewer shifts. |
@@ -58,6 +61,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Rescue chain** | A bounded, recursive move: take a shift from a donor, then find that donor a replacement, and so on. Used only to prevent vacation charges. Code: `tryRescue`. |
 | **Roster figures** | For one person in a block: the mean and standard deviation of everyone else's preferred-off asks, with the SD floored at 1 day. The outlier cap and heavy askers both read them. Code: `rosterFigures`. |
 | **Protected day** | A donor's full-strength preferred-off day, from someone who isn't a heavy asker. Rescue chains never take a shift on it. |
+| **Overnight-share gap** | How far a person is below their overnight target: target × counting shifts held so far − overnight counting shifts held. Negative when above it. Code: `overnightGap`. |
 | **Rotation cursor** | A counter that carries over between builds, so exact ties don't always go to the same people. Code: `db.meta.rotationCursor`. |
 
 ---
@@ -70,13 +74,14 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 - **Shifts:** the included shift types (`shiftTypeIds`), with their days, headcount, times, standby flag and run range (`minRun`/`maxRun`), plus contractor shifts, whose seats are removed before filling.
 - **Time off:** must-off days (`timeOff` type `vacation`), preferred-off days (`timeOff` type `preferred`) and away time.
 - **Holidays:** non-workable ones remove the day's slots; workable ones drive holiday fairness, with `settings.holidaysRequiredPerYear`.
+- **Overnight target:** worked out once per build, before the greedy pass, from the seats being filled: the roster overnight share (overnight counting seats ÷ all counting seats, after contractor shifts are taken out; standby seats count for neither). For now every person's overnight target is that share. Code: `rosterOvernightShare`, `overnightTargetsFor`.
 - **Other schedules:** year balances count every other saved schedule, later blocks built first included, because a balance belongs to the vacation year. Holiday counts and preference standing count only **earlier blocks**: schedules that end before this block starts. The rotation cursor.
 
 **Out:**
 
 - `assignments`, and `unfilled` (the open shifts).
 - `vacationCharges`, all with cause `shortfall`.
-- `warnings` and `counts`, from `summarizeSchedule`.
+- `warnings`, `counts` and `overnightShares`, from `summarizeSchedule`.
 - `preferenceStats`: this block's preferred-off ask counts, stored on the schedule so later blocks can compute standing from it.
 - `nextRotationCursor`.
 
@@ -116,7 +121,7 @@ The comment at the top of `scheduler.ts` lists the goals in a different order fr
 8. **Run shape:** continue runs within their range, and rotate people off at the maximum.
 9. **Recovery days.**
 10. **Spread** each run-grouped shift type across the team, and avoid starting a run just before someone's preferred-off day.
-11. **Balance:** standby duty, overnight shifts and counting shifts.
+11. **Balance:** standby duty, the overnight target (toward it on counting slots; standby slots skip it) and counting shifts.
 12. **Rotation** breaks exact ties.
 
 After the greedy pass, the repair passes push hardest on required shifts and vacation charges, at the cost of goals 3 and 8–11.
@@ -139,7 +144,7 @@ flowchart TD
   I -- no progress --> R
   H -- no --> R[9. Retry open shifts<br/>greedy comparator, up to shift maximums]
   R --> J[10. Settle vacation<br/>shortfall charges on unworked must-off days]
-  J --> K[11. summarizeSchedule<br/>counts + warnings]
+  J --> K[11. summarizeSchedule<br/>counts, overnight shares + warnings]
 ```
 
 ### 1. Slots
@@ -200,7 +205,7 @@ For each slot, `fillSlot` takes every eligible person and sorts them. The first 
 | 11 | Times held this shift type (grouped types) | fewest, to spread runs |
 | 12 | Preferred-off day within the next `minRun` days, when starting a new run | no upcoming preferred-off day |
 | 13 | Times held this standby type (standby slots) | fewest |
-| 14 | Overnight shifts held (overnight slots) | fewest |
+| 14 | Overnight-share gap (counting slots; standby slots skip it) | on overnight slots, whoever is furthest **below** their overnight target; on day counting slots, whoever is furthest **above** it |
 | 15 | Counting shifts held (counting slots) | fewest |
 | 16 | Rotation: `(index in db.users + cursor) mod n` | lowest |
 
@@ -211,6 +216,8 @@ The winner gets the slot and the rotation cursor moves on one. If no one is elig
 **Slack** = schedulable days left from this date − counting shifts still needed to reach required shifts, floored at 0. Because of the floor, someone who can no longer reach their required shifts doesn't keep winning slots away from people who still can.
 
 **Would be charged** (tier 7) asks the settle step's per-person step (`settlePerson`) whether a one-shift shortfall would be charged to the person right now: true when they have a must-off day they haven't worked in a vacation year with balance left. Code: `couldBeCharged`. Slack still decides first, so someone who can still reach their required shifts later never takes the seat from someone who can't.
+
+**Overnight-share gap** (tier 14) compares the overnight counting shifts a person holds with their overnight target × the counting shifts they hold so far. Standby shifts count in neither. Everything above it is unchanged, so runs are kept together rather than split for a target, and hard limits such as the consecutive-night limit still block. Repair, rescue chains and the open-shift retry (step 9) don't consider it.
 
 **Recovery penalty** is 1 when the person's last stretch of worked days would get fewer rest days than `recoveryNeed` asks for. Continuing the same shift type the very next day is a run, not a return from rest, so it is never penalised.
 
@@ -238,7 +245,7 @@ A round that lowers the total predicted charge triggers single-hop repair again 
 
 ### 9. Retry open shifts
 
-Repair moves shifts around, so someone who wasn't eligible for an open shift during the greedy pass may be eligible now. After the rescue chains, each open shift, in date order, goes through `fillSlot` again: it goes to the best eligible person, ranked by the same comparator as the greedy pass, and the rotation cursor moves on one. A shift that still has no one eligible stays open.
+Repair moves shifts around, so someone who wasn't eligible for an open shift during the greedy pass may be eligible now. After the rescue chains, each open shift, in date order, goes through `fillSlot` again: it goes to the best eligible person, ranked by the same comparator as the greedy pass, less the overnight-share tier (tier 14), and the rotation cursor moves on one. A shift that still has no one eligible stays open.
 
 Filling every slot is the first goal, so an open shift may go to someone already at or above their required shifts, up to their shift maximum (eligibility blocks beyond it). Claims only rank people here too: if the only eligible person prefers that day off, they still get the shift. Repair doesn't run again afterwards, because giving out an open shift never leaves anyone further below their required shifts.
 
@@ -256,6 +263,8 @@ The generator settles through the shared settlement, `settleSchedule` (`shared/s
 - people scheduled on a preferred-off day
 - returns that cut into recovery days
 - outlier-cap demotions
+
+It also reports `overnightShares`: for each included person, the overnight counting shifts they hold, the counting shifts they hold, their overnight share of those (0 when they hold none) and their overnight target. Standby shifts are left out. There is no warning when someone is far from their target. The share is part of the build's result and of each re-summary; it is not stored on the schedule.
 
 The same function runs after admin reassigns, once the reassign has re-settled the whole schedule (step 10's `settleSchedule`), so the warnings reflect the new charges.
 
