@@ -11,7 +11,7 @@ We chose the narrowest view each screen can work with, not a "signed-in users se
 | Away time | all, with memo | their own, without memo | nothing | nothing |
 | Schedule assignments and unfilled slots | all | all | all | nothing |
 | Vacation charges and extra-day elections | all | their own | nothing | nothing |
-| Schedule warnings, counts, preference stats | all | nothing | nothing | nothing |
+| Schedule warnings, counts, preference stats, overnight shares | all | nothing | nothing | nothing |
 | Trades | all | ones they offered, were offered or claimed | open trades and giveaways still open to them | nothing |
 | Admin tab, full state dump | yes | refused | refused | refused |
 

@@ -62,7 +62,6 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Rescue chain** | A bounded, recursive move: take a shift from a donor, then find that donor a replacement, and so on. Used only to prevent vacation charges. Code: `tryRescue`. |
 | **Roster figures** | For one person in a block: the mean and standard deviation of everyone else's preferred-off asks, with the SD floored at 1 day. The outlier cap and heavy askers both read them. Code: `rosterFigures`. |
 | **Protected day** | A donor's full-strength preferred-off day, from someone who isn't a heavy asker. Rescue chains never take a shift on it. |
-| **Overnight-share gap** | How far a person is below their overnight target: target × counting shifts held so far − overnight counting shifts held. Negative when above it. Code: `overnightGap`. |
 | **Rotation cursor** | A counter that carries over between builds, so exact ties don't always go to the same people. Code: `db.meta.rotationCursor`. |
 
 ---
@@ -206,7 +205,7 @@ For each slot, `fillSlot` takes every eligible person and sorts them. The first 
 | 11 | Times held this shift type (grouped types) | fewest, to spread runs |
 | 12 | Preferred-off day within the next `minRun` days, when starting a new run | no upcoming preferred-off day |
 | 13 | Times held this standby type (standby slots) | fewest |
-| 14 | Overnight-share gap (counting slots; standby slots skip it) | on overnight slots, whoever is furthest **below** their overnight target; on day counting slots, whoever is furthest **above** it |
+| 14 | How far below their overnight target (counting slots; standby slots skip it) | on overnight slots, whoever is furthest **below** their overnight target; on day counting slots, whoever is furthest **above** it |
 | 15 | Counting shifts held (counting slots) | fewest |
 | 16 | Rotation: `(index in db.users + cursor) mod n` | lowest |
 
@@ -218,7 +217,7 @@ The winner gets the slot and the rotation cursor moves on one. If no one is elig
 
 **Would be charged** (tier 7) asks the settle step's per-person step (`settlePerson`) whether a one-shift shortfall would be charged to the person right now: true when they have a must-off day they haven't worked in a vacation year with balance left. Code: `couldBeCharged`. Slack still decides first, so someone who can still reach their required shifts later never takes the seat from someone who can't.
 
-**Overnight-share gap** (tier 14) compares the overnight counting shifts a person holds with their overnight target × the counting shifts they hold so far. Standby shifts count in neither. Everything above it is unchanged, so runs are kept together rather than split for a target, and hard limits such as the consecutive-night limit still block. Repair, rescue chains and the open-shift retry (step 9) don't consider it.
+**How far below their overnight target** (tier 14) compares the overnight counting shifts a person holds with their overnight target × the counting shifts they hold so far (negative when they are above it). Code: `overnightGap`. Standby shifts count in neither. Everything above it is unchanged, so runs are kept together rather than split for a target, and hard limits such as the consecutive-night limit still block. Repair, rescue chains and the open-shift retry (step 9) don't consider it.
 
 #### How overnight preferences become targets
 
@@ -258,7 +257,7 @@ A round that lowers the total predicted charge triggers single-hop repair again 
 
 ### 9. Retry open shifts
 
-Repair moves shifts around, so someone who wasn't eligible for an open shift during the greedy pass may be eligible now. After the rescue chains, each open shift, in date order, goes through `fillSlot` again: it goes to the best eligible person, ranked by the same comparator as the greedy pass, less the overnight-share tier (tier 14), and the rotation cursor moves on one. A shift that still has no one eligible stays open.
+Repair moves shifts around, so someone who wasn't eligible for an open shift during the greedy pass may be eligible now. After the rescue chains, each open shift, in date order, goes through `fillSlot` again: it goes to the best eligible person, ranked by the same comparator as the greedy pass, less the overnight target tier (tier 14), and the rotation cursor moves on one. A shift that still has no one eligible stays open.
 
 Filling every slot is the first goal, so an open shift may go to someone already at or above their required shifts, up to their shift maximum (eligibility blocks beyond it). Claims only rank people here too: if the only eligible person prefers that day off, they still get the shift. Repair doesn't run again afterwards, because giving out an open shift never leaves anyone further below their required shifts.
 
