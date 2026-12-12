@@ -184,6 +184,16 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
   assert.deepStrictEqual(runOf(db).tokens, { input: 11, output: 7, cacheRead: 103, cacheWrite: 24 });
 }
 
+// ---- the scripted agent can quote a note from its brief in a reason, as e2e needs ----
+{
+  const db = mkDb();
+  db.users.find((u) => u.id === 'b')!.preferenceNote = { text: 'More shifts, please', status: 'passed' };
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people: db.users.map((u) => ({ userId: u.id, ...usualValues(u) })) }));
+  const [mine] = heldBy(run, 'a');
+  await runAgentPass(memory(db), run.id, scriptedAgent({ calls: [handTo(mine, 'b', "Ben's note: '{note:b}'; Ann's: '{note:a}'")] }));
+  assert.strictEqual(runOf(db).moves[0].reason, "Ben's note: 'More shifts, please'; Ann's: ''");
+}
+
 // ---- the scripted agent is test-only ----
 assert.throws(() => useScriptedAgent({ calls: [] }, {}), /tests only/);
 assert.throws(() => useScriptedAgent({ calls: [] }, { E2E_TESTING: '1', NODE_ENV: 'production' }), /tests only/);

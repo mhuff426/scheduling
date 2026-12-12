@@ -8,7 +8,12 @@ import { testHooksEnabled } from './testHooks.js';
 
 type Env = Record<string, string | undefined>;
 
-/** What the scripted agent plays: its calls, in order, then (optionally) a failure. */
+/**
+ * What the scripted agent plays: its calls, in order, then (optionally) a
+ * failure. In a move's reason, `{note:<userId>}` becomes that person's note
+ * as the brief gave it ('' when the brief has none), so e2e can show a note
+ * reaching the agent.
+ */
 export interface AgentScript {
   calls: AgentToolCall[];
   /** After the calls, stop with this error, as an API failure or timeout would. */
@@ -25,12 +30,18 @@ export function scriptedAgent(script: AgentScript): SchedulingAgent & { results:
     async run(session: AgentSession) {
       for (const call of script.calls) {
         if (script.turnMs) await new Promise((r) => setTimeout(r, script.turnMs));
-        results.push(session.call(call));
+        results.push(session.call(withNotes(session, call)));
         if (!(await session.endTurn())) return;
       }
       if (script.fail) throw new AgentStopped(script.fail);
     },
   };
+}
+
+function withNotes(session: AgentSession, call: AgentToolCall): AgentToolCall {
+  if (call.tool !== 'reassign' && call.tool !== 'swap') return call;
+  const note = (userId: string) => session.brief.notes.find((n) => n.userId === userId)?.text ?? '';
+  return { ...call, reason: call.reason.replace(/\{note:([^}]+)\}/g, (_, userId: string) => note(userId)) };
 }
 
 let script: AgentScript | null = null;

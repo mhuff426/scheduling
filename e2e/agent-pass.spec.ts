@@ -35,10 +35,11 @@ async function toConfirm(page) {
   for (let i = 0; i < 3; i++) await buildModal(page).getByRole('button', { name: 'Next', exact: true }).click();
 }
 
-// Runs the Build with the agent pass ticked; the preview opens.
-async function runWithAgent(page) {
+// Runs the Build with the agent pass ticked (and any run instructions); the preview opens.
+async function runWithAgent(page, instructions = '') {
   await toConfirm(page);
   await agentPassBox(page).check();
+  if (instructions) await buildModal(page).getByTestId('agent-run-instructions').fill(instructions);
   await buildModal(page).getByRole('button', { name: 'Run', exact: true }).click();
   await expect(buildModal(page)).toHaveCount(0);
   await expect(preview(page)).toBeVisible();
@@ -49,7 +50,7 @@ const state = async (request) => (await request.get('/api/state')).json();
 // The generator draft the UI's Build makes (the generator is deterministic):
 // a run with no moves, read and then discarded. Then the move the script
 // plays: one of Bea's Day shifts handed to Cy on a day Cy is free.
-async function scriptedMove(page, request, extra: Record<string, unknown> = {}) {
+async function scriptedMove(page, request, extra: Record<string, unknown> = {}, reason = 'Cy prefers days') {
   await runWithAgent(page);
   const [run] = (await state(request)).agentRuns;
   expect((await request.delete(`/api/agent-runs/${run.id}`)).ok()).toBeTruthy();
@@ -58,7 +59,7 @@ async function scriptedMove(page, request, extra: Record<string, unknown> = {}) 
     && !assignments.some((b) => b.userId === 'u-cy' && b.date === a.date))!;
   expect(mine).toBeTruthy();
   const calls = [
-    { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-bea' }, to: { kind: 'person', userId: 'u-cy' }, reason: 'Cy prefers days' },
+    { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-bea' }, to: { kind: 'person', userId: 'u-cy' }, reason },
     // Blocked: Bea already holds it.
     { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-cy' }, to: { kind: 'person', userId: 'u-cy' }, reason: 'again' },
     { tool: 'finish' },
@@ -263,5 +264,45 @@ test.describe('with a key', () => {
     await preview(page).getByRole('button', { name: 'Save generator draft' }).click();
     await expect(preview(page).getByRole('alert')).toHaveText(STALE);
     expect((await state(request)).schedules).toEqual([]);
+  });
+
+  // #125: under the test hooks the screener is the Claude stub, scripted
+  // here; the scripted agent quotes the note its brief carries ({note:…}).
+  test("an unscreened note is screened before the run and reaches the agent; a move's reason cites it", async ({ page, request }) => {
+    const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+    const users = SEED.users.map((u) => (u.id === 'u-cy' ? { ...u, preferenceNote: { text: 'Days suit me best', status: 'unscreened' } } : u));
+    expect((await request.post('/api/test/reset', { data: { ...SEED, users, settings: { ...SEED.settings, cadence } } })).ok()).toBeTruthy();
+    expect((await request.put('/api/anthropic-key', { data: { key: KEY } })).ok()).toBeTruthy();
+    const passed = { content: [{ type: 'text', text: JSON.stringify({ outcome: 'passed', reason: '' }) }] };
+    expect((await request.post('/api/test/claude', { data: { replies: [passed] } })).ok()).toBeTruthy();
+
+    // The first run (learning the draft) screens the note before the agent starts.
+    await scriptedMove(page, request, {}, "Cy's note: '{note:u-cy}'");
+    const cy = (await state(request)).users.find((u) => u.id === 'u-cy');
+    expect(cy.preferenceNote.status).toBe('passed');
+
+    await page.reload();
+    await runWithAgent(page);
+    await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
+    await expect(preview(page).getByTestId('agent-pass-moves')).toContainText("Bea → Cy — Cy's note: 'Days suit me best'");
+  });
+
+  test('run instructions: names it can\'t match are warned about; kept on the run, never for the next', async ({ page, request }) => {
+    await runWithAgent(page, 'Give Cy the day shifts. Keep Zed off nights.');
+    await expect(preview(page).getByTestId('agent-pass-instruction-warnings')).toContainText("Couldn't match a name: 'Zed'");
+    await expect(preview(page).getByTestId('agent-pass-instruction-warnings')).not.toContainText('Cy');
+    const [run] = (await state(request)).agentRuns;
+    expect(run.instructions).toBe('Give Cy the day shifts. Keep Zed off nights.');
+    expect((await request.delete(`/api/agent-runs/${run.id}`)).ok()).toBeTruthy();
+
+    // Opened again: the run instructions start empty.
+    await page.reload();
+    await toConfirm(page);
+    await agentPassBox(page).check();
+    await expect(buildModal(page).getByTestId('agent-run-instructions')).toHaveValue('');
+    await buildModal(page).getByRole('button', { name: 'Run', exact: true }).click();
+    await expect(preview(page)).toBeVisible();
+    expect((await state(request)).agentRuns[0].instructions).toBe('');
+    await expect(preview(page).getByTestId('agent-pass-instruction-warnings')).toHaveCount(0);
   });
 });
