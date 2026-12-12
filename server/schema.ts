@@ -61,6 +61,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`status\` VARCHAR(16) NOT NULL,
     \`flag\` VARCHAR(32) NULL,
     \`reason\` TEXT NULL,
+    \`review\` VARCHAR(16) NULL,
     FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`roles\` (
@@ -584,6 +585,7 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   // only a database made between #118 and #119 lacks these.
   await ensureColumn(pool, 'preference_notes', 'flag', '`flag` VARCHAR(32) NULL');
   await ensureColumn(pool, 'preference_notes', 'reason', '`reason` TEXT NULL');
+  await ensureColumn(pool, 'preference_notes', 'review', '`review` VARCHAR(16) NULL');
   // MySQL UNIQUE allows multiple NULLs, so this is safe while email is still optional.
   await ensureIndex(pool, 'users', 'uq_users_email', 'UNIQUE KEY `uq_users_email` (`email`)');
   await migrateToVacationYears(pool);

@@ -109,13 +109,13 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         (u.roles || []).forEach((rid, j) => userRoles.push([u.id, rid, j]));
         if (u.preferenceNote) {
           const n = u.preferenceNote;
-          notes.push([u.id, n.text, n.status, n.flag ?? null, n.reason ?? null]);
+          notes.push([u.id, n.text, n.status, n.flag ?? null, n.reason ?? null, n.review ?? null]);
         }
       });
       return [
         { table: 'users', columns: ['id', 'name', 'vacation_days', 'color', 'required_shifts', 'max_shifts_override', 'max_consecutive_nights', 'start_date', 'theme', 'version', 'position', 'first_name', 'last_name', 'email', 'employee_id', 'overnight_preference'], rows: users },
         { table: 'user_roles', columns: ['user_id', 'role_id', 'position'], rows: userRoles },
-        { table: 'preference_notes', columns: ['user_id', 'text', 'status', 'flag', 'reason'], rows: notes },
+        { table: 'preference_notes', columns: ['user_id', 'text', 'status', 'flag', 'reason', 'review'], rows: notes },
       ];
     }
     case 'roles':
@@ -375,6 +375,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     text: r.text, status: r.status,
     ...(r.flag == null ? {} : { flag: r.flag }),
     ...(r.reason == null ? {} : { reason: r.reason }),
+    ...(r.review == null ? {} : { review: r.review }),
   }]));
   const users: User[] = userRows.map((r) => ({
     id: r.id,

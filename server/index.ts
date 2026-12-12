@@ -16,6 +16,7 @@ import {
 } from './anthropicKey.js';
 import { checkApiKey, getClaude, useScriptedClaude, type ClaudeScript } from './claude.js';
 import { claudeScreener, screenNote, type ScreeningDeps } from './preferenceScreening.js';
+import { reviewPreferenceNote } from './preferenceReview.js';
 import { testHooksEnabled } from './testHooks.js';
 import { appSecret } from './config.js';
 import { updateSettings } from './cadence.js';
@@ -336,6 +337,11 @@ app.put('/api/users/:id', handle((req, res) =>
     }
     return user;
   })));
+
+// An admin clears or upholds a flagged note (#120); the body carries the
+// decision and the note's text as the admin read it.
+app.put('/api/users/:id/preference-note/review', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => reviewPreferenceNote(db, ctx, { ...req.body, id: req.params.id }))));
 
 app.delete('/api/users/:id', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => removePerson(db, ctx, { id: req.params.id }), async (removed) => {
