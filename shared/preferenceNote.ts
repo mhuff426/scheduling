@@ -38,11 +38,41 @@ export const PREFERENCE_NOTE_FLAG_LABEL = {
   'off-limits': 'Reaches for required shifts, the shift maximum, vacation or pay',
 } as const satisfies Record<PreferenceNoteFlag, string>;
 
+// Every flag, in the label's order: what the screener may answer.
+export const PREFERENCE_NOTE_FLAGS = Object.keys(PREFERENCE_NOTE_FLAG_LABEL) as PreferenceNoteFlag[];
+
+// A flag as a plain sentence: the reason given when the screener gives none.
+export const PREFERENCE_NOTE_FLAG_SENTENCE = {
+  'rules-out': 'It rules out a whole kind of shift or day.',
+  'other-people': 'It mentions or asks about other people.',
+  'instructions': 'It gives the scheduler instructions.',
+  'off-limits': 'It asks about required shifts, the shift maximum, vacation or pay.',
+} as const satisfies Record<PreferenceNoteFlag, string>;
+
 // What the writer and admins are shown for an admin's decision on a flag.
 export const PREFERENCE_NOTE_REVIEW_LABEL = {
   cleared: 'Flag cleared',
   upheld: 'Flag upheld',
 } as const satisfies Record<PreferenceNoteReview, string>;
+
+// What the writer is told of an admin's decision, in their notification and
+// on their Preferences screen. Never the note's text or reason.
+export const PREFERENCE_NOTE_REVIEW_TOLD = {
+  cleared: 'An admin cleared the flag on your preference note. It can be used when a schedule is reworked.',
+  upheld: "An admin upheld the flag on your preference note. It isn't used when a schedule is reworked; edit it to have it screened again.",
+} as const satisfies Record<PreferenceNoteReview, string>;
+
+/**
+ * Where a note stands with flagging and review: not flagged, flagged and
+ * awaiting an admin's decision, or flagged and then cleared or upheld. A
+ * decision counts only on a flagged note.
+ */
+export type PreferenceNoteFlagState = 'not-flagged' | 'awaiting-review' | PreferenceNoteReview;
+
+export function preferenceNoteFlagState(note: PreferenceNote): PreferenceNoteFlagState {
+  if (note.status !== 'flagged') return 'not-flagged';
+  return note.review ?? 'awaiting-review';
+}
 
 /** A flagged note's reason in words: which rule, then the screener's reason. Null unless flagged. */
 export function preferenceNoteFlagText(note: PreferenceNote): string | null {
@@ -56,5 +86,5 @@ export function preferenceNoteFlagText(note: PreferenceNote): string | null {
  */
 export function mayReachAgent(note: PreferenceNote | undefined): boolean {
   if (!note) return false;
-  return note.status === 'passed' || (note.status === 'flagged' && note.review === 'cleared');
+  return note.status === 'passed' || preferenceNoteFlagState(note) === 'cleared';
 }

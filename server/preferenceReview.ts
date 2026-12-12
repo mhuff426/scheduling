@@ -4,21 +4,15 @@
 // note replaces it (people.ts), which drops the decision and screens again.
 // Whether a note may reach the agent is mayReachAgent (shared/preferenceNote.ts).
 import { notify } from './notifications.js';
+import { PREFERENCE_NOTE_REVIEW_TOLD } from '../shared/preferenceNote.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
-import type { Db, PreferenceNote, PreferenceNoteReview } from '../shared/types.js';
+import type { Db, PreferenceNote } from '../shared/types.js';
 
 export interface NoteReview {
   id: string;        // the writer's id
   decision: unknown; // 'cleared' | 'upheld'
   text: unknown;     // the note's text as the admin read it
 }
-
-// What the writer is told. Never the note's text or reason: the writer has
-// those on their Preferences screen.
-const TOLD: Record<PreferenceNoteReview, string> = {
-  cleared: 'An admin cleared the flag on your preference note. It can be used when a schedule is reworked.',
-  upheld: "An admin upheld the flag on your preference note. It isn't used when a schedule is reworked; edit it to have it screened again.",
-};
 
 /**
  * Records an admin's decision on `id`'s flagged note and tells the writer.
@@ -37,6 +31,6 @@ export function reviewPreferenceNote(
   if (note.text !== text) return refuse('stale', 'This note has changed since you read it. Reload to see it.');
   if (note.status !== 'flagged') return refuse('conflict', 'Only a flagged note can be reviewed.');
   note.review = decision;
-  notify(db, id, TOLD[decision]);
+  notify(db, id, PREFERENCE_NOTE_REVIEW_TOLD[decision]);
   return ok(note);
 }

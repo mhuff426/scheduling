@@ -8,7 +8,8 @@ import {
   overnightPreferenceFrom,
 } from '../../../shared/overnightPreference.js';
 import {
-  PREFERENCE_NOTE_MAX, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagText, preferenceNoteTextFrom,
+  PREFERENCE_NOTE_MAX, PREFERENCE_NOTE_REVIEW_TOLD, PREFERENCE_NOTE_STATUS_LABEL,
+  preferenceNoteFlagState, preferenceNoteFlagText, preferenceNoteTextFrom,
 } from '../../../shared/preferenceNote.js';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import type { AppState, User, Holiday } from '../../../shared/types.js';
@@ -37,6 +38,8 @@ export default function Preferences({ db, currentUser, act }: Props) {
   // The preference note as typed, kept with whose it is so it never shows for
   // another person after a user switch; null until edited. Saved with Save note.
   const savedNote = currentUser.preferenceNote;
+  const flagText = savedNote ? preferenceNoteFlagText(savedNote) : null;
+  const flagState = savedNote ? preferenceNoteFlagState(savedNote) : 'not-flagged';
   const [noteDraft, setNoteDraft] = useState<{ userId: string; text: string } | null>(null);
   const noteText = noteDraft?.userId === currentUser.id ? noteDraft.text : null;
   const setNoteText = (text: string | null) => setNoteDraft(text === null ? null : { userId: currentUser.id, text });
@@ -196,18 +199,14 @@ export default function Preferences({ db, currentUser, act }: Props) {
             {savedNote ? <>Status: <strong>{PREFERENCE_NOTE_STATUS_LABEL[savedNote.status]}</strong></> : 'No note saved.'}
           </span>
         </div>
-        {savedNote && preferenceNoteFlagText(savedNote) && (
+        {flagText && (
           <p className="small note-flag">
-            <span data-testid="preference-note-reason">{preferenceNoteFlagText(savedNote)}</span>
-            {!savedNote.review && <span className="muted"> A flagged note isn't used until an admin reviews it.</span>}
+            <span data-testid="preference-note-reason">{flagText}</span>
+            {flagState === 'awaiting-review' && <span className="muted"> A flagged note isn't used until an admin reviews it.</span>}
           </p>
         )}
-        {savedNote?.status === 'flagged' && savedNote.review && (
-          <p className="small note-flag" data-testid="preference-note-review">
-            {savedNote.review === 'cleared'
-              ? 'An admin cleared the flag: this note can be used when a schedule is reworked.'
-              : "An admin upheld the flag: this note isn't used when a schedule is reworked. Edit it to have it screened again."}
-          </p>
+        {(flagState === 'cleared' || flagState === 'upheld') && (
+          <p className="small note-flag" data-testid="preference-note-review">{PREFERENCE_NOTE_REVIEW_TOLD[flagState]}</p>
         )}
       </div>
 

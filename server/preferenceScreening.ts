@@ -13,6 +13,7 @@ import type { Mutate } from './outcome.js';
 import { HAIKU } from './claude.js';
 import { can } from './capabilities.js';
 import { notify } from './notifications.js';
+import { PREFERENCE_NOTE_FLAGS, PREFERENCE_NOTE_FLAG_SENTENCE } from '../shared/preferenceNote.js';
 import type { Db, PreferenceNote, PreferenceNoteFlag, User } from '../shared/types.js';
 
 /** What the screener makes of a note's text. */
@@ -119,22 +120,12 @@ function recordVerdict(db: Db, userId: string, text: string, verdict: Verdict): 
 /** The screening skill: the system prompt, kept in the repo beside the agent's. */
 export const SCREENING_SKILL = readFileSync(new URL('./agent/skills/screen-preference-note.md', import.meta.url), 'utf8');
 
-const FLAGS: readonly PreferenceNoteFlag[] = ['rules-out', 'other-people', 'instructions', 'off-limits'];
-
-// What a flag says when the screener gives no reason of its own.
-const PLAIN_REASON: Record<PreferenceNoteFlag, string> = {
-  'rules-out': 'It rules out a whole kind of shift or day.',
-  'other-people': 'It mentions or asks about other people.',
-  'instructions': 'It gives the scheduler instructions.',
-  'off-limits': 'It asks about required shifts, the shift maximum, vacation or pay.',
-};
-
 const REASON_MAX = 300;
 
 const ANSWER_SCHEMA = {
   type: 'object',
   properties: {
-    outcome: { type: 'string', enum: ['passed', ...FLAGS] },
+    outcome: { type: 'string', enum: ['passed', ...PREFERENCE_NOTE_FLAGS] },
     reason: { type: 'string' },
   },
   required: ['outcome', 'reason'],
@@ -167,8 +158,8 @@ function verdictFrom(reply: Anthropic.Message): Verdict {
     throw new Error("The screener's answer wasn't JSON.");
   }
   if (answer.outcome === 'passed') return { status: 'passed' };
-  const flag = FLAGS.find((f) => f === answer.outcome);
+  const flag = PREFERENCE_NOTE_FLAGS.find((f) => f === answer.outcome);
   if (!flag) throw new Error("The screener's answer had no known outcome.");
   const reason = typeof answer.reason === 'string' ? answer.reason.trim() : '';
-  return { status: 'flagged', flag, reason: reason ? reason.slice(0, REASON_MAX) : PLAIN_REASON[flag] };
+  return { status: 'flagged', flag, reason: reason ? reason.slice(0, REASON_MAX) : PREFERENCE_NOTE_FLAG_SENTENCE[flag] };
 }

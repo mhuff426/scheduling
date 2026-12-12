@@ -8,7 +8,10 @@ import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
-import { PREFERENCE_NOTE_REVIEW_LABEL, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagText } from '../../../shared/preferenceNote.js';
+import {
+  PREFERENCE_NOTE_REVIEW_LABEL, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagState, preferenceNoteFlagText,
+  type PreferenceNoteFlagState,
+} from '../../../shared/preferenceNote.js';
 import type { ApiKeyStatus, AppState, PreferenceNoteReview, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
@@ -498,10 +501,8 @@ function Settings({ db, act }: Props) {
 // Flagged notes come first (those awaiting a decision before those decided),
 // each with Clear flag and Uphold (#120). The note itself is the writer's to change.
 function PreferenceNotes({ db, act }: Props) {
-  const rank = (u: User) => {
-    const n = u.preferenceNote!;
-    return n.status !== 'flagged' ? 2 : n.review ? 1 : 0;
-  };
+  const RANK: Record<PreferenceNoteFlagState, number> = { 'awaiting-review': 0, cleared: 1, upheld: 1, 'not-flagged': 2 };
+  const rank = (u: User) => RANK[preferenceNoteFlagState(u.preferenceNote!)];
   const withNotes = db.users.filter((u) => u.preferenceNote).sort((a, b) => rank(a) - rank(b));
   const review = (u: User, decision: PreferenceNoteReview) =>
     act(() => api.reviewPreferenceNote(u.id, decision, u.preferenceNote!.text));
@@ -518,24 +519,26 @@ function PreferenceNotes({ db, act }: Props) {
           <tbody>
             {withNotes.map((u) => {
               const note = u.preferenceNote!;
+              const flagText = preferenceNoteFlagText(note);
+              const flagState = preferenceNoteFlagState(note);
               return (
                 <tr key={u.id}>
                   <td>{u.name}</td>
                   <td className="preference-note-text">{note.text}</td>
                   <td>
                     {PREFERENCE_NOTE_STATUS_LABEL[note.status]}
-                    {preferenceNoteFlagText(note) && <div className="muted small">{preferenceNoteFlagText(note)}</div>}
-                    {note.status === 'flagged' && note.review && (
-                      <div className="small"><strong>{PREFERENCE_NOTE_REVIEW_LABEL[note.review]}</strong></div>
+                    {flagText && <div className="muted small">{flagText}</div>}
+                    {(flagState === 'cleared' || flagState === 'upheld') && (
+                      <div className="small"><strong>{PREFERENCE_NOTE_REVIEW_LABEL[flagState]}</strong></div>
                     )}
                   </td>
                   <td className="row-actions">
-                    {note.status === 'flagged' && (
+                    {flagState !== 'not-flagged' && (
                       <>
-                        <button type="button" className="btn sm" disabled={note.review === 'cleared'} onClick={() => review(u, 'cleared')}>
+                        <button type="button" className="btn sm" disabled={flagState === 'cleared'} onClick={() => review(u, 'cleared')}>
                           Clear flag
                         </button>
-                        <button type="button" className="btn ghost sm" disabled={note.review === 'upheld'} onClick={() => review(u, 'upheld')}>
+                        <button type="button" className="btn ghost sm" disabled={flagState === 'upheld'} onClick={() => review(u, 'upheld')}>
                           Uphold
                         </button>
                       </>
