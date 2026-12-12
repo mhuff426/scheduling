@@ -9,7 +9,7 @@
 
 import { newId } from './db.js';
 import { bumpVersion, staleRefusal } from './staleness.js';
-import { generateSchedule, resettle, summarizeSchedule } from './scheduler.js';
+import { applySummary, generateSchedule, resettle, summarizeSchedule } from './scheduler.js';
 import { contractorSeats, contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import {
   ADMIN_REASSIGN_POLICY, needsConfirmation, dryRunOverdrawWarnings, parseConfirmedWarnings, scheduleEligibility,
@@ -327,10 +327,7 @@ export function reassignShift(db: Db, { actor }: CommandContext, input: Reassign
   const settled = resettle(db, schedule);
   notifySettlementChanges(db, schedule, settled, { actorId: actor.id, because: 'an admin reassigned a shift' });
 
-  const { counts, warnings, overnightShares } = summarizeSchedule(db, schedule);
-  schedule.counts = counts;
-  schedule.warnings = warnings;
-  schedule.overnightShares = overnightShares;
+  applySummary(schedule, summarizeSchedule(db, schedule));
   return ok(schedule);
 }
 

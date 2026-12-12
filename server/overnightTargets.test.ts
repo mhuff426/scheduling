@@ -2,11 +2,11 @@
 // Overnight targets: how each person's overnight preference becomes the share
 // of their counting shifts the generator aims to make overnight.
 import assert from 'assert';
-import { overnightTargets, type OvernightAsker } from './overnightTargets.js';
+import { overnightTargets, type PersonOvernightPreference } from './overnightTargets.js';
 
-// A person asking `preference` (a whole percentage, or null for No
+// A person with overnight preference `preference` (a whole percentage, or null for No
 // preference), with 10 required shifts unless given.
-const p = (id: string, preference: number | null, requiredShifts = 10): OvernightAsker => ({ id, preference, requiredShifts });
+const p = (id: string, preference: number | null, requiredShifts = 10): PersonOvernightPreference => ({ id, preference, requiredShifts });
 
 // Targets are fractions; compare to a few decimal places.
 function assertTargets(actual: Record<string, number>, expected: Record<string, number>, msg: string) {
@@ -23,7 +23,7 @@ assertTargets(
   '12 of 30 counting seats are overnight'
 );
 
-// ---- a lone 90% ask among No preference: the 90% is kept, the others come down
+// ---- a lone 90% preference among No preference: the 90% is kept, the others come down
 {
   // 15 of 30 seats are overnight (50%). A's 90% takes 9 of them, leaving 6 for
   // B and C: each comes down 20 points, to 30%.
@@ -41,14 +41,14 @@ assertTargets(
   'too many overnight seats'
 );
 
-// ---- the above-share asks alone want more than there is: they are scaled down evenly
+// ---- the above-share preferences alone want more than there is: they are scaled down evenly
 {
-  // 9 of 30 seats are overnight (30%). A and B ask for 10 + 8 = 18 of them:
-  // C comes down to 0 and A and B get half their asks.
+  // 9 of 30 seats are overnight (30%). A and B prefer 10 + 8 = 18 of them:
+  // C comes down to 0 and A and B get half their preferences.
   assertTargets(
     overnightTargets([p('a', 100), p('b', 80), p('c', null)], { overnight: 9, counting: 30 }),
     { a: 0.5, b: 0.4, c: 0 },
-    'above-share asks scaled down'
+    'above-share preferences scaled down'
   );
 }
 
@@ -62,7 +62,7 @@ assertTargets(
     { a: 1, b: 0, c: 0.2 },
     'the 0% floor'
   );
-  // Cap: 15 of 30 overnight (50%), asks of 90%, 0% and 0% want only 9. A stops
+  // Cap: 15 of 30 overnight (50%), preferences of 90%, 0% and 0% want only 9. A stops
   // at 100%, and B and C go up 25 points to take the rest.
   assertTargets(
     overnightTargets([p('a', 90), p('b', 0), p('c', 0)], { overnight: 15, counting: 30 }),
@@ -85,7 +85,7 @@ assertTargets(
 
 // ---- people with different required shifts are weighted accordingly
 {
-  // 15 of 30 overnight (50%). A, with 20 required shifts, asks 60%: 12 seats.
+  // 15 of 30 overnight (50%). A, with 20 required shifts, prefers 60%: 12 seats.
   // That leaves 3 for B's 10 required shifts, so B comes down to 30%. (Were
   // they weighted equally, B would come down only to 40%.)
   assertTargets(
@@ -95,7 +95,7 @@ assertTargets(
   );
 }
 
-// ---- nobody has required shifts: the asks weigh equally
+// ---- nobody has required shifts: the preferences weigh equally
 assertTargets(
   overnightTargets([p('a', 90, 0), p('b', null, 0), p('c', null, 0)], { overnight: 15, counting: 30 }),
   { a: 0.9, b: 0.3, c: 0.3 },
