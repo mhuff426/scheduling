@@ -73,6 +73,10 @@ export interface EligibilityInput {
   facts: DayFacts;
   shiftTypes: Record<string, ShiftType>;
   policy: EligibilityPolicy;
+  // How blocking reasons and warnings name the person: their name, unless the
+  // caller words them otherwise (the agent pass sees people only by opaque
+  // id, ADR 0007).
+  name?: string;
 }
 
 export type Eligibility =
@@ -169,7 +173,10 @@ export function withinConsecutiveNightLimit(person: User, held: Pick<HeldShifts,
 
 const blocked = (reason: string): Eligibility => ({ eligible: false, reason });
 
-export function checkEligibility({ person, date, shiftType, held, facts, shiftTypes, policy }: EligibilityInput): Eligibility {
+export function checkEligibility(input: EligibilityInput): Eligibility {
+  const { person, date, shiftType, held, facts, shiftTypes, policy } = input;
+  // Messages name the person as the caller asked.
+  const name = input.name ?? person.name;
   const warnings: EligibilityWarning[] = [];
   // A limit the policy blocks on returns its reason; `warn` collects it.
   const limit = (action: LimitAction, kind: EligibilityWarning['kind'], message: string): Eligibility | null => {
@@ -179,30 +186,30 @@ export function checkEligibility({ person, date, shiftType, held, facts, shiftTy
   };
 
   if (!hasRequiredRole(person, shiftType))
-    return blocked(`${person.name} doesn't have a role allowed for that shift.`);
+    return blocked(`${name} doesn't have a role allowed for that shift.`);
   const off = facts.mustOff(date);
   if (off) {
     const action = off.affordable ? policy.affordableMustOff : policy.unaffordableMustOff;
     // Blocked or warned, the message names the day.
-    const r = limit(action, 'must-off day', `${date} is one of ${person.name}'s must-off days.`);
+    const r = limit(action, 'must-off day', `${date} is one of ${name}'s must-off days.`);
     if (r) return r;
   }
   if (isBeforeStart(person, date))
-    return blocked(`${person.name} hasn't started yet (starts ${person.startDate}).`);
-  if (facts.isAway(date)) return blocked(`${person.name} is on away time that day.`);
-  if (held.on(date)) return blocked(`${person.name} already works a shift that day.`);
+    return blocked(`${name} hasn't started yet (starts ${person.startDate}).`);
+  if (facts.isAway(date)) return blocked(`${name} is on away time that day.`);
+  if (held.on(date)) return blocked(`${name} already works a shift that day.`);
   if (!restOk(held.all(), shiftTypes, date, shiftType))
-    return blocked(`${person.name} would have less than 8 hours of rest around that shift.`);
+    return blocked(`${name} would have less than 8 hours of rest around that shift.`);
   if (!withinConsecutiveNightLimit(person, held, shiftTypes, date, shiftType)) {
     const r = limit(policy.consecutiveNightLimit, 'consecutive-night limit',
-      `${person.name} would exceed their ${person.maxConsecutiveNights}-night limit on consecutive overnight shifts.`);
+      `${name} would exceed their ${person.maxConsecutiveNights}-night limit on consecutive overnight shifts.`);
     if (r) return r;
   }
   // Only counting shifts count toward the shift maximum.
   const max = shiftMaximum(person);
   if (isCountingShiftType(shiftType) && held.countingShifts() + 1 > max) {
     const r = limit(policy.shiftMaximum, 'shift maximum',
-      `${person.name} is already at their maximum of ${max} shifts for this schedule.`);
+      `${name} is already at their maximum of ${max} shifts for this schedule.`);
     if (r) return r;
   }
   return { eligible: true, warnings };
