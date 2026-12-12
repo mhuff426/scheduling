@@ -310,3 +310,10 @@ export interface Db {
 // What GET /api/state returns: the whole db plus a derived, never-persisted map.
 // fullDays: on tab reads that carry must-off days, the dates that are full (ADR 0002).
 export type AppState = Db & { preferenceStandings?: Record<string, number>; fullDays?: string[] };
+
+// What the Anthropic API key routes return (ADR 0008): whether a key is set and
+// its last four characters, never the key itself.
+export type ApiKeyStatus =
+  | { state: 'none' }
+  | { state: 'set'; last4: string }
+  | { state: 'unreadable' }; // stored, but APP_SECRET is missing or changed

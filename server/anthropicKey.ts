@@ -5,7 +5,7 @@
 import crypto from 'node:crypto';
 import type { Pool } from 'mysql2/promise';
 import { ok, refuse, requireCan, type Outcome, type Refused } from './outcome.js';
-import type { User } from '../shared/types.js';
+import type { ApiKeyStatus, User } from '../shared/types.js';
 
 // ---------------------------------------------------------------------------
 // Encryption: AES-256-GCM under a key derived from APP_SECRET
@@ -101,12 +101,6 @@ export function apiKeyProblem(key: string): string | null {
 // ---------------------------------------------------------------------------
 // The commands (ADR 0003 outcomes)
 // ---------------------------------------------------------------------------
-
-/** What the Admin screen may know about the key: never the key itself. */
-export type ApiKeyStatus =
-  | { state: 'none' }
-  | { state: 'set'; last4: string }
-  | { state: 'unreadable' }; // stored, but APP_SECRET is missing or changed
 
 export interface ApiKeyContext {
   actor: User;
