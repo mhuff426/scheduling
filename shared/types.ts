@@ -67,7 +67,13 @@ export interface PreferenceNote {
   // Seen by the writer and admins only, like the note.
   flag?: PreferenceNoteFlag;
   reason?: string;
+  // Set only on a flagged note an admin has reviewed (#120): 'cleared' lets
+  // it reach the agent, 'upheld' keeps it unused. Editing the note drops it.
+  review?: PreferenceNoteReview;
 }
+
+// An admin's decision on a flagged note (#120).
+export type PreferenceNoteReview = 'cleared' | 'upheld';
 
 export interface ShiftType {
   id: string;

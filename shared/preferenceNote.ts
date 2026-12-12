@@ -43,3 +43,12 @@ export function preferenceNoteFlagText(note: PreferenceNote): string | null {
   if (note.status !== 'flagged' || !note.flag) return null;
   return note.reason ? `${PREFERENCE_NOTE_FLAG_LABEL[note.flag]}: ${note.reason}` : PREFERENCE_NOTE_FLAG_LABEL[note.flag];
 }
+
+/**
+ * Whether a note may reach the agent (ADR 0007): it passed screening, or an
+ * admin cleared its flag. The one rule; the agent pass (#114) uses only this.
+ */
+export function mayReachAgent(note: PreferenceNote | undefined): boolean {
+  if (!note) return false;
+  return note.status === 'passed' || (note.status === 'flagged' && note.review === 'cleared');
+}
