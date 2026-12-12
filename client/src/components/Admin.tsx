@@ -8,8 +8,8 @@ import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
-import { PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagText } from '../../../shared/preferenceNote.js';
-import type { ApiKeyStatus, AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
+import { PREFERENCE_NOTE_REVIEW_LABEL, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagText } from '../../../shared/preferenceNote.js';
+import type { ApiKeyStatus, AppState, PreferenceNoteReview, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 
@@ -44,7 +44,7 @@ export default function Admin({ db, act, can }: Props & { can: (c: Capability) =
       <GenerateSchedule db={db} act={act} />
       <AwayTimeManager db={db} act={act} />
       <HolidaysManager db={db} act={act} />
-      <PreferenceNotes db={db} />
+      <PreferenceNotes db={db} act={act} />
       {can('buildSchedules') && <AnthropicKey />}
     </CollapseContext.Provider>
   );
@@ -495,31 +495,55 @@ function Settings({ db, act }: Props) {
 }
 
 // Every person who has a preference note, with the note and its status.
-// Read-only: a note is the writer's to change.
-function PreferenceNotes({ db }: { db: AppState }) {
-  const withNotes = db.users.filter((u) => u.preferenceNote);
+// Flagged notes come first (those awaiting a decision before those decided),
+// each with Clear flag and Uphold (#120). The note itself is the writer's to change.
+function PreferenceNotes({ db, act }: Props) {
+  const rank = (u: User) => {
+    const n = u.preferenceNote!;
+    return n.status !== 'flagged' ? 2 : n.review ? 1 : 0;
+  };
+  const withNotes = db.users.filter((u) => u.preferenceNote).sort((a, b) => rank(a) - rank(b));
+  const review = (u: User, decision: PreferenceNoteReview) =>
+    act(() => api.reviewPreferenceNote(u.id, decision, u.preferenceNote!.text));
   return (
     <AdminSection id="preference-notes" title="📝 Preference notes">
       <p className="muted small">
         People's scheduling wishes in their own words. Each is a request, never a guarantee. Only the writer and admins see a note.
+        A flagged note isn't used until you clear its flag; uphold it to keep it unused. The writer is told either way.
       </p>
       {withNotes.length > 0 ? (
         <div className="table-scroll">
         <table className="table">
-          <thead><tr><th>Person</th><th>Note</th><th>Status</th></tr></thead>
+          <thead><tr><th>Person</th><th>Note</th><th>Status</th><th>Review</th></tr></thead>
           <tbody>
-            {withNotes.map((u) => (
-              <tr key={u.id}>
-                <td>{u.name}</td>
-                <td className="preference-note-text">{u.preferenceNote!.text}</td>
-                <td>
-                  {PREFERENCE_NOTE_STATUS_LABEL[u.preferenceNote!.status]}
-                  {preferenceNoteFlagText(u.preferenceNote!) && (
-                    <div className="muted small">{preferenceNoteFlagText(u.preferenceNote!)}</div>
-                  )}
-                </td>
-              </tr>
-            ))}
+            {withNotes.map((u) => {
+              const note = u.preferenceNote!;
+              return (
+                <tr key={u.id}>
+                  <td>{u.name}</td>
+                  <td className="preference-note-text">{note.text}</td>
+                  <td>
+                    {PREFERENCE_NOTE_STATUS_LABEL[note.status]}
+                    {preferenceNoteFlagText(note) && <div className="muted small">{preferenceNoteFlagText(note)}</div>}
+                    {note.status === 'flagged' && note.review && (
+                      <div className="small"><strong>{PREFERENCE_NOTE_REVIEW_LABEL[note.review]}</strong></div>
+                    )}
+                  </td>
+                  <td className="row-actions">
+                    {note.status === 'flagged' && (
+                      <>
+                        <button type="button" className="btn sm" disabled={note.review === 'cleared'} onClick={() => review(u, 'cleared')}>
+                          Clear flag
+                        </button>
+                        <button type="button" className="btn ghost sm" disabled={note.review === 'upheld'} onClick={() => review(u, 'upheld')}>
+                          Uphold
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
         </div>

@@ -33,6 +33,8 @@ export const api = {
   addUser: (u: any) => request('POST', '/api/users', u),
   updateUser: (id: string, u: any) =>
     request('PUT', `/api/users/${id}`, u).then((r) => { noteVersion('users', id, r.version); return r; }),
+  reviewPreferenceNote: (id: string, decision: 'cleared' | 'upheld', text: string) =>
+    request('PUT', `/api/users/${id}/preference-note/review`, { decision, text }),
   deleteUser: (id: string) => request('DELETE', `/api/users/${id}`),
   addShiftType: (s: any) => request('POST', '/api/shift-types', s),
   updateShiftType: (id: string, s: any) =>

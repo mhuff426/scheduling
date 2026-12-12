@@ -199,7 +199,14 @@ export default function Preferences({ db, currentUser, act }: Props) {
         {savedNote && preferenceNoteFlagText(savedNote) && (
           <p className="small note-flag">
             <span data-testid="preference-note-reason">{preferenceNoteFlagText(savedNote)}</span>
-            <span className="muted"> A flagged note isn't used until an admin reviews it.</span>
+            {!savedNote.review && <span className="muted"> A flagged note isn't used until an admin reviews it.</span>}
+          </p>
+        )}
+        {savedNote?.status === 'flagged' && savedNote.review && (
+          <p className="small note-flag" data-testid="preference-note-review">
+            {savedNote.review === 'cleared'
+              ? 'An admin cleared the flag: this note can be used when a schedule is reworked.'
+              : "An admin upheld the flag: this note isn't used when a schedule is reworked. Edit it to have it screened again."}
           </p>
         )}
       </div>

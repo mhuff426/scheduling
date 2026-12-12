@@ -3,7 +3,7 @@
 // whitespace-only text means no note. The one place the rule lives: the
 // person-edit command and the Preferences page both go through it (ADR 0003).
 
-import type { PreferenceNote, PreferenceNoteFlag, PreferenceNoteStatus } from './types.js';
+import type { PreferenceNote, PreferenceNoteFlag, PreferenceNoteReview, PreferenceNoteStatus } from './types.js';
 
 export const PREFERENCE_NOTE_MAX = 2000;
 
@@ -37,6 +37,12 @@ export const PREFERENCE_NOTE_FLAG_LABEL = {
   'instructions': 'Gives the scheduler instructions',
   'off-limits': 'Reaches for required shifts, the shift maximum, vacation or pay',
 } as const satisfies Record<PreferenceNoteFlag, string>;
+
+// What the writer and admins are shown for an admin's decision on a flag.
+export const PREFERENCE_NOTE_REVIEW_LABEL = {
+  cleared: 'Flag cleared',
+  upheld: 'Flag upheld',
+} as const satisfies Record<PreferenceNoteReview, string>;
 
 /** A flagged note's reason in words: which rule, then the screener's reason. Null unless flagged. */
 export function preferenceNoteFlagText(note: PreferenceNote): string | null {

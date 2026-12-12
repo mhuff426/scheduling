@@ -187,3 +187,98 @@ test('with no key set, a saved note stays Not yet screened', async ({ playwright
   expect(await screenedNote(bea, 'u-bea')()).toBe('unscreened');
   await bea.dispose();
 });
+
+// Admin review (#120): flagged notes come first on the Admin screen, each
+// with Clear flag and Uphold. The writer sees the decision and is told;
+// editing the note drops the decision and screens it again.
+const notesSection = (page: Page) => page.locator('section[data-section="preference-notes"]');
+
+async function saveNoteAndAwait(ctx, userId: string, text: string, status: string) {
+  expect((await ctx.put(`/api/users/${userId}`, { data: { preferenceNote: text } })).ok()).toBeTruthy();
+  await expect.poll(screenedNote(ctx, userId)).toBe(status);
+}
+
+const messagesFor = async (ctx) => (await (await ctx.get('/api/notifications')).json()).notifications.map((n) => n.message);
+
+test('flag then clear: the note may be used, the writer is told, and editing screens it again', async ({ page, request, playwright }) => {
+  await setKeyAndScript(request, [
+    verdict('passed'),
+    verdict('other-people', 'It asks to work with Bea.'),
+    verdict('passed'),
+  ]);
+  const bea = await signedInAs(playwright, 'u-bea');
+  const cy = await signedInAs(playwright, 'u-cy');
+  await saveNoteAndAwait(bea, 'u-bea', 'I like early weeks.', 'passed');
+  await saveNoteAndAwait(cy, 'u-cy', 'Put me on with Bea.', 'flagged');
+
+  // Only an admin may decide; the writer can't clear their own flag.
+  const refused = await cy.put('/api/users/u-cy/preference-note/review', { data: { decision: 'cleared', text: 'Put me on with Bea.' } });
+  expect(refused.status()).toBe(403);
+  expect((await bea.put('/api/users/u-cy/preference-note/review', { data: { decision: 'upheld', text: 'Put me on with Bea.' } })).status()).toBe(403);
+
+  // Flagged first (Cy comes after Bea in the roster), with the reason and both choices.
+  await openTabAs(page, 'u-admin', 'Admin');
+  const rows = notesSection(page).locator('tbody tr');
+  await expect(rows).toHaveCount(2);
+  await expect(rows.first()).toContainText('Cy');
+  await expect(rows.first()).toContainText('It asks to work with Bea.');
+  await expect(rows.nth(1).getByRole('button')).toHaveCount(0); // a passed note has nothing to review
+  await rows.first().getByRole('button', { name: 'Clear flag' }).click();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect(rows.first()).toContainText('Flag cleared');
+
+  // The writer is told, without the note's words, and sees the decision.
+  const told = await messagesFor(cy);
+  expect(told).toContain('An admin cleared the flag on your preference note. It can be used when a schedule is reworked.');
+  expect(told.join('\n')).not.toContain('Put me on with Bea');
+  await openTabAs(page, 'u-cy', 'Preferences');
+  const section = card(page, /Preference note/);
+  await expect(section.getByTestId('preference-note-review')).toContainText('An admin cleared the flag');
+
+  // Editing drops the decision; the new words are screened again.
+  await section.getByRole('textbox', { name: 'Preference note' }).fill('Early weeks, please.');
+  await section.getByRole('button', { name: 'Save note' }).click();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect.poll(screenedNote(cy, 'u-cy')).toBe('passed');
+  const note = (await (await cy.get('/api/users')).json()).users.find((u) => u.id === 'u-cy').preferenceNote;
+  expect(note).toEqual({ text: 'Early weeks, please.', status: 'passed' });
+
+  await Promise.all([bea.dispose(), cy.dispose()]);
+});
+
+test('flag then uphold: the note stays unused, the writer is told, and a decision survives a reload', async ({ page, request, playwright }) => {
+  await setKeyAndScript(request, [
+    verdict('rules-out', 'It rules out every weekend.'),
+    verdict('rules-out', 'It still rules out every weekend.'),
+  ]);
+  const bea = await signedInAs(playwright, 'u-bea');
+  await saveNoteAndAwait(bea, 'u-bea', 'Never weekends.', 'flagged');
+
+  await openTabAs(page, 'u-admin', 'Admin');
+  const row = notesSection(page).locator('tr', { hasText: 'Bea' });
+  await row.getByRole('button', { name: 'Uphold' }).click();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect(row).toContainText('Flag upheld');
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  await expect(row).toContainText('Flag upheld');
+
+  expect(await messagesFor(bea)).toContain(
+    "An admin upheld the flag on your preference note. It isn't used when a schedule is reworked; edit it to have it screened again.");
+  await openTabAs(page, 'u-bea', 'Preferences');
+  const section = card(page, /Preference note/);
+  await expect(section.getByTestId('preference-note-review')).toContainText('An admin upheld the flag');
+
+  // Edited, it is screened again: flagged anew, with no decision yet.
+  await section.getByRole('textbox', { name: 'Preference note' }).fill('No weekends at all.');
+  await section.getByRole('button', { name: 'Save note' }).click();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect.poll(async () => (await (await bea.get('/api/users')).json()).users.find((u) => u.id === 'u-bea').preferenceNote?.reason)
+    .toBe('It still rules out every weekend.');
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await expect(section.getByTestId('preference-note-status')).toContainText('Flagged');
+  await expect(section.getByTestId('preference-note-review')).toHaveCount(0);
+
+  await bea.dispose();
+});
