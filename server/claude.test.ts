@@ -5,8 +5,9 @@
 // fetch answers the way Anthropic would.
 import assert from 'assert';
 import Anthropic from '@anthropic-ai/sdk';
-import { getClaude, useScriptedClaude } from './claude.js';
-import { memoryKeyStore, encryptApiKey } from './anthropicKey.js';
+import { getClaude, useScriptedClaude, checkApiKey, tryClaude } from './claude.js';
+import { memoryKeyStore, encryptApiKey, saveApiKey, readApiKey } from './anthropicKey.js';
+import type { User } from '../shared/types.js';
 
 const SECRET = 'a-server-secret-of-reasonable-length';
 const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-a1b2';
@@ -59,6 +60,49 @@ const ask = (client: NonNullable<Awaited<ReturnType<typeof getClaude>>>) =>
   // Switched off again, the real client is back.
   useScriptedClaude(null, TESTING);
   assert.ok((await getClaude(store, SECRET)) instanceof Anthropic);
+}
+
+// ---- saving a key tries it with Anthropic first: a working key is saved; an
+// invalid, unfunded or unreachable one is refused with the reason, and the
+// previous key stays ----
+{
+  const ADMIN: User = { id: 'ada', name: 'ada', roles: ['role-admin', 'role-employee'], vacationDays: 10, color: '#888' };
+  const OLD = 'sk-ant-api03-the-old-working-key-0000';
+  const NEW = 'sk-ant-api03-a-brand-new-key-1234';
+  const store = memoryKeyStore(encryptApiKey(OLD, SECRET));
+  const save = () => saveApiKey({ actor: ADMIN, store, secret: SECRET }, { key: NEW }, checkApiKey);
+  const cases: [NonNullable<Parameters<typeof useScriptedClaude>[0]>['fail'], RegExp][] = [
+    ['invalid-key', /invalid|revoked/i],
+    ['no-credits', /credits/i],
+    ['unreachable', /^Couldn't reach Anthropic — try again\.?$/],
+  ];
+  for (const [fail, reason] of cases) {
+    useScriptedClaude({ fail }, TESTING);
+    const o = await save();
+    assert.ok(!o.ok && o.refusal.reason === 'invalid', `${fail}: refused`);
+    assert.match(o.refusal.message, reason, `${fail}: the reason`);
+    assert.strictEqual(await readApiKey(store, SECRET), OLD, `${fail}: the old key stays`);
+  }
+  useScriptedClaude({}, TESTING);
+  const o = await save();
+  assert.ok(o.ok, 'a working key is saved');
+  assert.strictEqual(await readApiKey(store, SECRET), NEW);
+  useScriptedClaude(null, TESTING);
+}
+
+// ---- Anthropic's other answers map to reasons too (a client on a hand-made fetch; no network) ----
+{
+  const answering = (status: number, type: string, message: string) => new Anthropic({
+    apiKey: KEY, maxRetries: 0, baseURL: 'https://scripted.invalid',
+    fetch: async () => new Response(JSON.stringify({ type: 'error', error: { type, message } }),
+      { status, headers: { 'content-type': 'application/json' } }),
+  });
+  assert.match((await tryClaude(answering(402, 'billing_error', 'Payment required')))!, /no credits/i, '402 billing_error');
+  assert.match((await tryClaude(answering(400, 'billing_error', 'Out of credit')))!, /no credits/i, 'billing_error type');
+  assert.match((await tryClaude(answering(403, 'permission_error', 'nope')))!, /isn't allowed/, '403');
+  const busy = (await tryClaude(answering(529, 'overloaded_error', 'Overloaded')))!;
+  assert.match(busy, /Overloaded/, 'other errors carry what Anthropic said');
+  assert.match(busy, /try again/i);
 }
 
 console.log('All claude tests passed.');
