@@ -2,6 +2,8 @@
 
 `generateSchedule` (`server/scheduler.ts`) builds a schedule for one schedule block. It turns the included shift types into seats, fills them one day at a time with a greedy ranking, repairs the result so fewer people end up short, retries the shifts still open, and then charges vacation for whatever shortfall remains.
 
+The figures it steers by, worked out before any seat is filled (included people, seats, required shifts, must-off days and year balances, unaffordable must-off days, preference standing, outlier caps, claim strength, overnight targets, the holiday tally from earlier blocks), come from `generatorFigures`. The agent-pass preview's side-by-side comparison (`versionMetrics`, `server/neverWorse.ts`) reads the same figures.
+
 This document describes what the generator does **today**, the rules it follows, where it surprises people, and where it falls short. It is the first deliverable of #39. Changing the behaviour is out of scope here: each gap at the end is a candidate for its own issue.
 
 **Not covered here:** trades, giveaways, extra-day elections, and admin reassigns after the build. Those use the same eligibility and settlement modules, but the generator itself never runs them. A claimed giveaway, a completed swap and an admin reassign each re-settle the whole schedule through the same function as step 10, so its charges and elections follow who works what after the change. After a swap or a reassign, everyone whose charges or election changed, other than the person who acted, gets a notification in their Trades inbox saying what changed; a claimed giveaway sends none.
@@ -175,7 +177,7 @@ The greedy tiers, slack, single-hop repair, rescue chains and the charge-risk mo
 
 ### 5. Holiday seeding
 
-Workable holidays are found from 1 January of the block's start year to the end of that year, or to the block's end if that is later. `holWorked` starts with each person's holiday shifts in every earlier block whose start date is in that year (a later block built first doesn't count). It is then kept up to date as shifts are given and taken.
+Workable holidays are found from 1 January of the block's start year to the end of that year, or to the block's end if that is later. `holWorked` starts with each person's holiday shifts (`generatorFigures().holidaysBefore`) in every earlier block whose start date is in that year (a later block built first doesn't count). It is then kept up to date as shifts are given and taken.
 
 ### 6. Greedy fill, day by day
 

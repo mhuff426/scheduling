@@ -107,6 +107,34 @@ test.describe('with a key', () => {
     expect(s.meta.rotationCursor).not.toBe(0);
   });
 
+  test('the preview compares every figure side by side and lists each person\'s moves', async ({ page, request }) => {
+    await scriptedMove(page, request);
+    await page.reload();
+    await runWithAgent(page);
+    await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
+    const compare = preview(page).getByTestId('agent-pass-compare');
+    await expect(compare.locator('tbody th')).toHaveText([
+      'Preferred-off days honoured (full claim)', 'Preferred-off days honoured (over the outlier cap)',
+      'Unaffordable must-off days kept off', 'Vacation charges', 'Uncovered shortfall', 'Open shifts',
+      'Distance from overnight targets (shifts)', 'Shift-type switches within runs', 'Holidays worked this year (fewest–most)',
+    ]);
+    // The seed asks for no days off and has no holidays.
+    await expect(compare.locator('[data-metric="preferredOffFull"] td')).toHaveText(['0 of 0', '0 of 0']);
+    await expect(compare.locator('[data-metric="holidaySpread"] td')).toHaveText(['0–0', '0–0']);
+    await expect(compare.locator('[data-metric="vacationCharges"] td')).toHaveText(['0', '0']);
+    await expect(compare.locator('[data-metric="runSwitches"] td')).toHaveText([/^\d+$/, /^\d+$/]);
+
+    // The one move touches Bea and Cy: each lists it with the agent's reason.
+    const people = preview(page).getByTestId('agent-pass-person');
+    await expect(people).toHaveCount(2);
+    for (const id of ['u-bea', 'u-cy']) {
+      const person = preview(page).locator(`[data-person="${id}"]`);
+      await expect(person).toContainText('1 move');
+      await expect(person).toContainText('Bea → Cy — Cy prefers days');
+    }
+    await expect(preview(page).locator('[data-person="u-bea"] h4')).toContainText('Bea');
+  });
+
   test('build, preview, save generator draft', async ({ page, request }) => {
     const { draft } = await scriptedMove(page, request);
     await page.reload();
