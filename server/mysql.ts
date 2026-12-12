@@ -102,11 +102,12 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
           u.maxConsecutiveNights ?? null, u.startDate ?? null, u.theme ?? null,
           u.version ?? 1, i,
           u.firstName ?? null, u.lastName ?? null, u.email ?? null, u.employeeId ?? null,
+          u.overnightPreference ?? null,
         ]);
         (u.roles || []).forEach((rid, j) => userRoles.push([u.id, rid, j]));
       });
       return [
-        { table: 'users', columns: ['id', 'name', 'vacation_days', 'color', 'required_shifts', 'max_shifts_override', 'max_consecutive_nights', 'start_date', 'theme', 'version', 'position', 'first_name', 'last_name', 'email', 'employee_id'], rows: users },
+        { table: 'users', columns: ['id', 'name', 'vacation_days', 'color', 'required_shifts', 'max_shifts_override', 'max_consecutive_nights', 'start_date', 'theme', 'version', 'position', 'first_name', 'last_name', 'email', 'employee_id', 'overnight_preference'], rows: users },
         { table: 'user_roles', columns: ['user_id', 'role_id', 'position'], rows: userRoles },
       ];
     }
@@ -366,6 +367,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     requiredShifts: r.required_shifts,
     ...(r.max_shifts_override == null ? {} : { maxShiftsOverride: r.max_shifts_override }),
     ...(r.max_consecutive_nights == null ? {} : { maxConsecutiveNights: r.max_consecutive_nights }),
+    ...(r.overnight_preference == null ? {} : { overnightPreference: r.overnight_preference }),
     ...(r.start_date == null ? {} : { startDate: r.start_date }),
     ...(r.theme == null ? {} : { theme: r.theme }),
     version: r.version ?? 1,

@@ -442,13 +442,15 @@ function mustOffFixture(): Db {
 }
 
 // ---- an employee's copy of coworkers is id, name and colour only (#57) ----
+// (so a coworker's overnight preference stays private too, #108)
 function coworkerFixture(): Db {
   const db = fixture();
+  db.users.find((u) => u.id === 'u-emp')!.overnightPreference = 30;
   db.users.push({
     id: 'u-co', name: 'Cal Coworker', firstName: 'Cal', lastName: 'Coworker', email: 'cal@x.test',
     employeeId: 'E-77', roles: ['role-employee'], vacationDays: 12, color: '#333333',
     requiredShifts: 4, maxShiftsOverride: 9, maxConsecutiveNights: 2, startDate: '2024-01-01',
-    theme: 'dark', version: 3,
+    theme: 'dark', version: 3, overnightPreference: 90,
   });
   return db;
 }
@@ -467,6 +469,7 @@ function coworkerFixture(): Db {
   assert.ok('users' in r);
   const own = r.users.find((u) => u.id === 'u-emp');
   assert.deepStrictEqual(own, db.users.find((u) => u.id === 'u-emp'));
+  assert.strictEqual(own?.overnightPreference, 30, 'the person sees their own overnight preference');
 }
 
 // ---- registration status is sent only to admins ----
@@ -482,6 +485,7 @@ function coworkerFixture(): Db {
   const r = project(db, 'u-admin', { kind: 'users', registered: { 'u-co': true } });
   assert.ok('users' in r);
   assert.deepStrictEqual(r.users, db.users.map((u) => ({ ...u, registered: u.id === 'u-co' })));
+  assert.strictEqual(r.users.find((u) => u.id === 'u-co')?.overnightPreference, 90, "an admin sees anyone's overnight preference");
 }
 
 // ---- the user list carries the viewer's own capabilities ----

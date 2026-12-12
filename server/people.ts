@@ -84,16 +84,41 @@ export interface PersonEdit {
   firstName?: unknown; lastName?: unknown; name?: unknown; email?: unknown; employeeId?: unknown;
   roles?: unknown; vacationDays?: unknown; requiredShifts?: unknown; maxConsecutiveNights?: unknown;
   maxShiftsOverride?: unknown; startDate?: unknown; color?: unknown; theme?: unknown;
+  overnightPreference?: unknown;
 }
 
-/** Edits the given fields of a person's profile. The last admin keeps the Admin role. */
+// What a person may change on their own record from the Preferences page.
+// Everything else on a person is the admins' to change.
+const OWN_PREFERENCES = ['theme', 'maxConsecutiveNights', 'overnightPreference'] as const;
+const onlyOwnPreferences = (input: PersonEdit) =>
+  (Object.keys(input) as (keyof PersonEdit)[]).every((k) =>
+    k === 'id' || k === 'expectedVersion' || input[k] === undefined || (OWN_PREFERENCES as readonly string[]).includes(k));
+
+// An overnight preference: null/'' is No preference, otherwise a whole
+// percentage in 5% steps from 0 to 100.
+function overnightPreferenceOf(v: unknown): number | null | Refused {
+  if (v === null || v === '') return null;
+  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
+  if (!Number.isInteger(n) || n < 0 || n > 100 || n % 5 !== 0)
+    return refuse('invalid', 'Overnight preference must be a whole percentage in 5% steps from 0% to 100%.');
+  return n;
+}
+
+/**
+ * Edits the given fields of a person's profile. The last admin keeps the Admin role.
+ * Admins may edit anyone; a person may edit only their own preferences.
+ */
 export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit): Outcome<User> {
-  const no = requireCan(actor, 'managePeople');
+  const ownPreferences = actor.id === input.id && onlyOwnPreferences(input);
+  const no = ownPreferences ? null : requireCan(actor, 'managePeople');
   if (no) return no;
   const user = db.users.find((u) => u.id === input.id);
   if (!user) return refuse('not_found', 'User not found.');
   const stale = staleRefusal(user, input.expectedVersion, `${user.name}'s profile`);
   if (stale) return stale;
+  // Validated before anything changes, so a refusal leaves the person as they were.
+  const overnight = input.overnightPreference === undefined ? undefined : overnightPreferenceOf(input.overnightPreference);
+  if (overnight !== undefined && overnight !== null && typeof overnight !== 'number') return overnight;
   let nameChanged = false;
   if (input.firstName !== undefined) {
     const f = String(input.firstName).trim();
@@ -125,6 +150,7 @@ export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit)
   if (input.vacationDays !== undefined) user.vacationDays = Math.max(0, Number(input.vacationDays) || 0);
   if (input.requiredShifts !== undefined) user.requiredShifts = countOrNull(input.requiredShifts, 0);
   if (input.maxConsecutiveNights !== undefined) user.maxConsecutiveNights = countOrNull(input.maxConsecutiveNights, 1);
+  if (overnight !== undefined) user.overnightPreference = overnight;
   if (input.maxShiftsOverride !== undefined) user.maxShiftsOverride = countOrNull(input.maxShiftsOverride, 1);
   if (input.startDate !== undefined) {
     const d = input.startDate;

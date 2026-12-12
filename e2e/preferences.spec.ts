@@ -4,7 +4,7 @@ import { readFileSync } from 'node:fs';
 // Exercises the renamed "Preferences" screen (was "My Requests") against the
 // isolated, seeded database (reset before each test). No auth: the top bar
 // `.user-switch select` chooses the current user; tabs are `.tab` buttons.
-// The Preferences screen has Theme, Scheduling limits, the requested days-off
+// The Preferences screen has Theme, Scheduling limits, Overnight preference, the requested days-off
 // calendar, and a read-only away card. Theme is applied as a `data-theme`
 // attribute on <html> and persists per user.
 
@@ -64,4 +64,48 @@ test('theme: dark toggles data-theme, persists per user, and follows the user sw
   await page.locator('.tab', { hasText: 'Preferences' }).click();
   await prefsCard(page, /Theme/).getByRole('button', { name: /Light/ }).click();
   await expect(page.locator('html')).toHaveAttribute('data-theme', 'light');
+});
+
+test('overnight preference: Target % enables the 5% input, and the choice survives a reload', async ({ page }) => {
+  await page.goto('/');
+  // An employee setting their own preference.
+  await page.locator('.user-switch select').selectOption('u-bea');
+  await expect(page.locator('.user-switch select')).toHaveValue('u-bea');
+  await expect(page.locator('.tab', { hasText: 'Admin' })).toHaveCount(0);
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  const card = prefsCard(page, /Overnight preference/);
+  const none = card.getByRole('radio', { name: 'No preference' });
+  const target = card.getByRole('radio', { name: 'Target %' });
+  const pct = card.getByRole('spinbutton', { name: /Overnight target percentage/ });
+
+  // No preference is the default, and the input is off until Target % is chosen.
+  await expect(none).toBeChecked();
+  await expect(pct).toBeDisabled();
+  await expect(card).toContainText(/wish, not a promise/);
+  await expect(pct).toHaveAttribute('step', '5');
+  await expect(pct).toHaveAttribute('min', '0');
+  await expect(pct).toHaveAttribute('max', '100');
+
+  await target.check();
+  await expect(pct).toBeEnabled();
+  await pct.fill('70');
+  await pct.blur();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await expect(target).toBeChecked();
+  await expect(pct).toBeEnabled();
+  await expect(pct).toHaveValue('70');
+
+  // Back to No preference: saved too, and the input is disabled again.
+  await none.check();
+  await expect(pct).toBeDisabled();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await expect(none).toBeChecked();
+  await expect(pct).toBeDisabled();
 });

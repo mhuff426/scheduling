@@ -26,6 +26,9 @@ export interface User {
   requiredShifts?: number | null;
   maxShiftsOverride?: number | null;
   maxConsecutiveNights?: number | null;
+  // The overnight preference: a whole percentage in 5% steps from 0 to 100,
+  // or null/absent for No preference. Private to the person and admins.
+  overnightPreference?: number | null;
   startDate?: string | null;
   theme?: 'light' | 'dark';
   version?: number;

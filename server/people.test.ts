@@ -105,6 +105,37 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
     ['forbidden', 'Admin access required.']);
 }
 
+// ---- overnight preference: whole multiples of 5 from 0 to 100, or empty for No preference ----
+{
+  const db = mkDb();
+  for (const pct of [0, 5, 70, 100]) {
+    assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'bea', overnightPreference: pct })).overnightPreference, pct);
+  }
+  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'bea', overnightPreference: '' })).overnightPreference, null);
+  value(editPerson(db, as(db, 'admin'), { id: 'bea', overnightPreference: 40 }));
+  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'bea', overnightPreference: null })).overnightPreference, null);
+  for (const bad of [7, -5, 105, 2.5, 'lots']) {
+    value(editPerson(db, as(db, 'admin'), { id: 'bea', overnightPreference: 40 }));
+    assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'admin'), { id: 'bea', overnightPreference: bad })),
+      ['invalid', 'Overnight preference must be a whole percentage in 5% steps from 0% to 100%.'], `refuses ${bad}`);
+    assert.strictEqual(db.users[1].overnightPreference, 40, `${bad} leaves the preference unchanged`);
+  }
+}
+
+// ---- a person sets their own overnight preference; an employee can't set someone else's ----
+{
+  const db = mkDb();
+  assert.strictEqual(value(editPerson(db, as(db, 'bea'), { id: 'bea', overnightPreference: 90 })).overnightPreference, 90);
+  assert.strictEqual(value(editPerson(db, as(db, 'bea'), { id: 'bea', maxConsecutiveNights: 3 })).maxConsecutiveNights, 3);
+  assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'bea'), { id: 'admin', overnightPreference: 10 })),
+    ['forbidden', 'Admin access required.']);
+  assert.strictEqual(db.users[0].overnightPreference, undefined);
+  // Only the person's own preferences: the admin-only fields stay admin-only, even mixed in.
+  assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'bea'), { id: 'bea', overnightPreference: 10, vacationDays: 99 })),
+    ['forbidden', 'Admin access required.']);
+  assert.strictEqual(db.users[1].overnightPreference, 90);
+}
+
 // ---- removing a person takes their must-off days and away time with them ----
 {
   const db = mkDb();
