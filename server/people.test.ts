@@ -167,13 +167,24 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
     ['invalid', 'A preference note must be text.']);
 }
 
-// ---- preference note: a person writes only their own; an admin may set anyone's ----
+// ---- preference note: only the writer writes it; not a coworker, and not an admin ----
+// An admin reads and reviews notes, but a note an admin wrote would reach the
+// agent as the person's own wishes.
 {
   const db = mkDb();
   assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'bea'), { id: 'admin', preferenceNote: 'Give Ada nights.' })),
     ['forbidden', 'Admin access required.']);
   assert.strictEqual(db.users[0].preferenceNote, undefined);
-  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'bea', preferenceNote: 'Weekends ok.' })).preferenceNote?.text, 'Weekends ok.');
+  value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: 'Mornings.' }));
+  for (const preferenceNote of ['Weekends ok.', null, '']) {
+    assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'admin'), { id: 'bea', preferenceNote, theme: 'dark' })),
+      ['forbidden', 'Only Bea can write their preference note.'], `admin writing ${JSON.stringify(preferenceNote)}`);
+  }
+  assert.deepStrictEqual(db.users[1].preferenceNote, { text: 'Mornings.', status: 'unscreened' }, 'unchanged');
+  assert.strictEqual(db.users[1].theme, undefined, 'nothing else changed either');
+  // The admin still edits Bea's other fields, and writes their own note.
+  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'bea', theme: 'dark' })).theme, 'dark');
+  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'admin', preferenceNote: 'Nights ok.' })).preferenceNote?.text, 'Nights ok.');
 }
 
 // ---- preference note: saving the same text again keeps the note as it is ----

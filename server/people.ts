@@ -99,6 +99,7 @@ const onlyOwnPreferences = (input: PersonEdit) =>
 /**
  * Edits the given fields of a person's profile. The last admin keeps the Admin role.
  * Admins may edit anyone; a person may edit only their own preferences.
+ * A preference note is written only by its writer, never by an admin.
  */
 export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit): Outcome<User> {
   const ownPreferences = actor.id === input.id && onlyOwnPreferences(input);
@@ -106,6 +107,11 @@ export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit)
   if (no) return no;
   const user = db.users.find((u) => u.id === input.id);
   if (!user) return refuse('not_found', 'User not found.');
+  // Only the writer writes their note: admins read and review it, but a note
+  // an admin wrote would reach the agent as the person's own wishes.
+  if (input.preferenceNote !== undefined && actor.id !== user.id) {
+    return refuse('forbidden', `Only ${user.name} can write their preference note.`);
+  }
   const stale = staleRefusal(user, input.expectedVersion, `${user.name}'s profile`);
   if (stale) return stale;
   // Validated before anything changes, so a refusal leaves the person as they were.
