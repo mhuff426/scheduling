@@ -39,7 +39,7 @@ interface Props {
 // The figures each side shows, in order (VersionMetrics, worked out from the
 // generator's own figures on the server).
 const honoured = ({ honoured: n, of }: DaysOffHonoured) => `${n} of ${of}`;
-const METRICS: { key: string; label: string; value: (m: VersionMetrics) => string | number }[] = [
+export const METRICS: { key: string; label: string; value: (m: VersionMetrics) => string | number }[] = [
   { key: 'preferredOffFull', label: 'Preferred-off days honoured (full claim)', value: (m) => honoured(m.preferredOffHonoured.full) },
   { key: 'preferredOffDemoted', label: 'Preferred-off days honoured (over the outlier cap)', value: (m) => honoured(m.preferredOffHonoured.demoted) },
   { key: 'unaffordableMustOff', label: 'Unaffordable must-off days kept off', value: (m) => honoured(m.preferredOffHonoured.unaffordableMustOff) },
@@ -173,7 +173,7 @@ function statusText(run: AgentRunPreview): string {
   return 'The agent pass finished';
 }
 
-function describeMove(db: AppState, move: DraftMove): string {
+export function describeMove(db: AppState, move: DraftMove): string {
   const person = (id: string) => db.users.find((u) => u.id === id)?.name ?? 'Someone';
   const holder = (h: SeatHolder) => (h.kind === 'person' ? person(h.userId) : h.kind === 'open' ? 'open' : 'contractor');
   const shift = (shiftTypeId: string, date: string) =>

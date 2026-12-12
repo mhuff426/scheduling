@@ -144,6 +144,41 @@ test.describe('with a key', () => {
     expect(s.meta.rotationCursor).not.toBe(0);
   });
 
+  test('the run log: admins read it from the schedule, employees get nothing, deleting the schedule deletes it', async ({ page, request, playwright, baseURL }) => {
+    await scriptedMove(page, request); // logs a discarded run on the block
+    await page.reload();
+    await runWithAgent(page);
+    await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
+    await preview(page).getByRole('button', { name: 'Save agent version' }).click();
+    await expect(preview(page)).toHaveCount(0);
+    const [schedule] = (await state(request)).schedules;
+    expect((await state(request)).agentRunLogs, 'not on /api/state').toBeUndefined();
+
+    await page.locator('.tab', { hasText: 'Schedule' }).click();
+    await page.getByTestId('agent-run-logs-open').click();
+    const logs = page.getByRole('dialog', { name: 'Agent pass logs' }).getByTestId('agent-run-log');
+    await expect(logs).toHaveCount(2);
+    await expect(logs.nth(0)).toHaveAttribute('data-outcome', 'discarded');
+    const saved = logs.nth(1);
+    await expect(saved).toHaveAttribute('data-outcome', 'saved agent version');
+    await saved.locator('summary').click();
+    await expect(saved).toContainText('Started by Admin');
+    await expect(saved).toContainText('Model: claude-opus-5-5');
+    await expect(saved).toContainText('Limits: 300 moves, 40 turns, 15 minutes');
+    await expect(saved.getByTestId('agent-run-log-moves')).toContainText('Bea → Cy — Cy prefers days');
+    await expect(saved.getByTestId('agent-run-log-rejected')).toContainText('Blocked:');
+    await expect(saved.locator('[data-metric="openShifts"] td')).toHaveText(['0', '0']);
+
+    const bea = await playwright.request.newContext({ baseURL });
+    expect((await bea.post('/api/dev/impersonate', { data: { userId: 'u-bea' } })).ok()).toBeTruthy();
+    expect((await bea.get(`/api/agent-run-logs?scheduleId=${schedule.id}`)).status()).toBe(403);
+    await bea.dispose();
+
+    expect((await request.delete(`/api/schedules/${schedule.id}`)).ok()).toBeTruthy();
+    const left = await (await request.get('/api/agent-run-logs')).json();
+    expect(left.map((l) => [l.outcome, l.scheduleId])).toEqual([['discarded', null]]);
+  });
+
   test('the preview compares every figure side by side and lists each person\'s moves', async ({ page, request }) => {
     await scriptedMove(page, request);
     await page.reload();

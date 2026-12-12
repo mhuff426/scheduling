@@ -1,4 +1,4 @@
-import type { AgentRunPreview, PreferenceNoteReview, Slot } from '../../shared/types.js';
+import type { AgentRunLog, AgentRunPreview, PreferenceNoteReview, Slot } from '../../shared/types.js';
 import { noteVersion } from './versions';
 import { withConfirmedWarnings } from './confirmWarnings';
 
@@ -101,6 +101,7 @@ export const api = {
   saveAgentVersion: (id: string) => request('POST', `/api/agent-runs/${id}/save-agent-version`, {}),
   saveGeneratorDraft: (id: string) => request('POST', `/api/agent-runs/${id}/save-draft`, {}),
   discardAgentRun: (id: string) => request('DELETE', `/api/agent-runs/${id}`),
+  agentRunLogs: (scheduleId: string): Promise<AgentRunLog[]> => request('GET', `/api/agent-run-logs?scheduleId=${encodeURIComponent(scheduleId)}`),
   // The Anthropic API key: write-only, so each call returns only its status.
   anthropicKeyStatus: () => request('GET', '/api/anthropic-key'),
   saveAnthropicKey: (key: string) => request('PUT', '/api/anthropic-key', { key }),
