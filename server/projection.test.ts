@@ -133,6 +133,33 @@ function awayFixture(): Db {
   assert.deepStrictEqual(r.users.map((u) => [u.id, u.registered]), [['u-admin', true], ['u-emp', false]]);
 }
 
+// ---- preference notes (#118, ADR 0002): only the writer and admins ever receive a note ----
+{
+  const db = fixture();
+  db.users.push({ id: 'u-co', name: 'Cal Coworker', roles: ['role-employee'], vacationDays: 0, color: '#333333',
+    preferenceNote: { text: 'COWORKER-SECRET-NOTE', status: 'unscreened' } });
+  db.users[1].preferenceNote = { text: 'Mornings, please.', status: 'unscreened' };
+
+  // Every payload an employee can be sent: the user list, each tab, and the full dump (refused).
+  const employeeReads = [
+    { kind: 'users', registered: {} } as const, { kind: 'state' } as const,
+    ...['schedule', 'preferences', 'trades', 'admin'].map((tab) => ({ kind: 'tab', tab } as const)),
+  ];
+  for (const request of employeeReads) {
+    const body = JSON.stringify(project(db, 'u-emp', request));
+    assert.ok(!body.includes('COWORKER-SECRET-NOTE'), `no coworker's note in ${JSON.stringify(request)}`);
+  }
+  const mine = project(db, 'u-emp', { kind: 'users', registered: {} });
+  assert.ok('users' in mine);
+  assert.deepStrictEqual(mine.users.find((u) => u.id === 'u-emp')!.preferenceNote,
+    { text: 'Mornings, please.', status: 'unscreened' }, 'the writer reads their own note');
+
+  const admin = project(db, 'u-admin', { kind: 'users', registered: {} });
+  assert.ok('users' in admin);
+  assert.deepStrictEqual(admin.users.map((u) => u.preferenceNote?.text),
+    [undefined, 'Mornings, please.', 'COWORKER-SECRET-NOTE'], 'an admin reads every note');
+}
+
 // ---- see everyone's records: viewers with different roles (capability lookup) ----
 {
   const db = fixture();

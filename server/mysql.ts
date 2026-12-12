@@ -96,6 +96,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
     case 'users': {
       const users: unknown[][] = [];
       const userRoles: unknown[][] = [];
+      const notes: unknown[][] = [];
       db.users.forEach((u, i) => {
         users.push([
           u.id, u.name, u.vacationDays, u.color,
@@ -106,10 +107,15 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
           u.overnightPreference ?? null,
         ]);
         (u.roles || []).forEach((rid, j) => userRoles.push([u.id, rid, j]));
+        if (u.preferenceNote) {
+          const n = u.preferenceNote;
+          notes.push([u.id, n.text, n.status, n.flag ?? null, n.reason ?? null, n.review ?? null]);
+        }
       });
       return [
         { table: 'users', columns: ['id', 'name', 'vacation_days', 'color', 'required_shifts', 'max_shifts_override', 'max_consecutive_nights', 'start_date', 'theme', 'version', 'position', 'first_name', 'last_name', 'email', 'employee_id', 'overnight_preference'], rows: users },
         { table: 'user_roles', columns: ['user_id', 'role_id', 'position'], rows: userRoles },
+        { table: 'preference_notes', columns: ['user_id', 'text', 'status', 'flag', 'reason', 'review'], rows: notes },
       ];
     }
     case 'roles':
@@ -334,6 +340,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     awayRows, holidayRows, scheduleRows, schedUserRows, assignmentRows, unfilledRows,
     countRows, warningRows, vacChargeRows, electionRows, electionVacationRows, prefAskRows,
     tradeRows, responseRows, notificationRows, schedTypeRows, contractorRows, overnightShareRows,
+    preferenceNoteRows,
   ] = await Promise.all([
     all(conn, 'users'), all(conn, 'user_roles'), all(conn, 'roles'),
     all(conn, 'shift_types'), all(conn, 'shift_type_allowed_roles'), all(conn, 'time_off'),
@@ -348,6 +355,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     all(conn, 'schedule_shift_types'),
     all(conn, 'schedule_contractor_shifts', '`schedule_id`, `position`'),
     all(conn, 'schedule_overnight_shares', '`schedule_id`, `user_id`'),
+    all(conn, 'preference_notes', '`user_id`'),
   ]);
 
   const s = settingsRows[0];
@@ -363,6 +371,12 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
   };
 
   const rolesByUser = groupBy(userRoleRows, 'user_id');
+  const noteByUser = new Map(preferenceNoteRows.map((r) => [r.user_id, {
+    text: r.text, status: r.status,
+    ...(r.flag == null ? {} : { flag: r.flag }),
+    ...(r.reason == null ? {} : { reason: r.reason }),
+    ...(r.review == null ? {} : { review: r.review }),
+  }]));
   const users: User[] = userRows.map((r) => ({
     id: r.id,
     name: r.name,
@@ -373,6 +387,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     ...(r.max_shifts_override == null ? {} : { maxShiftsOverride: r.max_shifts_override }),
     ...(r.max_consecutive_nights == null ? {} : { maxConsecutiveNights: r.max_consecutive_nights }),
     ...(r.overnight_preference == null ? {} : { overnightPreference: r.overnight_preference }),
+    ...(noteByUser.has(r.id) ? { preferenceNote: noteByUser.get(r.id) } : {}),
     ...(r.start_date == null ? {} : { startDate: r.start_date }),
     ...(r.theme == null ? {} : { theme: r.theme }),
     version: r.version ?? 1,

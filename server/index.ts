@@ -14,7 +14,9 @@ import {
   apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore,
   type ApiKeyContext,
 } from './anthropicKey.js';
-import { checkApiKey, useScriptedClaude, type ClaudeScript } from './claude.js';
+import { checkApiKey, getClaude, useScriptedClaude, type ClaudeScript } from './claude.js';
+import { claudeScreener, screenSavedNote, type ScreeningDeps } from './preferenceScreening.js';
+import { reviewPreferenceNote } from './preferenceReview.js';
 import { testHooksEnabled } from './testHooks.js';
 import { appSecret } from './config.js';
 import { updateSettings } from './cadence.js';
@@ -26,7 +28,7 @@ import { requestMustOff, withdrawMustOff } from './mustOff.js';
 import { createPerson, editPerson, removePerson, createRole, renameRole, deleteRole } from './people.js';
 import { project, tradeSeenBy, type ReadRequest, type Refusal } from './projection.js';
 import { can, capabilitiesOf, type Capability } from './capabilities.js';
-import type { ApiKeyStatus, Db, Trade, User } from '../shared/types.js';
+import type { ApiKeyStatus, Db, PreferenceNote, Trade, User } from '../shared/types.js';
 import { buildSchedule, deleteSchedule, reassignShift, rebuildSchedule } from './schedules.js';
 import { todayYmd } from '../shared/blocks.js';
 import {
@@ -314,8 +316,35 @@ app.post('/api/users', handle((req, res) =>
     return { ...redactUser(user, false), ...(delivered ? {} : { inviteLink: link }) };
   })));
 
-app.put('/api/users/:id', handle((req, res) =>
-  sendCommand(req, res, (db, ctx) => editPerson(db, ctx, { ...req.body, id: req.params.id }))));
+// Preference-note screening (#119): Claude, on the stored key, through the
+// shared client; no screener when no key is set. The agent pass (#114) runs
+// screenUnscreenedNotes(screening) before it starts.
+const screening: ScreeningDeps = {
+  read: readState,
+  mutate: withMutation,
+  screener: async () => {
+    const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
+    return client ? claudeScreener(client) : null;
+  },
+};
+
+// Saving a note answers at once; the note is screened after, outside the
+// command, and its status changes when the verdict comes back.
+app.put('/api/users/:id', handle((req, res) => {
+  let noteBefore: PreferenceNote | undefined;
+  return sendCommand(req, res, (db, ctx) => {
+    noteBefore = db.users.find((u) => u.id === req.params.id)?.preferenceNote;
+    return editPerson(db, ctx, { ...req.body, id: req.params.id });
+  }, (user) => {
+    screenSavedNote(screening, noteBefore, user).catch((e) => console.error('[screening] failed to record a verdict', e));
+    return user;
+  });
+}));
+
+// An admin clears or upholds a flagged note (#120); the body carries the
+// decision and the note's text as the admin read it.
+app.put('/api/users/:id/preference-note/review', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => reviewPreferenceNote(db, ctx, { ...req.body, id: req.params.id }))));
 
 app.delete('/api/users/:id', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => removePerson(db, ctx, { id: req.params.id }), async (removed) => {

@@ -8,13 +8,17 @@ import { safeBg } from '../contrast';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
-import type { ApiKeyStatus, AppState, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
+import {
+  PREFERENCE_NOTE_REVIEW_LABEL, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagState, preferenceNoteFlagText,
+  type PreferenceNoteFlagState,
+} from '../../../shared/preferenceNote.js';
+import type { ApiKeyStatus, AppState, PreferenceNoteReview, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 
 interface Props { db: AppState; act: Act; }
 
-const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays', 'anthropic-key'] as const;
+const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays', 'preference-notes', 'anthropic-key'] as const;
 type SectionId = typeof SECTION_IDS[number];
 
 interface Collapse { collapsed: Set<SectionId>; toggle: (id: SectionId) => void; }
@@ -43,6 +47,7 @@ export default function Admin({ db, act, can }: Props & { can: (c: Capability) =
       <GenerateSchedule db={db} act={act} />
       <AwayTimeManager db={db} act={act} />
       <HolidaysManager db={db} act={act} />
+      <PreferenceNotes db={db} act={act} />
       {can('buildSchedules') && <AnthropicKey />}
     </CollapseContext.Provider>
   );
@@ -488,6 +493,66 @@ function Settings({ db, act }: Props) {
         Changing the cadence does not affect schedules already generated.
         {existingCadence ? ' Updating the anchor date requires a strictly-future date.' : ''}
       </p>
+    </AdminSection>
+  );
+}
+
+// Every person who has a preference note, with the note and its status.
+// Flagged notes come first (those awaiting a decision before those decided),
+// each with Clear flag and Uphold (#120). The note itself is the writer's to change.
+function PreferenceNotes({ db, act }: Props) {
+  const RANK: Record<PreferenceNoteFlagState, number> = { 'awaiting-review': 0, cleared: 1, upheld: 1, 'not-flagged': 2 };
+  const rank = (u: User) => RANK[preferenceNoteFlagState(u.preferenceNote!)];
+  const withNotes = db.users.filter((u) => u.preferenceNote).sort((a, b) => rank(a) - rank(b));
+  const review = (u: User, decision: PreferenceNoteReview) =>
+    act(() => api.reviewPreferenceNote(u.id, decision, u.preferenceNote!.text));
+  return (
+    <AdminSection id="preference-notes" title="📝 Preference notes">
+      <p className="muted small">
+        People's scheduling wishes in their own words. Each is a request, never a guarantee. Only the writer and admins see a note.
+        A flagged note isn't used until you clear its flag; uphold it to keep it unused. The writer is told either way.
+      </p>
+      {withNotes.length > 0 ? (
+        <div className="table-scroll">
+        <table className="table">
+          <thead><tr><th>Person</th><th>Note</th><th>Status</th><th>Review</th></tr></thead>
+          <tbody>
+            {withNotes.map((u) => {
+              const note = u.preferenceNote!;
+              const flagText = preferenceNoteFlagText(note);
+              const flagState = preferenceNoteFlagState(note);
+              return (
+                <tr key={u.id}>
+                  <td>{u.name}</td>
+                  <td className="preference-note-text">{note.text}</td>
+                  <td>
+                    {PREFERENCE_NOTE_STATUS_LABEL[note.status]}
+                    {flagText && <div className="muted small">{flagText}</div>}
+                    {(flagState === 'cleared' || flagState === 'upheld') && (
+                      <div className="small"><strong>{PREFERENCE_NOTE_REVIEW_LABEL[flagState]}</strong></div>
+                    )}
+                  </td>
+                  <td className="row-actions">
+                    {flagState !== 'not-flagged' && (
+                      <>
+                        <button type="button" className="btn sm" disabled={flagState === 'cleared'} onClick={() => review(u, 'cleared')}>
+                          Clear flag
+                        </button>
+                        <button type="button" className="btn ghost sm" disabled={flagState === 'upheld'} onClick={() => review(u, 'upheld')}>
+                          Uphold
+                        </button>
+                      </>
+                    )}
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+        </div>
+      ) : (
+        <p className="muted small">No one has written a preference note yet.</p>
+      )}
     </AdminSection>
   );
 }

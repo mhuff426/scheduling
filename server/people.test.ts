@@ -136,6 +136,66 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
   assert.strictEqual(db.users[1].overnightPreference, 90);
 }
 
+// ---- preference note (#118): a person saves, edits and clears their own note; it starts Not yet screened ----
+{
+  const db = mkDb();
+  const saved = value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: 'I like early weeks.' }));
+  assert.deepStrictEqual(saved.preferenceNote, { text: 'I like early weeks.', status: 'unscreened' });
+  const edited = value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: '  Mornings, please.\n' }));
+  assert.deepStrictEqual(edited.preferenceNote, { text: 'Mornings, please.', status: 'unscreened' }, 'trimmed');
+  assert.strictEqual(value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: '' })).preferenceNote, undefined, 'cleared');
+  value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: 'Mornings.' }));
+  assert.strictEqual(value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: null })).preferenceNote, undefined, 'null clears');
+}
+
+// ---- preference note: whitespace only means no note ----
+{
+  const db = mkDb();
+  value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: 'Mornings.' }));
+  assert.strictEqual(value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: ' \n\t ' })).preferenceNote, undefined);
+}
+
+// ---- preference note: up to 2,000 characters; longer is refused and changes nothing ----
+{
+  const db = mkDb();
+  const max = 'x'.repeat(2000);
+  assert.strictEqual(value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: max })).preferenceNote?.text, max);
+  assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: max + 'y' })),
+    ['invalid', 'A preference note can be at most 2,000 characters (this one has 2,001).']);
+  assert.strictEqual(db.users[1].preferenceNote?.text, max, 'unchanged');
+  assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: 42 })),
+    ['invalid', 'A preference note must be text.']);
+}
+
+// ---- preference note: only the writer writes it; not a coworker, and not an admin ----
+// An admin reads and reviews notes, but a note an admin wrote would reach the
+// agent as the person's own wishes.
+{
+  const db = mkDb();
+  assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'bea'), { id: 'admin', preferenceNote: 'Give Ada nights.' })),
+    ['forbidden', 'Admin access required.']);
+  assert.strictEqual(db.users[0].preferenceNote, undefined);
+  value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: 'Mornings.' }));
+  for (const preferenceNote of ['Weekends ok.', null, '']) {
+    assert.deepStrictEqual(refusalOf(editPerson(db, as(db, 'admin'), { id: 'bea', preferenceNote, theme: 'dark' })),
+      ['forbidden', 'Only Bea can write their preference note.'], `admin writing ${JSON.stringify(preferenceNote)}`);
+  }
+  assert.deepStrictEqual(db.users[1].preferenceNote, { text: 'Mornings.', status: 'unscreened' }, 'unchanged');
+  assert.strictEqual(db.users[1].theme, undefined, 'nothing else changed either');
+  // The admin still edits Bea's other fields, and writes their own note.
+  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'bea', theme: 'dark' })).theme, 'dark');
+  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'admin', preferenceNote: 'Nights ok.' })).preferenceNote?.text, 'Nights ok.');
+}
+
+// ---- preference note: saving the same text again keeps the note as it is ----
+{
+  const db = mkDb();
+  value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: 'Mornings.' }));
+  const note = db.users[1].preferenceNote;
+  value(editPerson(db, as(db, 'bea'), { id: 'bea', preferenceNote: ' Mornings. ' }));
+  assert.strictEqual(db.users[1].preferenceNote, note, 'same note object, status untouched');
+}
+
 // ---- removing a person takes their must-off days and away time with them ----
 {
   const db = mkDb();

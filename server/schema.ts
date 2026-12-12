@@ -51,6 +51,18 @@ export const SCHEMA_STATEMENTS: string[] = [
     PRIMARY KEY (\`user_id\`, \`role_id\`),
     FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
+  // A person's preference note: one row per person who has one, with its
+  // screening flag and reason and an admin's review. Rewritten with the users
+  // collection; the cascade drops it with its person.
+  `CREATE TABLE IF NOT EXISTS \`preference_notes\` (
+    \`user_id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`text\` TEXT NOT NULL,
+    \`status\` VARCHAR(16) NOT NULL,
+    \`flag\` VARCHAR(32) NULL,
+    \`reason\` TEXT NULL,
+    \`review\` VARCHAR(16) NULL,
+    FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
+  ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`roles\` (
     \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
     \`name\` VARCHAR(255) NOT NULL,
@@ -568,6 +580,11 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await ensureColumn(pool, 'users', 'email', '`email` VARCHAR(255) NULL');
   await ensureColumn(pool, 'users', 'employee_id', '`employee_id` VARCHAR(64) NULL');
   await ensureColumn(pool, 'users', 'overnight_preference', '`overnight_preference` INT NULL');
+  // A preference note's flag, reason and review, for databases whose
+  // preference_notes table predates those columns.
+  await ensureColumn(pool, 'preference_notes', 'flag', '`flag` VARCHAR(32) NULL');
+  await ensureColumn(pool, 'preference_notes', 'reason', '`reason` TEXT NULL');
+  await ensureColumn(pool, 'preference_notes', 'review', '`review` VARCHAR(16) NULL');
   // MySQL UNIQUE allows multiple NULLs, so this is safe while email is still optional.
   await ensureIndex(pool, 'users', 'uq_users_email', 'UNIQUE KEY `uq_users_email` (`email`)');
   await migrateToVacationYears(pool);
