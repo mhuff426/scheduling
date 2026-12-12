@@ -7,6 +7,7 @@ import BuildScheduleModal from './BuildScheduleModal';
 import AgentPassPreview, { runStateLabel, useAgentRuns } from './AgentPassPreview';
 import AgentRunLogs, { type LogsOf } from './AgentRunLogs';
 import { safeBg } from '../contrast';
+import { PALETTE } from '../../../shared/palette.js';
 import { yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
@@ -105,6 +106,7 @@ function ShiftTypes({ db, act }: Props) {
       maxRun: s.maxRun ?? '',
       standby: s.standby,
       allowedRoles: s.allowedRoles ?? [],
+      color: s.color,
     });
   };
   const cancelEdit = () => { setEditingId(null); setForm(BLANK_SHIFT); };
@@ -134,7 +136,7 @@ function ShiftTypes({ db, act }: Props) {
           <tbody>
             {db.shiftTypes.map((s) => (
               <tr key={s.id} className={editingId === s.id ? 'row-editing' : ''}>
-                <td>{s.name}</td>
+                <td><span className="dot" style={{ background: s.color }} /> {s.name}</td>
                 <td>
                   {formatTime(s.startTime)} – {formatTime(s.endTime)}
                   {s.endTime <= s.startTime && s.endTime !== '00:00' && (
@@ -199,6 +201,15 @@ function ShiftTypes({ db, act }: Props) {
         </label>
         {standbyLocked && <p className="muted small">{standbyLocked}</p>}
         <div className="role-pick">
+          <span className="muted small" id="shift-color-label">Colour</span>
+          <SwatchPicker
+            labelledBy="shift-color-label"
+            value={form.color}
+            onChange={(color) => setForm((prev: any) => ({ ...prev, color }))}
+          />
+          {!form.color && <span className="muted small">None picked = the next colour no other shift type uses.</span>}
+        </div>
+        <div className="role-pick">
           <span className="muted small">Roles that can fill this shift</span>
           <RoleMultiSelect
             roles={db.roles}
@@ -217,6 +228,28 @@ function ShiftTypes({ db, act }: Props) {
         still rotates across the team between runs. Leave blank for no grouping.
       </p>
     </AdminSection>
+  );
+}
+
+// The shared palette as swatches to pick one from (#135); no free colour
+// picker, so a shift type's colour is always a palette colour.
+function SwatchPicker({ value, onChange, labelledBy }: { value?: string; onChange: (color: string) => void; labelledBy: string }) {
+  return (
+    <div className="swatches" role="radiogroup" aria-labelledby={labelledBy}>
+      {PALETTE.map((c) => (
+        <button
+          key={c}
+          type="button"
+          role="radio"
+          aria-checked={value === c}
+          aria-label={c}
+          title={c}
+          className={`swatch${value === c ? ' selected' : ''}`}
+          style={{ background: c }}
+          onClick={() => onChange(c)}
+        />
+      ))}
+    </div>
   );
 }
 
