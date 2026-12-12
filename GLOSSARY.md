@@ -44,6 +44,13 @@ _Avoid_: Weighted shift
 A shift a person holds that doesn't count toward their required shifts or their shift maximum, but is otherwise scheduled like any other shift. Whether a shift is standby is set on its shift type, and can't change once that type has been scheduled.
 _Avoid_: Weight 0, zero-weight shift
 
+**Overnight shift**:
+A shift that crosses midnight. Overnight shifts in a row count toward the consecutive-night limit.
+_Avoid_: Night shift
+
+**Roster overnight share**:
+In one block, the overnight counting shifts as a share of all the counting shifts the generator fills. Contractor shifts don't count.
+
 **Required shifts**:
 How many counting shifts a person owes in one schedule: the requirement set for them on that schedule, lowered to their shift maximum when that is smaller. A new schedule starts from the person's usual requirement, and the admin may change it for that schedule only while building it.
 _Avoid_: Minimum, required floor, quota
@@ -125,6 +132,12 @@ A must-off request that was taken back. It is removed outright, so the day is no
 _Avoid_: Deleted vacation request
 
 ## Preferences
+
+**Overnight preference**:
+The share of a person's counting shifts they would like to be overnight, in 5% steps, or no preference. No preference means the roster overnight share. It lasts until the person changes it, and it is a wish the generator works toward, never a promise.
+
+**Overnight target**:
+The share of a person's counting shifts in one block that the generator aims to make overnight, worked out from everyone's overnight preferences and the overnight shifts there are. When there are too few overnight shifts to go round, people asking for more than the roster overnight share keep their ask and everyone else's target comes down. When there are too many, everyone's target goes up by the same amount. So asking for fewer overnight shifts is met only as far as others take them.
 
 **Preferred-off day**:
 A day a person would like off. It is honoured when someone else can cover; unlike a must-off day, it never causes a vacation charge.
