@@ -9,6 +9,7 @@
 
 import { EMPLOYEE_ROLE, newId } from './db.js';
 import { can } from './capabilities.js';
+import { OVERNIGHT_PREFERENCE_RULE, overnightPreferenceFrom } from '../shared/overnightPreference.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { bumpVersion, staleRefusal } from './staleness.js';
 import { isDate } from '../shared/blocks.js';
@@ -94,16 +95,6 @@ const onlyOwnPreferences = (input: PersonEdit) =>
   (Object.keys(input) as (keyof PersonEdit)[]).every((k) =>
     k === 'id' || k === 'expectedVersion' || input[k] === undefined || (OWN_PREFERENCES as readonly string[]).includes(k));
 
-// An overnight preference: null/'' is No preference, otherwise a whole
-// percentage in 5% steps from 0 to 100.
-function overnightPreferenceOf(v: unknown): number | null | Refused {
-  if (v === null || v === '') return null;
-  const n = typeof v === 'number' ? v : typeof v === 'string' && v.trim() !== '' ? Number(v) : NaN;
-  if (!Number.isInteger(n) || n < 0 || n > 100 || n % 5 !== 0)
-    return refuse('invalid', 'Overnight preference must be a whole percentage in 5% steps from 0% to 100%.');
-  return n;
-}
-
 /**
  * Edits the given fields of a person's profile. The last admin keeps the Admin role.
  * Admins may edit anyone; a person may edit only their own preferences.
@@ -117,8 +108,8 @@ export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit)
   const stale = staleRefusal(user, input.expectedVersion, `${user.name}'s profile`);
   if (stale) return stale;
   // Validated before anything changes, so a refusal leaves the person as they were.
-  const overnight = input.overnightPreference === undefined ? undefined : overnightPreferenceOf(input.overnightPreference);
-  if (overnight !== undefined && overnight !== null && typeof overnight !== 'number') return overnight;
+  const overnight = input.overnightPreference === undefined ? undefined : overnightPreferenceFrom(input.overnightPreference);
+  if (input.overnightPreference !== undefined && overnight === undefined) return refuse('invalid', OVERNIGHT_PREFERENCE_RULE);
   let nameChanged = false;
   if (input.firstName !== undefined) {
     const f = String(input.firstName).trim();
