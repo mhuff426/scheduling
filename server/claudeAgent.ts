@@ -10,7 +10,7 @@
 // keeps the run's limits (moves, turns, minutes).
 import { readFileSync } from 'fs';
 import Anthropic from '@anthropic-ai/sdk';
-import { AgentStopped, type AgentSession, type AgentToolCall, type AgentToolResult, type SchedulingAgent } from './agent.js';
+import { AgentStopped, tokenUsage, type AgentSession, type AgentToolCall, type AgentToolResult, type SchedulingAgent } from './agent.js';
 import { UNREACHABLE } from './claude.js';
 import type { Assignment, DraftMove, SeatHolder, TokenUsage } from '../shared/types.js';
 
@@ -186,15 +186,13 @@ function apiTrouble(err: unknown): string {
   throw err; // not Anthropic's answer: a bug, reported by the runner as unexpected
 }
 
-function tokensOf(reply: Message): TokenUsage {
-  const u = reply.usage;
-  return {
-    input: u.input_tokens ?? 0,
-    output: u.output_tokens ?? 0,
-    cacheRead: u.cache_read_input_tokens ?? 0,
-    cacheWrite: u.cache_creation_input_tokens ?? 0,
-  };
-}
+// Where Anthropic reports each kind of token in a reply's usage.
+const USAGE_FIELDS = {
+  input: 'input_tokens', output: 'output_tokens',
+  cacheRead: 'cache_read_input_tokens', cacheWrite: 'cache_creation_input_tokens',
+} as const satisfies Record<keyof TokenUsage, keyof Message['usage']>;
+
+const tokensOf = (reply: Message): TokenUsage => tokenUsage((k) => reply.usage[USAGE_FIELDS[k]] ?? 0);
 
 const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
 

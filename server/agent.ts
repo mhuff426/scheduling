@@ -13,6 +13,14 @@ import type { DraftVersion } from './draftMoves.js';
 import type { AgentFigures } from './agentBrief.js';
 import type { OpaqueIds } from './opaqueIds.js';
 
+/** The kinds of tokens a run counts (TokenUsage), in one place. */
+export const TOKEN_KINDS = ['input', 'output', 'cacheRead', 'cacheWrite'] as const satisfies readonly (keyof TokenUsage)[];
+/** A TokenUsage with each kind counted by `count`. */
+export const tokenUsage = (count: (kind: keyof TokenUsage) => number): TokenUsage =>
+  Object.fromEntries(TOKEN_KINDS.map((k) => [k, count(k)])) as unknown as TokenUsage;
+export const ZERO_TOKENS: TokenUsage = tokenUsage(() => 0);
+export const addTokenUsage = (a: TokenUsage, b: TokenUsage): TokenUsage => tokenUsage((k) => a[k] + b[k]);
+
 /**
  * What the agent is told at the start: the generator draft and the
  * generator's own figures (./agentBrief.ts), the model and limits the run

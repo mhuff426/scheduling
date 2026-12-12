@@ -11,10 +11,11 @@ import type { Mutate } from './outcome.js';
 import { applyDraftMove, type DraftContext, type DraftVersion } from './draftMoves.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { agentRunById } from './agentRuns.js';
-import { agentVersionOf, draftContextOf, instructionNames, recordAgentProgress, type AgentProgress } from './agentPass.js';
+import { agentVersionOf, draftContextOf, recordAgentProgress, type AgentProgress } from './agentPass.js';
+import { instructionNames } from './runInstructions.js';
 import { mayReachAgent } from '../shared/preferenceNote.js';
 import {
-  AgentStopped, type AgentComparison, type AgentSession, type AgentToolCall, type AgentToolResult, type SchedulingAgent,
+  AgentStopped, addTokenUsage, type AgentComparison, type AgentSession, type AgentToolCall, type AgentToolResult, type SchedulingAgent,
 } from './agent.js';
 import { agentFigures } from './agentBrief.js';
 import { opaqueIds, type OpaqueIds } from './opaqueIds.js';
@@ -136,7 +137,7 @@ class Session implements AgentSession {
   }
 
   addTokens(used: TokenUsage): void {
-    for (const k of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) this.tokens[k] += used[k];
+    this.tokens = addTokenUsage(this.tokens, used);
   }
 
   private comparison(): AgentComparison {
