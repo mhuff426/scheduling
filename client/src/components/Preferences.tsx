@@ -3,6 +3,10 @@ import { api } from '../api';
 import { DOW, MONTHS, monthGrid, todayYmd, prettyDate } from '../dates';
 import { yearBalance } from '../../../shared/settlement.js';
 import { versionOf } from '../versions';
+import {
+  OVERNIGHT_PREFERENCE_MAX, OVERNIGHT_PREFERENCE_MIN, OVERNIGHT_PREFERENCE_RULE, OVERNIGHT_PREFERENCE_STEP,
+  overnightPreferenceFrom,
+} from '../../../shared/overnightPreference.js';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import type { AppState, User, Holiday } from '../../../shared/types.js';
 import type { Act } from '../App';
@@ -17,7 +21,11 @@ export default function Preferences({ db, currentUser, act }: Props) {
   // enables the input; the percentage is saved when it's entered.
   const savedOvernight = currentUser.overnightPreference ?? null;
   const [targetChosen, setTargetChosen] = useState<boolean | null>(null);
-  const overnightTarget = targetChosen ?? savedOvernight !== null;
+  const hasOvernightPreference = targetChosen ?? savedOvernight !== null;
+  // The percentage box as typed; null until it's typed in.
+  const [overnightText, setOvernightText] = useState<string | null>(null);
+  const overnightBox = overnightText ?? String(savedOvernight ?? '');
+  const typedOvernight = overnightPreferenceFrom(overnightBox);
   const saveOvernight = (v: number | null) => {
     if (v !== savedOvernight)
       act(() => api.updateUser(currentUser.id, { overnightPreference: v, expectedVersion: versionOf('users', currentUser.id) }));
@@ -113,28 +121,35 @@ export default function Preferences({ db, currentUser, act }: Props) {
           <label>
             <input
               type="radio" name="overnight-preference"
-              checked={!overnightTarget}
-              onChange={() => { setTargetChosen(false); saveOvernight(null); }}
+              checked={!hasOvernightPreference}
+              onChange={() => { setTargetChosen(false); setOvernightText(null); saveOvernight(null); }}
             />{' '}
             No preference
           </label>
           <label>
             <input
               type="radio" name="overnight-preference"
-              checked={overnightTarget}
+              checked={hasOvernightPreference}
               onChange={() => setTargetChosen(true)}
             />{' '}
             Target %
           </label>
           <input
-            key={savedOvernight ?? 'none'}
-            aria-label="Overnight target percentage"
+            aria-label="Overnight preference percentage"
             className="inline-num"
-            type="number" min="0" max="100" step="5" placeholder="%"
-            disabled={!overnightTarget}
-            defaultValue={savedOvernight ?? ''}
-            onBlur={(e) => { if (e.target.value !== '') saveOvernight(Number(e.target.value)); }}
+            type="number" placeholder="%"
+            min={OVERNIGHT_PREFERENCE_MIN} max={OVERNIGHT_PREFERENCE_MAX} step={OVERNIGHT_PREFERENCE_STEP}
+            disabled={!hasOvernightPreference}
+            value={overnightBox}
+            onChange={(e) => setOvernightText(e.target.value)}
+            onBlur={() => { if (typeof typedOvernight === 'number') saveOvernight(typedOvernight); }}
           />
+          {hasOvernightPreference && typedOvernight === null && (
+            <span className="muted small">Saves once you enter a percentage.</span>
+          )}
+          {hasOvernightPreference && typedOvernight === undefined && (
+            <span className="muted small">{OVERNIGHT_PREFERENCE_RULE}</span>
+          )}
         </div>
       </div>
 

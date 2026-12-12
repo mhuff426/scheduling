@@ -76,7 +76,7 @@ test('overnight preference: Target % enables the 5% input, and the choice surviv
   const card = prefsCard(page, /Overnight preference/);
   const none = card.getByRole('radio', { name: 'No preference' });
   const target = card.getByRole('radio', { name: 'Target %' });
-  const pct = card.getByRole('spinbutton', { name: /Overnight target percentage/ });
+  const pct = card.getByRole('spinbutton', { name: /Overnight preference percentage/ });
 
   // No preference is the default, and the input is off until Target % is chosen.
   await expect(none).toBeChecked();
@@ -88,7 +88,9 @@ test('overnight preference: Target % enables the 5% input, and the choice surviv
 
   await target.check();
   await expect(pct).toBeEnabled();
+  await expect(card).toContainText('Saves once you enter a percentage.');
   await pct.fill('70');
+  await expect(card).not.toContainText('Saves once you enter a percentage.');
   await pct.blur();
   await expect(page.locator('body[data-saving]')).toHaveCount(0);
   await expect(page.locator('.banner.error')).toHaveCount(0);
@@ -108,4 +110,37 @@ test('overnight preference: Target % enables the 5% input, and the choice surviv
   await page.locator('.tab', { hasText: 'Preferences' }).click();
   await expect(none).toBeChecked();
   await expect(pct).toBeDisabled();
+});
+
+test('overnight preference: Target % with an empty box says it saves once a percentage is entered, and saves nothing', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.user-switch select').selectOption('u-bea');
+  await expect(page.locator('.user-switch select')).toHaveValue('u-bea');
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  const card = prefsCard(page, /Overnight preference/);
+  const none = card.getByRole('radio', { name: 'No preference' });
+  const target = card.getByRole('radio', { name: 'Target %' });
+  const pct = card.getByRole('spinbutton', { name: /Overnight preference percentage/ });
+  const hint = card.getByText('Saves once you enter a percentage.');
+
+  // No hint while No preference is chosen.
+  await expect(none).toBeChecked();
+  await expect(hint).toHaveCount(0);
+
+  await target.check();
+  await expect(hint).toBeVisible();
+  // Leaving the box empty saves nothing: no default percentage is made up.
+  await pct.focus();
+  await pct.blur();
+  await expect(pct).toHaveValue('');
+  await expect(hint).toBeVisible();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+
+  // So a reload still shows No preference.
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await expect(none).toBeChecked();
+  await expect(pct).toBeDisabled();
+  await expect(hint).toHaveCount(0);
 });
