@@ -17,6 +17,7 @@ import type {
   Settings, ShiftType, TimeOff, Trade, User,
 } from '../shared/types.js';
 import type { DbConfig } from './config.js';
+import { DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL } from '../shared/agentSettings.js';
 import { ensureSchema, scheduleVersionFromRow } from './schema.js';
 import { electedVacationInYear, electedYears } from '../shared/settlement.js';
 import { overnightShare } from './overnightTargets.js';
@@ -251,11 +252,12 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
     case 'agentRuns':
       return [{
         table: 'agent_runs',
-        columns: ['id', 'start_date', 'end_date', 'status', 'started_by', 'started_at', 'draft', 'assignments', 'unfilled', 'moves', 'rejected', 'error', 'position'],
+        columns: ['id', 'start_date', 'end_date', 'status', 'started_by', 'started_at', 'draft', 'assignments', 'unfilled', 'moves', 'rejected', 'error', 'model', 'limits', 'tokens', 'position'],
         rows: (db.agentRuns ?? []).map((r, i) => [
           r.id, r.startDate, r.endDate, r.status, r.startedBy, r.startedAt,
           JSON.stringify(r.draft), JSON.stringify(r.assignments), JSON.stringify(r.unfilled),
-          JSON.stringify(r.moves), JSON.stringify(r.rejected), r.error ?? null, i,
+          JSON.stringify(r.moves), JSON.stringify(r.rejected), r.error ?? null,
+          r.model, JSON.stringify(r.limits), JSON.stringify(r.tokens), i,
         ]),
       }];
     case 'notifications':
@@ -527,6 +529,10 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     startedBy: r.started_by, startedAt: r.started_at,
     draft: JSON.parse(r.draft), assignments: JSON.parse(r.assignments), unfilled: JSON.parse(r.unfilled),
     moves: JSON.parse(r.moves), rejected: JSON.parse(r.rejected), error: r.error ?? null,
+    // Runs recorded before #124 kept no model, limits or tokens: the defaults, none used.
+    model: r.model ?? DEFAULT_AGENT_MODEL,
+    limits: r.limits ? JSON.parse(r.limits) : { ...DEFAULT_AGENT_LIMITS },
+    tokens: r.tokens ? JSON.parse(r.tokens) : { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   }));
 
   return {

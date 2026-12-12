@@ -76,6 +76,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   addAgentRun(built, {
     id: 'run-r', startDate: old.startDate, endDate: old.endDate, status: 'finished', startedBy: 'admin', startedAt: '',
     draft, assignments: draft.schedule.assignments, unfilled: draft.schedule.unfilled, moves: [], rejected: [], error: null,
+    model: 'claude-opus-5-5', limits: { moves: 300, turns: 40, minutes: 15 }, tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   });
   assert.strictEqual(refusalOf(makeRebuildDraft(built, as(built, 'admin'), rebuild)), `conflict: ${RUN_PENDING}`);
 }
@@ -249,6 +250,49 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
   assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
   assert.strictEqual(refusalOf(saveGeneratorDraft(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
   assert.deepStrictEqual(db.schedules[0].assignments, old.assignments, 'the old schedule stays');
+}
+
+// ---- a run keeps the model and limits it was started with; they start from the app defaults ----
+{
+  const db = mkDb();
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  assert.strictEqual(run.model, 'claude-opus-5-5');
+  assert.deepStrictEqual(run.limits, { moves: 300, turns: 40, minutes: 15 });
+  assert.deepStrictEqual(run.tokens, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
+
+  const other = mkDb();
+  const chosen = value(startAgentPass(other, as(other, 'admin'), {
+    ...buildInput(other), model: 'claude-sonnet-5-5', limits: { moves: 1000, turns: 1, minutes: 30 },
+  }));
+  assert.strictEqual(chosen.model, 'claude-sonnet-5-5');
+  assert.deepStrictEqual(chosen.limits, { moves: 1000, turns: 1, minutes: 30 });
+
+  // A Rebuild's run takes them too.
+  const built = mkDb();
+  const old = value(buildSchedule(built, as(built, 'admin'), buildInput(built)));
+  const rebuilt = value(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { model: 'claude-sonnet-5-5', limits: { moves: 5, turns: 6, minutes: 7 } })));
+  assert.strictEqual(rebuilt.model, 'claude-sonnet-5-5');
+  assert.deepStrictEqual(rebuilt.limits, { moves: 5, turns: 6, minutes: 7 });
+  assert.strictEqual(refusalOf(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { model: 'gpt' }))).split(':')[0], 'invalid');
+}
+
+// ---- an unknown model or a limit out of range is refused, and nothing is recorded ----
+{
+  const db = mkDb();
+  const bad = [
+    { model: 'claude-haiku-5-5' },
+    { limits: { moves: 0, turns: 40, minutes: 15 } },
+    { limits: { moves: 300, turns: 101, minutes: 15 } },
+    { limits: { moves: 300, turns: 40, minutes: 31 } },
+    { limits: { moves: 2.5, turns: 40, minutes: 15 } },
+  ];
+  for (const extra of bad) {
+    const o = startAgentPass(db, as(db, 'admin'), { ...buildInput(db), ...extra });
+    assert.ok(!o.ok && o.refusal.reason === 'invalid', `${JSON.stringify(extra)}: ${refusalOf(o)}`);
+  }
+  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), limits: { moves: 0, turns: 40, minutes: 15 } })),
+    'invalid: Moves must be a whole number from 1 to 1000.');
+  assert.deepStrictEqual(db.agentRuns, []);
 }
 
 console.log('agentPass tests passed');

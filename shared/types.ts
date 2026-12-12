@@ -384,6 +384,26 @@ export interface RejectedAgentMove extends AgentMove {
 // moves made are kept, and the generator draft can always be saved.
 export type AgentRunStatus = 'running' | 'finished' | 'failed';
 
+// The Claude models an agent pass may run on (shared/agentSettings.ts).
+export type AgentModel = 'claude-opus-5-5' | 'claude-sonnet-5-5';
+
+// What a run may spend: proposed moves, agent turns (one Claude request
+// each) and wall-clock minutes. Reaching one stops the run.
+export interface AgentLimits {
+  moves: number;
+  turns: number;
+  minutes: number;
+}
+
+// Tokens a run used, summed over its requests, as Anthropic reported them.
+// input excludes cache reads and writes, which are counted apart.
+export interface TokenUsage {
+  input: number;
+  output: number;
+  cacheRead: number;
+  cacheWrite: number;
+}
+
 // One agent pass on a schedule block, from start until an admin saves the
 // agent version or the generator draft, or discards it.
 export interface AgentRun {
@@ -403,6 +423,11 @@ export interface AgentRun {
   rejected: RejectedAgentMove[];
   // Why the run stopped short, in words for the admin; null if it didn't.
   error: string | null;
+  // What the run was started with (always from the app defaults unless the
+  // admin changed them for this run), and the tokens it has used so far.
+  model: AgentModel;
+  limits: AgentLimits;
+  tokens: TokenUsage;
 }
 
 // Of some days off a person asked for, how many a version keeps them off.

@@ -12,6 +12,7 @@ import { addAgentRun, agentRunById, removeAgentRun } from './agentRuns.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { newId } from './db.js';
 import type { DraftContext } from './draftMoves.js';
+import { parseAgentSettings, type AgentSettings } from '../shared/agentSettings.js';
 import type { AgentRun, AgentRunPreview, Db, GeneratorDraft, Schedule, User } from '../shared/types.js';
 
 export const STALE_AGENT_RUN = 'This changed since the agent ran — run again';
@@ -20,15 +21,24 @@ const GONE = 'That agent pass is no longer pending — it was saved or discarded
 const STILL_RUNNING = 'The agent pass is still running — wait for it to finish, or save the generator draft.';
 const BREAKS_LIMITS = 'The agent version breaks a never-worse limit — only the generator draft can be saved.';
 
+/** Run agent pass's choices beside the Build's: the model and limits (shared/agentSettings.ts). */
+export type AgentPassInput = BuildInput & { model?: unknown; limits?: unknown };
+
 /**
  * Run agent pass on a Build: makes the generator draft as Build would
  * (refused as Build would be, also when the block has a run or preview
  * pending) and records a running run whose agent version starts as the
- * draft. The caller then starts the agent (runAgentPass).
+ * draft, with the model and limits chosen (the defaults where left out).
+ * The caller then starts the agent (runAgentPass).
  */
-export function startAgentPass(db: Db, ctx: CommandContext, input: BuildInput): Outcome<AgentRun> {
-  return startRun(db, ctx, makeBuildDraft(db, ctx, input));
+export function startAgentPass(db: Db, ctx: CommandContext, input: AgentPassInput): Outcome<AgentRun> {
+  const settings = parseAgentSettings(input);
+  if (!settings.ok) return refuse('invalid', settings.message);
+  return startRun(db, ctx, makeBuildDraft(db, ctx, input), settings.value);
 }
+
+/** Run agent pass's choices beside the Rebuild's. */
+export type RebuildAgentPassInput = RebuildInput & { model?: unknown; limits?: unknown };
 
 /**
  * Run agent pass on a Rebuild: makes the generator draft as Rebuild would
@@ -36,11 +46,13 @@ export function startAgentPass(db: Db, ctx: CommandContext, input: BuildInput): 
  * not acknowledged, a run or preview pending for the block). The old schedule
  * stays as it is until a save replaces it (saveDraft, via draft.replaces).
  */
-export function startRebuildAgentPass(db: Db, ctx: CommandContext, input: RebuildInput): Outcome<AgentRun> {
-  return startRun(db, ctx, makeRebuildDraft(db, ctx, input));
+export function startRebuildAgentPass(db: Db, ctx: CommandContext, input: RebuildAgentPassInput): Outcome<AgentRun> {
+  const settings = parseAgentSettings(input);
+  if (!settings.ok) return refuse('invalid', settings.message);
+  return startRun(db, ctx, makeRebuildDraft(db, ctx, input), settings.value);
 }
 
-function startRun(db: Db, ctx: CommandContext, draft: Outcome<GeneratorDraft>): Outcome<AgentRun> {
+function startRun(db: Db, ctx: CommandContext, draft: Outcome<GeneratorDraft>, settings: AgentSettings): Outcome<AgentRun> {
   if (!draft.ok) return draft;
   const { schedule } = draft.value;
   const run: AgentRun = {
@@ -56,6 +68,8 @@ function startRun(db: Db, ctx: CommandContext, draft: Outcome<GeneratorDraft>): 
     moves: [],
     rejected: [],
     error: null,
+    ...settings,
+    tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
   };
   addAgentRun(db, run);
   return ok(run);
@@ -143,7 +157,7 @@ function saveRun(db: Db, ctx: CommandContext, run: AgentRun, schedule: Schedule)
 // The runner's writes (./agentRunner.ts): not commands, plain mutations.
 // ---------------------------------------------------------------------------
 
-export type AgentProgress = Partial<Pick<AgentRun, 'assignments' | 'unfilled' | 'moves' | 'rejected' | 'status' | 'error'>>;
+export type AgentProgress = Partial<Pick<AgentRun, 'assignments' | 'unfilled' | 'moves' | 'rejected' | 'status' | 'error' | 'tokens'>>;
 
 /**
  * Records a running run's progress (and, with a status, its end). False when
