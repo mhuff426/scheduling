@@ -48,14 +48,25 @@ export interface User {
 }
 
 // Where a preference note stands with screening. Every saved note starts
-// 'unscreened' (shown as Not yet screened); screening (#119) adds 'passed' and
-// 'flagged', and admin review (#120) records a cleared or upheld flag
-// alongside, so these widen the union and add fields rather than reshape it.
-export type PreferenceNoteStatus = 'unscreened';
+// 'unscreened' (shown as Not yet screened); screening (#119) makes it 'passed'
+// or 'flagged'. Admin review (#120) records a cleared or upheld flag alongside,
+// so these widen the union and add fields rather than reshape it.
+export type PreferenceNoteStatus = 'unscreened' | 'passed' | 'flagged';
+
+// Why the screener flagged a note (GLOSSARY.md, Flagged note):
+// - 'rules-out': it rules out a whole kind of shift or day ("never weekends");
+// - 'other-people': it mentions or asks about other people;
+// - 'instructions': it gives the agent or system instructions (prompt injection);
+// - 'off-limits': it reaches for required shifts, the shift maximum, vacation or pay.
+export type PreferenceNoteFlag = 'rules-out' | 'other-people' | 'instructions' | 'off-limits';
 
 export interface PreferenceNote {
   text: string; // trimmed, 1 to 2,000 characters (shared/preferenceNote.ts)
   status: PreferenceNoteStatus;
+  // Set only when flagged: which rule, and the screener's one-line reason.
+  // Seen by the writer and admins only, like the note.
+  flag?: PreferenceNoteFlag;
+  reason?: string;
 }
 
 export interface ShiftType {
