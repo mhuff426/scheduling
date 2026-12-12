@@ -51,6 +51,16 @@ export const SCHEMA_STATEMENTS: string[] = [
     PRIMARY KEY (\`user_id\`, \`role_id\`),
     FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
+  // A person's preference note (#118): one row per person who has one. Its
+  // own table so screening (#119) and admin review (#120) can add columns
+  // (the flag reason, the admin's decision) without touching users. Rewritten
+  // with the users collection; the cascade drops it with its person.
+  `CREATE TABLE IF NOT EXISTS \`preference_notes\` (
+    \`user_id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`text\` TEXT NOT NULL,
+    \`status\` VARCHAR(16) NOT NULL,
+    FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
+  ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`roles\` (
     \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
     \`name\` VARCHAR(255) NOT NULL,
