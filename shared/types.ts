@@ -48,9 +48,8 @@ export interface User {
 }
 
 // Where a preference note stands with screening. Every saved note starts
-// 'unscreened' (shown as Not yet screened); screening (#119) makes it 'passed'
-// or 'flagged'. Admin review (#120) records a cleared or upheld flag alongside,
-// so these widen the union and add fields rather than reshape it.
+// 'unscreened' (shown as Not yet screened); screening makes it 'passed' or
+// 'flagged'. An admin's decision on a flag is recorded beside it (review).
 export type PreferenceNoteStatus = 'unscreened' | 'passed' | 'flagged';
 
 // Why the screener flagged a note (GLOSSARY.md, Flagged note):

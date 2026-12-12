@@ -51,10 +51,9 @@ export const SCHEMA_STATEMENTS: string[] = [
     PRIMARY KEY (\`user_id\`, \`role_id\`),
     FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
-  // A person's preference note (#118): one row per person who has one. Its
-  // own table so screening (#119) and admin review (#120) can add columns
-  // (the flag reason, the admin's decision) without touching users. Rewritten
-  // with the users collection; the cascade drops it with its person.
+  // A person's preference note: one row per person who has one, with its
+  // screening flag and reason and an admin's review. Rewritten with the users
+  // collection; the cascade drops it with its person.
   `CREATE TABLE IF NOT EXISTS \`preference_notes\` (
     \`user_id\` VARCHAR(64) NOT NULL PRIMARY KEY,
     \`text\` TEXT NOT NULL,
@@ -581,8 +580,8 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await ensureColumn(pool, 'users', 'email', '`email` VARCHAR(255) NULL');
   await ensureColumn(pool, 'users', 'employee_id', '`employee_id` VARCHAR(64) NULL');
   await ensureColumn(pool, 'users', 'overnight_preference', '`overnight_preference` INT NULL');
-  // Screening (#119): why a note was flagged. The table is new in #118, so
-  // only a database made between #118 and #119 lacks these.
+  // A preference note's flag, reason and review, for databases whose
+  // preference_notes table predates those columns.
   await ensureColumn(pool, 'preference_notes', 'flag', '`flag` VARCHAR(32) NULL');
   await ensureColumn(pool, 'preference_notes', 'reason', '`reason` TEXT NULL');
   await ensureColumn(pool, 'preference_notes', 'review', '`review` VARCHAR(16) NULL');
