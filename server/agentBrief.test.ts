@@ -10,6 +10,10 @@ import { DEMOTED_CLAIM, STRONG_CLAIM } from './scheduler.js';
 import { usualValues } from '../shared/settlement.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import type { Db, ShiftType, User } from '../shared/types.js';
+import type { SchedulingAgent } from './agent.js';
+
+// The agent a stored API key allows: a start needs one; these tests drive runs with runAgentPass.
+const withKey: SchedulingAgent = { run: async () => {} };
 
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
@@ -49,7 +53,7 @@ function value<T>(o: Outcome<T>): T {
 function started() {
   const db = mkDb();
   const people = db.users.filter((u) => u.id !== 'admin').map((u) => ({ userId: u.id, ...usualValues(u) }));
-  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day', 'night'], people }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day', 'night'], people }, withKey));
   return { db, run };
 }
 
@@ -93,7 +97,7 @@ function started() {
   for (let d = 15; d <= 26; d++) db.timeOff.push({ id: `p${d}`, userId: 'c', date: `2050-01-${d}`, type: 'preferred' });
   db.timeOff = db.timeOff.filter((t) => t.id !== 't4');
   const people = db.users.filter((u) => u.id !== 'admin').map((u) => ({ userId: u.id, ...usualValues(u) }));
-  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day', 'night'], people }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day', 'night'], people }, withKey));
   const cy = agentFigures(draftContextOf(db, run)).people.find((p) => p.id === 'c')!;
   assert.ok(cy.preferredOff.some((p) => p.overCap && p.claim === DEMOTED_CLAIM), JSON.stringify(cy.preferredOff));
   assert.ok(cy.preferredOff.some((p) => !p.overCap && p.claim === 1));

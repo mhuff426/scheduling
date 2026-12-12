@@ -37,7 +37,7 @@ import { runAgentPass, type AgentRunnerDeps } from './agentRunner.js';
 import { agentRunLogs } from './agentRunLog.js';
 import { scriptedAgentIfSet, useScriptedAgent, type AgentScript } from './scriptedAgent.js';
 import { claudeAgent } from './claudeAgent.js';
-import { requireCan } from './outcome.js';
+import type { SchedulingAgent } from './agent.js';
 import { todayYmd } from '../shared/blocks.js';
 import {
   passwordProblem, verifyPassword, ensureCredentialRows, getCredential,
@@ -419,13 +419,27 @@ app.put('/api/settings', handle((req, res) =>
 // ---- the Anthropic API key (./anthropicKey.ts, ADR 0008) ----
 // Write-only: every response is the key's status, never the key. The body of
 // a save is never logged.
+// The read adapter: runs a read-only command on the current data as the
+// session user, as of today, and sends its outcome (refusals mapped as
+// sendCommand's are).
+const sendRead = async <T>(req: Request, res: Response, read: (db: Db, ctx: CommandContext) => Outcome<T>) => {
+  const db = await readState();
+  const actor = findActor(db.users, sessionUserId(req));
+  const o = actor.ok ? read(db, { actor: actor.value, today: todayYmd() }) : actor;
+  sendOutcome(res, o);
+};
+
+const sendOutcome = <T>(res: Response, o: Outcome<T>) => {
+  const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
+  res.status(status).json(body);
+};
+
 const sendKeyCommand = async (
   req: Request, res: Response, command: (ctx: ApiKeyContext) => Promise<Outcome<ApiKeyStatus>>
 ) => {
   const actor = findActor((await readState()).users, sessionUserId(req));
   const o = actor.ok ? await command({ actor: actor.value, store: mysqlKeyStore(getPool()), secret: appSecret() }) : actor;
-  const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
-  res.status(status).json(body);
+  sendOutcome(res, o);
 };
 
 app.get('/api/anthropic-key', handle((req, res) => sendKeyCommand(req, res, apiKeyStatus)));
@@ -485,54 +499,34 @@ app.delete('/api/schedules/:id', handle((req, res) =>
 const agentRunner: AgentRunnerDeps = {
   read: readState, mutate: withMutation, screenNotes: () => screenUnscreenedNotes(screening),
 };
-const NO_KEY = 'Set an Anthropic API key on the Admin screen';
-
-app.get('/api/agent-runs', handle(async (req, res) => {
-  const db = await readState();
-  const actor = findActor(db.users, sessionUserId(req));
-  const o = actor.ok ? agentRunPreviews(db, { actor: actor.value, today: todayYmd() }) : actor;
-  const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
-  res.status(status).json(body);
-}));
+app.get('/api/agent-runs', handle((req, res) => sendRead(req, res, agentRunPreviews)));
 
 // The run logs (#128): every log, or with ?scheduleId= a schedule's own and
 // its block's unsaved runs'. Schedule builders only; employees get 403.
-app.get('/api/agent-run-logs', handle(async (req, res) => {
-  const db = await readState();
-  const actor = findActor(db.users, sessionUserId(req));
-  const scheduleId = typeof req.query.scheduleId === 'string' ? req.query.scheduleId : undefined;
-  const o = actor.ok ? agentRunLogs(db, { actor: actor.value, today: todayYmd() }, { scheduleId }) : actor;
-  const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
-  res.status(status).json(body);
-}));
+const queryString = (v: unknown) => (typeof v === 'string' ? v : undefined);
+app.get('/api/agent-run-logs', handle((req, res) => sendRead(req, res, (db, ctx) =>
+  agentRunLogs(db, ctx, { scheduleId: queryString(req.query.scheduleId) }))));
 
 // Starts a run: `start` makes the draft and records the run (Build or
-// Rebuild), then the agent works on it in the background.
-const launchAgentPass = (start: (db: Db, ctx: CommandContext, req: Request) => Outcome<AgentRun>) =>
+// Rebuild), refused with no API key, then the agent works on it in the
+// background: the scripted agent under the test hooks, else Claude. The
+// model, limits and run instructions in the body are kept on the run, where
+// the agent reads them.
+const launchAgentPass = (start: (db: Db, ctx: CommandContext, req: Request, agent: SchedulingAgent | null) => Outcome<AgentRun>) =>
   handle(async (req, res) => {
-    const actor = findActor((await readState()).users, sessionUserId(req));
-    const no = actor.ok ? requireCan(actor.value, 'buildSchedules') : actor;
-    if (no) {
-      const { status, body } = refusalResponse(no.refusal);
-      return res.status(status).json(body);
-    }
     const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
-    if (!client) return res.status(400).json({ error: NO_KEY });
-    // The scripted agent under the test hooks, else Claude. The model,
-    // limits and run instructions in the body are kept on the run, where the
-    // agent reads them.
-    const agent = scriptedAgentIfSet() ?? claudeAgent(client);
-    return sendCommand(req, res, (db, ctx) => mapOutcome(start(db, ctx, req), (run) => agentRunPreview(db, run)),
+    const agent = client ? scriptedAgentIfSet() ?? claudeAgent(client) : null;
+    return sendCommand(req, res, (db, ctx) => mapOutcome(start(db, ctx, req, agent), (run) => agentRunPreview(db, run)),
       (preview) => {
-        runAgentPass(agentRunner, preview.id, agent);
+        runAgentPass(agentRunner, preview.id, agent!);
         return preview;
       });
   });
 
-app.post('/api/agent-runs', launchAgentPass((db, ctx, req) => startAgentPass(db, ctx, req.body)));
+app.post('/api/agent-runs', launchAgentPass((db, ctx, req, agent) => startAgentPass(db, ctx, req.body, agent)));
 
-app.post('/api/schedules/:id/agent-runs', launchAgentPass((db, ctx, req) =>
-  startRebuildAgentPass(db, ctx, { ...req.body, id: req.params.id })));
+app.post('/api/schedules/:id/agent-runs', launchAgentPass((db, ctx, req, agent) =>
+  startRebuildAgentPass(db, ctx, { ...req.body, id: req.params.id }, agent)));
 
 app.post('/api/agent-runs/:id/save-agent-version', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => saveAgentVersion(db, ctx, { id: req.params.id }))));

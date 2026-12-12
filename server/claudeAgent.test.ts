@@ -11,6 +11,10 @@ import { screenUnscreenedNotes } from './preferenceScreening.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
 import type { AgentLimits, AgentRun, Db, ShiftType, User } from '../shared/types.js';
+import type { SchedulingAgent } from './agent.js';
+
+// The agent a stored API key allows: a start needs one; these tests drive runs with runAgentPass.
+const withKey: SchedulingAgent = { run: async () => {} };
 
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
@@ -48,7 +52,7 @@ function started(limits?: Partial<AgentLimits>, { db = mkDb(), runInstructions }
   const run = value(startAgentPass(db, as(db, 'u-admin'), {
     blockIndex: 1, shiftTypeIds: ['day'], people, ...(limits ? { limits: { moves: 300, turns: 40, minutes: 15, ...limits } } : {}),
     ...(runInstructions !== undefined ? { runInstructions } : {}),
-  }));
+  }, withKey));
   return { db, run };
 }
 const runOf = (db: Db): AgentRun => db.agentRuns![0];
@@ -143,7 +147,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
 {
   const db = mkDb();
   const people = db.users.filter((u) => u.id !== 'u-admin').map((u) => ({ userId: u.id, ...usualValues(u) }));
-  const run = value(startAgentPass(db, as(db, 'u-admin'), { blockIndex: 1, shiftTypeIds: ['day'], people, model: 'claude-sonnet-5-5' }));
+  const run = value(startAgentPass(db, as(db, 'u-admin'), { blockIndex: 1, shiftTypeIds: ['day'], people, model: 'claude-sonnet-5-5' }, withKey));
   const { client, bodies, headers } = stub(() => turn(use('finish', {})));
   await runAgentPass(memory(db), run.id, claudeAgent(client));
   const [body] = bodies;

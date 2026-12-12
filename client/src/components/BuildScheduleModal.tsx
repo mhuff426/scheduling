@@ -13,7 +13,7 @@ import { scheduleCapacity } from '../../../shared/capacity.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
 import {
-  AGENT_LIMITS, AGENT_MODELS, DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL, RUN_INSTRUCTIONS_MAX, parseAgentSettings, type AgentSettings,
+  AGENT_LIMITS, AGENT_MODELS, DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL, NO_ANTHROPIC_KEY, RUN_INSTRUCTIONS_MAX, parseAgentSettings, type AgentSettings,
 } from '../../../shared/agentSettings.js';
 import type { AgentRunPreview, ApiKeyStatus, AppState, AwayTime, Schedule, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
@@ -194,7 +194,7 @@ function AgentPassOption({ keyStatus, checked, onChange, settings, onSettings }:
       </label>
       <div className="muted small">
         {keyStatus && !hasKey
-          ? 'Set an Anthropic API key on the Admin screen'
+          ? NO_ANTHROPIC_KEY
           : 'After the generator builds its draft, an AI agent moves assignments to honour more preferences. You preview both and choose which to save.'}
       </div>
       {checked && hasKey && (

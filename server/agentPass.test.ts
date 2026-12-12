@@ -10,7 +10,12 @@ import { RUN_PENDING, addAgentRun } from './agentRuns.js';
 import { buildSchedule, makeRebuildDraft } from './schedules.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
+import { NO_ANTHROPIC_KEY } from '../shared/agentSettings.js';
 import type { AgentRun, Assignment, Db, ShiftType, User } from '../shared/types.js';
+import type { SchedulingAgent } from './agent.js';
+
+// The agent a stored API key allows: a start needs one; these tests drive runs with runAgentPass.
+const withKey: SchedulingAgent = { run: async () => {} };
 
 // Two-week blocks anchored on 2050-01-01: block 1 (2050-01-15..28) hasn't started.
 const TODAY = '2050-01-03';
@@ -53,7 +58,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 {
   const db = mkDb();
   const before = structuredClone(db);
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   assert.strictEqual(run.status, 'running');
   assert.strictEqual(run.startDate, '2050-01-15');
   assert.strictEqual(run.startedBy, 'admin');
@@ -62,11 +67,25 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   assert.deepStrictEqual({ ...db, agentRuns: [] }, before, 'no schedule, cursor not moved, nothing announced');
 }
 
+// ---- no API key (no agent to run): refused, and nothing recorded; employees are forbidden first ----
+{
+  const db = mkDb();
+  const before = structuredClone(db);
+  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'admin'), buildInput(db), null)), `invalid: ${NO_ANTHROPIC_KEY}`);
+  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'a'), buildInput(db), null)).split(':')[0], 'forbidden');
+  const built = mkDb();
+  const old = value(buildSchedule(built, as(built, 'admin'), buildInput(built)));
+  const rebuild = { id: old.id, expectedVersion: 1, acknowledgedDiscards: false, shiftTypeIds: ['day'], people: people(built) };
+  assert.strictEqual(refusalOf(startRebuildAgentPass(built, as(built, 'admin'), rebuild, null)), `invalid: ${NO_ANTHROPIC_KEY}`);
+  assert.deepStrictEqual(db, before);
+  assert.deepStrictEqual(built.agentRuns, []);
+}
+
 // ---- one run or preview per block: a second run, a Build and a Rebuild are refused ----
 {
   const db = mkDb();
-  value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
-  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'admin'), buildInput(db))), `conflict: ${RUN_PENDING}`);
+  value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
+  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey)), `conflict: ${RUN_PENDING}`);
   assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'admin'), buildInput(db))), `conflict: ${RUN_PENDING}`);
 
   const built = mkDb();
@@ -84,8 +103,8 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 // ---- only schedule builders start, save or discard ----
 {
   const db = mkDb();
-  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'a'), buildInput(db))), 'forbidden: Admin access required.');
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'a'), buildInput(db), withKey)), 'forbidden: Admin access required.');
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   recordAgentProgress(db, run.id, { status: 'finished' });
   for (const command of [saveAgentVersion, saveGeneratorDraft, discardAgentRun])
     assert.strictEqual(refusalOf(command(db, as(db, 'a'), { id: run.id })), 'forbidden: Admin access required.');
@@ -94,7 +113,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 // ---- saving the agent version stores it with its moves, settles it, moves the cursor ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   const moved = handOver(db, run, 'a', 'b');
   const saved = value(saveAgentVersion(db, as(db, 'admin'), { id: run.id }));
   assert.deepStrictEqual(db.schedules, [saved]);
@@ -109,7 +128,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 // ---- saving the generator draft ignores the agent's moves ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   handOver(db, run, 'a', 'b');
   const saved = value(saveGeneratorDraft(db, as(db, 'admin'), { id: run.id }));
   assert.deepStrictEqual(saved.assignments, run.draft.schedule.assignments);
@@ -119,7 +138,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 // ---- the agent version is offered only once the run stopped, within the limits ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })),
     'invalid: The agent pass is still running — wait for it to finish, or save the generator draft.');
   // Opening a seat breaks the "no added open shift" limit.
@@ -137,7 +156,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 // ---- a stale preview can't be saved, either way ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   handOver(db, run, 'a', 'b');
   db.timeOff.push({ id: 't1', userId: 'a', date: '2050-01-20', type: 'preferred' });
   assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
@@ -154,7 +173,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   assert.strictEqual(refusalOf(discardAgentRun(db, as(db, 'admin'), { id: 'nope' })),
     'not_found: That agent pass is no longer pending — it was saved or discarded.');
   assert.strictEqual(recordAgentProgress(db, 'nope', { status: 'finished' }), false);
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   recordAgentProgress(db, run.id, { status: 'finished' });
   assert.strictEqual(recordAgentProgress(db, run.id, { moves: [] }), false, 'a stopped run takes no more progress');
 }
@@ -162,7 +181,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 // ---- a run lost to a restart is failed; its draft can still be saved ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   assert.strictEqual(failInterruptedRuns(db), 1);
   assert.strictEqual(db.agentRuns![0].status, 'failed');
   assert.strictEqual(db.agentRuns![0].error, RESTARTED);
@@ -173,7 +192,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
 // ---- the preview: both sides' figures and the moves ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   handOver(db, run, 'a', 'b');
   const preview = agentRunPreview(db, db.agentRuns![0]);
   assert.strictEqual(preview.status, 'finished');
@@ -197,15 +216,15 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
   const db = mkDb();
   const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
   const before = structuredClone(db);
-  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id)));
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id), withKey));
   assert.strictEqual(run.status, 'running');
   assert.strictEqual(run.startDate, old.startDate);
   assert.deepStrictEqual(run.draft.replaces, { id: old.id, version: 1 });
   assert.deepStrictEqual({ ...db, agentRuns: [] }, before, 'the old schedule stays until a save');
   assert.strictEqual(agentRunPreview(db, run).replaces, old.id);
   // One run or preview per block covers Rebuild too.
-  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id))), `conflict: ${RUN_PENDING}`);
-  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'a'), rebuildInput(db, old.id))), 'forbidden: Admin access required.');
+  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id), withKey)), `conflict: ${RUN_PENDING}`);
+  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'a'), rebuildInput(db, old.id), withKey)), 'forbidden: Admin access required.');
 }
 
 // ---- Rebuild's "I understand" still applies; saving the agent version replaces the old schedule ----
@@ -213,10 +232,10 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
   const db = mkDb();
   const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
   withTrade(db, old.id);
-  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id))),
+  assert.strictEqual(refusalOf(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id), withKey)),
     'invalid: This rebuild discards trades, extra-day elections or giveaway charges — tick "I understand" to run it.');
   assert.deepStrictEqual(db.agentRuns, []);
-  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id, { acknowledgedDiscards: true })));
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id, { acknowledgedDiscards: true }), withKey));
   assert.strictEqual(db.trades.length, 1, 'nothing is discarded before a save');
   const moved = handOver(db, run, 'a', 'b');
   const saved = value(saveAgentVersion(db, as(db, 'admin'), { id: run.id }));
@@ -232,7 +251,7 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
 {
   const db = mkDb();
   const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
-  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id)));
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id), withKey));
   handOver(db, run, 'a', 'b');
   const saved = value(saveGeneratorDraft(db, as(db, 'admin'), { id: run.id }));
   assert.deepStrictEqual(db.schedules, [saved]);
@@ -244,7 +263,7 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
 {
   const db = mkDb();
   const old = value(buildSchedule(db, as(db, 'admin'), buildInput(db)));
-  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id)));
+  const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id), withKey));
   handOver(db, run, 'a', 'b');
   db.schedules[0].version = 2; // e.g. an admin reassign
   assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
@@ -255,7 +274,7 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
 // ---- a run keeps the model and limits it was started with; they start from the app defaults ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db)));
+  const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   assert.strictEqual(run.model, 'claude-opus-5-5');
   assert.deepStrictEqual(run.limits, { moves: 300, turns: 40, minutes: 15 });
   assert.deepStrictEqual(run.tokens, { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 });
@@ -263,17 +282,17 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
   const other = mkDb();
   const chosen = value(startAgentPass(other, as(other, 'admin'), {
     ...buildInput(other), model: 'claude-sonnet-5-5', limits: { moves: 1000, turns: 1, minutes: 30 },
-  }));
+  }, withKey));
   assert.strictEqual(chosen.model, 'claude-sonnet-5-5');
   assert.deepStrictEqual(chosen.limits, { moves: 1000, turns: 1, minutes: 30 });
 
   // A Rebuild's run takes them too.
   const built = mkDb();
   const old = value(buildSchedule(built, as(built, 'admin'), buildInput(built)));
-  const rebuilt = value(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { model: 'claude-sonnet-5-5', limits: { moves: 5, turns: 6, minutes: 7 } })));
+  const rebuilt = value(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { model: 'claude-sonnet-5-5', limits: { moves: 5, turns: 6, minutes: 7 } }), withKey));
   assert.strictEqual(rebuilt.model, 'claude-sonnet-5-5');
   assert.deepStrictEqual(rebuilt.limits, { moves: 5, turns: 6, minutes: 7 });
-  assert.strictEqual(refusalOf(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { model: 'gpt' }))).split(':')[0], 'invalid');
+  assert.strictEqual(refusalOf(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { model: 'gpt' }), withKey)).split(':')[0], 'invalid');
 }
 
 // ---- an unknown model or a limit out of range is refused, and nothing is recorded ----
@@ -287,10 +306,10 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
     { limits: { moves: 2.5, turns: 40, minutes: 15 } },
   ];
   for (const extra of bad) {
-    const o = startAgentPass(db, as(db, 'admin'), { ...buildInput(db), ...extra });
+    const o = startAgentPass(db, as(db, 'admin'), { ...buildInput(db), ...extra }, withKey);
     assert.ok(!o.ok && o.refusal.reason === 'invalid', `${JSON.stringify(extra)}: ${refusalOf(o)}`);
   }
-  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), limits: { moves: 0, turns: 40, minutes: 15 } })),
+  assert.strictEqual(refusalOf(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), limits: { moves: 0, turns: 40, minutes: 15 } }, withKey)),
     'invalid: Moves must be a whole number from 1 to 1000.');
   assert.deepStrictEqual(db.agentRuns, []);
 }
@@ -298,30 +317,30 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
 // ---- run instructions are kept on the run as written, for this run only ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), runInstructions: '  Give Ann the weekends.  ' }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), runInstructions: '  Give Ann the weekends.  ' }, withKey));
   assert.strictEqual(run.runInstructions, 'Give Ann the weekends.', 'kept as written (trimmed), names and all');
-  assert.strictEqual(value(startAgentPass(mkDb(), as(db, 'admin'), buildInput(mkDb()))).runInstructions, '', 'none by default');
+  assert.strictEqual(value(startAgentPass(mkDb(), as(db, 'admin'), buildInput(mkDb()), withKey)).runInstructions, '', 'none by default');
 
   const built = mkDb();
   const old = value(buildSchedule(built, as(built, 'admin'), buildInput(built)));
-  const rebuilt = value(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { runInstructions: 'Ben first.' })));
+  const rebuilt = value(startRebuildAgentPass(built, as(built, 'admin'), rebuildInput(built, old.id, { runInstructions: 'Ben first.' }), withKey));
   assert.strictEqual(rebuilt.runInstructions, 'Ben first.');
 
   const other = mkDb();
-  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 'x'.repeat(2001) })),
+  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 'x'.repeat(2001) }, withKey)),
     'invalid: Run instructions can be at most 2,000 characters (these have 2,001).');
-  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 5 })),
+  assert.strictEqual(refusalOf(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 5 }, withKey)),
     'invalid: Run instructions must be text.');
-  assert.ok(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 'x'.repeat(2000) }).ok);
+  assert.ok(startAgentPass(other, as(other, 'admin'), { ...buildInput(other), runInstructions: 'x'.repeat(2000) }, withKey).ok);
 }
 
 // ---- the preview warns of names in the run instructions it couldn't match ----
 {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), runInstructions: 'Give Ann the weekends and keep Zed off nights. Ben too.' }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), runInstructions: 'Give Ann the weekends and keep Zed off nights. Ben too.' }, withKey));
   assert.deepStrictEqual(agentRunPreview(db, run).instructionWarnings, ["Couldn't match a name: 'Zed'"]);
   const plain = mkDb();
-  assert.deepStrictEqual(agentRunPreview(plain, value(startAgentPass(plain, as(plain, 'admin'), buildInput(plain)))).instructionWarnings, []);
+  assert.deepStrictEqual(agentRunPreview(plain, value(startAgentPass(plain, as(plain, 'admin'), buildInput(plain), withKey))).instructionWarnings, []);
 }
 
 console.log('agentPass tests passed');

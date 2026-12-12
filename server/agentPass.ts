@@ -13,9 +13,9 @@ import { logAgentRun } from './agentRunLog.js';
 import { compareWithDraft, versionMetrics } from './neverWorse.js';
 import { newId } from './db.js';
 import type { DraftContext } from './draftMoves.js';
-import { couldntMatchName, parseAgentSettings, type AgentSettingsInput } from '../shared/agentSettings.js';
+import { NO_ANTHROPIC_KEY, couldntMatchName, parseAgentSettings, type AgentSettingsInput } from '../shared/agentSettings.js';
 import { instructionNames } from './runInstructions.js';
-import { ZERO_TOKENS } from './agent.js';
+import { ZERO_TOKENS, type SchedulingAgent } from './agent.js';
 import type { AgentRun, AgentRunPreview, Db, GeneratorDraft, Schedule, User } from '../shared/types.js';
 
 export const STALE_AGENT_RUN = 'This changed since the agent ran — run again';
@@ -32,10 +32,11 @@ export type AgentPassInput = BuildInput & AgentSettingsInput;
  * (refused as Build would be, also when the block has a run or preview
  * pending) and records a running run whose agent version starts as the
  * draft, with the model and limits chosen (the defaults where left out).
- * The caller then starts the agent (runAgentPass).
+ * `agent` is the agent the stored API key allows, null with no key (refused).
+ * The caller then starts that agent on the run (runAgentPass).
  */
-export const startAgentPass = (db: Db, ctx: CommandContext, input: AgentPassInput): Outcome<AgentRun> =>
-  startRun(db, ctx, input, makeBuildDraft);
+export const startAgentPass = (db: Db, ctx: CommandContext, input: AgentPassInput, agent: SchedulingAgent | null): Outcome<AgentRun> =>
+  startRun(db, ctx, input, agent, makeBuildDraft);
 
 /** Run agent pass's choices beside the Rebuild's. */
 export type RebuildAgentPassInput = RebuildInput & AgentSettingsInput;
@@ -46,13 +47,17 @@ export type RebuildAgentPassInput = RebuildInput & AgentSettingsInput;
  * not acknowledged, a run or preview pending for the block). The old schedule
  * stays as it is until a save replaces it (saveDraft, via draft.replaces).
  */
-export const startRebuildAgentPass = (db: Db, ctx: CommandContext, input: RebuildAgentPassInput): Outcome<AgentRun> =>
-  startRun(db, ctx, input, makeRebuildDraft);
+export const startRebuildAgentPass = (db: Db, ctx: CommandContext, input: RebuildAgentPassInput, agent: SchedulingAgent | null): Outcome<AgentRun> =>
+  startRun(db, ctx, input, agent, makeRebuildDraft);
 
-// Both starts: the settings checked before the draft is made, then the run recorded.
+// Both starts: the actor, the key and the settings checked before the draft is made, then the run recorded.
 function startRun<I extends AgentSettingsInput>(
-  db: Db, ctx: CommandContext, input: I, makeDraft: (db: Db, ctx: CommandContext, input: I) => Outcome<GeneratorDraft>,
+  db: Db, ctx: CommandContext, input: I, agent: SchedulingAgent | null,
+  makeDraft: (db: Db, ctx: CommandContext, input: I) => Outcome<GeneratorDraft>,
 ): Outcome<AgentRun> {
+  const no = requireCan(ctx.actor, 'buildSchedules');
+  if (no) return no;
+  if (!agent) return refuse('invalid', NO_ANTHROPIC_KEY);
   const settings = parseAgentSettings(input);
   if (!settings.ok) return refuse('invalid', settings.message);
   const draft = makeDraft(db, ctx, input);

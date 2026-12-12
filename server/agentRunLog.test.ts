@@ -13,6 +13,9 @@ import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
 import type { AgentRun, Db, ShiftType, User } from '../shared/types.js';
 
+// The agent a stored API key allows: a start needs one; these tests drive runs with runAgentPass.
+const withKey: SchedulingAgent = { run: async () => {} };
+
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
 const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
@@ -61,7 +64,7 @@ const stubAgent: SchedulingAgent = {
 async function ranRun(instructions?: string) {
   const db = mkDb();
   const people = scheduled(db);
-  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people, model: 'claude-sonnet-5-5', limits: { moves: 50, turns: 10, minutes: 5 } }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people, model: 'claude-sonnet-5-5', limits: { moves: 50, turns: 10, minutes: 5 } }, withKey));
   if (instructions !== undefined) db.agentRuns![0].runInstructions = instructions;
   await runAgentPass(memory(db), run.id, stubAgent);
   return { db, run: db.agentRuns![0] as AgentRun };
@@ -142,7 +145,7 @@ async function ranRun(instructions?: string) {
   const { db, run } = await ranRun();
   value(discardAgentRun(db, as(db, 'admin'), { id: run.id }));
   const people = scheduled(db);
-  const second = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people }));
+  const second = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people }, withKey));
   await runAgentPass(memory(db), second.id, stubAgent);
   const saved = value(saveGeneratorDraft(db, as(db, 'admin'), { id: second.id }));
 
@@ -163,7 +166,7 @@ async function ranRun(instructions?: string) {
   const { db, run } = await ranRun();
   value(discardAgentRun(db, as(db, 'admin'), { id: run.id }));
   const people = scheduled(db);
-  const second = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people }));
+  const second = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people }, withKey));
   const saved = value(saveGeneratorDraft(db, as(db, 'admin'), { id: second.id }));
   assert.strictEqual(db.agentRunLogs!.length, 2);
   value(deleteSchedule(db, as(db, 'admin'), { id: saved.id }));

@@ -9,6 +9,9 @@ import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
 import type { AgentRun, Assignment, Db, ShiftType, User } from '../shared/types.js';
 
+// The agent a stored API key allows: a start needs one; these tests drive runs with runAgentPass.
+const withKey: SchedulingAgent = { run: async () => {} };
+
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
 const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
@@ -34,7 +37,7 @@ const memory = (db: Db): AgentRunnerDeps => ({ read: async () => structuredClone
 
 function started() {
   const db = mkDb();
-  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people: db.users.map((u) => ({ userId: u.id, ...usualValues(u) })) }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people: db.users.map((u) => ({ userId: u.id, ...usualValues(u) })) }, withKey));
   return { db, run };
 }
 const runOf = (db: Db): AgentRun => db.agentRuns![0];
@@ -188,7 +191,7 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
 {
   const db = mkDb();
   db.users.find((u) => u.id === 'b')!.preferenceNote = { text: 'More shifts, please', status: 'passed' };
-  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people: db.users.map((u) => ({ userId: u.id, ...usualValues(u) })) }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people: db.users.map((u) => ({ userId: u.id, ...usualValues(u) })) }, withKey));
   const [mine] = heldBy(run, 'a');
   await runAgentPass(memory(db), run.id, scriptedAgent({ calls: [handTo(mine, 'b', "Ben's note: '{note:b}'; Ann's: '{note:a}'")] }));
   assert.strictEqual(runOf(db).moves[0].reason, "Ben's note: 'More shifts, please'; Ann's: ''");
