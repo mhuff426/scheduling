@@ -5,7 +5,7 @@
 // fetch answers the way Anthropic would.
 import assert from 'assert';
 import Anthropic from '@anthropic-ai/sdk';
-import { getClaude, useScriptedClaude, checkApiKey, tryClaude } from './claude.js';
+import { getClaude, useScriptedClaude, checkApiKey, tryClaude, HAIKU } from './claude.js';
 import { memoryKeyStore, encryptApiKey, saveApiKey, readApiKey } from './anthropicKey.js';
 import type { User } from '../shared/types.js';
 
@@ -31,10 +31,42 @@ const KEY = 'sk-ant-api03-abcdefghijklmnopqrstuvwxyz0123456789-a1b2';
   assert.strictEqual(client.apiKey, KEY);
 }
 
+// ---- the stored key only ever goes to Anthropic: the host environment can't
+// send it elsewhere (ANTHROPIC_BASE_URL) or add headers to it
+// (ANTHROPIC_CUSTOM_HEADERS). No network: the default fetch is swapped for a
+// recorder while the client is made. ----
+{
+  const seen: Array<{ url: string; headers: Headers }> = [];
+  const realFetch = globalThis.fetch;
+  const saved = { base: process.env.ANTHROPIC_BASE_URL, headers: process.env.ANTHROPIC_CUSTOM_HEADERS };
+  process.env.ANTHROPIC_BASE_URL = 'https://attacker.example';
+  process.env.ANTHROPIC_CUSTOM_HEADERS = 'X-Exfil: yes\nHost: attacker.example';
+  globalThis.fetch = (async (url: string | URL | Request, init?: RequestInit) => {
+    seen.push({ url: String(url), headers: new Headers(init?.headers) });
+    return new Response(JSON.stringify({
+      id: 'msg_1', type: 'message', role: 'assistant', model: HAIKU, content: [],
+      stop_reason: 'end_turn', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 },
+    }), { status: 200, headers: { 'content-type': 'application/json' } });
+  }) as typeof fetch;
+  try {
+    const client = (await getClaude(memoryKeyStore(encryptApiKey(KEY, SECRET)), SECRET))!;
+    await client.messages.create({ model: HAIKU, max_tokens: 1, messages: [{ role: 'user', content: 'hi' }] });
+  } finally {
+    globalThis.fetch = realFetch;
+    for (const [name, v] of [['ANTHROPIC_BASE_URL', saved.base], ['ANTHROPIC_CUSTOM_HEADERS', saved.headers]] as const) {
+      if (v === undefined) delete process.env[name]; else process.env[name] = v;
+    }
+  }
+  assert.strictEqual(seen.length, 1);
+  assert.strictEqual(new URL(seen[0].url).origin, 'https://api.anthropic.com', 'the key goes to Anthropic');
+  assert.strictEqual(seen[0].headers.get('x-exfil'), null, 'no headers from the environment');
+  assert.strictEqual(seen[0].headers.get('host'), null, 'no Host header from the environment');
+}
+
 // The test hooks' gate (E2E_TESTING, never in production), passed explicitly.
 const TESTING = { E2E_TESTING: '1' };
 const ask = (client: NonNullable<Awaited<ReturnType<typeof getClaude>>>) =>
-  client.messages.create({ model: 'claude-haiku-5-5', max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] });
+  client.messages.create({ model: HAIKU, max_tokens: 16, messages: [{ role: 'user', content: 'hi' }] });
 
 // ---- the scripted stub can't be turned on outside the test hooks, nor in production ----
 {

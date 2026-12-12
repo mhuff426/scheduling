@@ -6,6 +6,9 @@ import Anthropic from '@anthropic-ai/sdk';
 import { readApiKey, type ApiKeyStore, type KeyCheck } from './anthropicKey.js';
 import { testHooksEnabled } from './testHooks.js';
 
+/** The smallest Claude model: the key check's, and the scripted stub's. */
+export const HAIKU = 'claude-haiku-5-5';
+
 export type ClaudeClient = Anthropic;
 
 type Env = Record<string, string | undefined>;
@@ -31,7 +34,7 @@ export interface ClaudeScript {
 }
 
 const STOCK_REPLY: Anthropic.Message = {
-  id: 'msg_scripted', type: 'message', role: 'assistant', model: 'claude-haiku-5-5',
+  id: 'msg_scripted', type: 'message', role: 'assistant', model: HAIKU,
   content: [{ type: 'text', text: 'OK', citations: null }],
   stop_reason: 'end_turn', stop_sequence: null,
   usage: { input_tokens: 1, output_tokens: 1 },
@@ -72,10 +75,29 @@ export function useScriptedClaude(next: ClaudeScript | null, env: Env = process.
 // Handing out clients
 // ---------------------------------------------------------------------------
 
+// The stored key only ever goes to Anthropic. The SDK would otherwise take
+// its host from ANTHROPIC_BASE_URL (or a profile) and add headers from
+// ANTHROPIC_CUSTOM_HEADERS, so a stray variable on the server could send the
+// key elsewhere. An explicit baseURL and apiKey rule out the variable and the
+// profiles; each environment header is unset (a null default header removes
+// it); and the log level is pinned so ANTHROPIC_LOG can't turn on request logs.
+const ANTHROPIC_API = 'https://api.anthropic.com';
+
+function noEnvironmentHeaders(env: Env): Record<string, null> {
+  const names = (env.ANTHROPIC_CUSTOM_HEADERS ?? '').split('\n')
+    .filter((line) => line.includes(':'))
+    .map((line) => line.slice(0, line.indexOf(':')).trim());
+  return Object.fromEntries(names.map((name) => [name, null]));
+}
+
 /** A Claude client for `apiKey`: the scripted stub when it's on, else the real thing. */
 export function claudeFor(apiKey: string): ClaudeClient {
-  if (stubFetch) return new Anthropic({ apiKey, fetch: stubFetch, maxRetries: 0, baseURL: 'https://scripted.invalid' });
-  return new Anthropic({ apiKey });
+  const pinned = {
+    apiKey, baseURL: ANTHROPIC_API, logLevel: 'warn' as const,
+    defaultHeaders: noEnvironmentHeaders(process.env),
+  };
+  if (stubFetch) return new Anthropic({ ...pinned, fetch: stubFetch, maxRetries: 0 });
+  return new Anthropic(pinned);
 }
 
 // ---------------------------------------------------------------------------
@@ -85,7 +107,6 @@ export function claudeFor(apiKey: string): ClaudeClient {
 // The cheapest call that proves a key both works and has credits: one output
 // token from the smallest model. (Listing models is free but succeeds on an
 // unfunded key.)
-const KEY_CHECK_MODEL = 'claude-haiku-5-5';
 
 export const UNREACHABLE = "Couldn't reach Anthropic — try again.";
 
@@ -110,7 +131,7 @@ export function refusalReason(err: unknown): string {
 /** Tries `client` with one tiny call: null when it works, else the reason it doesn't. */
 export async function tryClaude(client: ClaudeClient): Promise<string | null> {
   try {
-    await client.messages.create({ model: KEY_CHECK_MODEL, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] });
+    await client.messages.create({ model: HAIKU, max_tokens: 1, messages: [{ role: 'user', content: 'Hi' }] });
     return null;
   } catch (err) {
     return refusalReason(err);
