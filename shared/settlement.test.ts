@@ -8,7 +8,7 @@ import {
 import type { Assignment, Schedule, ShiftType, VacationCharge, VacationChargeCause } from './types.js';
 
 const st = (id: string, standby = false): ShiftType => ({
-  id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby,
+  id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby, color: '#888888',
 });
 const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ userId, date, shiftTypeId });
 const C = (userId: string, date: string, cause: VacationChargeCause = 'shortfall'): VacationCharge => ({ userId, date, cause });

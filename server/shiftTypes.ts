@@ -4,15 +4,25 @@ import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { staleRefusal, bumpVersion } from './staleness.js';
 import { standbyLock } from '../shared/settlement.js';
+import { PALETTE, pickColor } from '../shared/palette.js';
 import type { Db, ShiftType } from '../shared/types.js';
 
 const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 
 const NOT_FOUND = 'Shift type not found.';
+const OFF_PALETTE = 'Pick the shift type colour from the palette.';
+
+// The palette colour asked for (#135): undefined when none was given, or
+// { error } when it isn't one of the palette's colours.
+function parseColor(color: unknown): string | undefined | { error: string } {
+  if (color == null) return undefined;
+  const c = typeof color === 'string' ? color.toLowerCase() : '';
+  return PALETTE.includes(c) ? c : { error: OFF_PALETTE };
+}
 
 // Validate and normalize the shift-type fields shared by create and edit.
 // Returns { error } on failure or { fields } on success.
-export function parseShiftType(body: any): { error: string; fields?: undefined } | { error?: undefined; fields: Omit<ShiftType, 'id'> } {
+export function parseShiftType(body: any): { error: string; fields?: undefined } | { error?: undefined; fields: Omit<ShiftType, 'id' | 'color'> } {
   const { name, startTime, endTime, frequency, dayOfWeek, staffRequired, minRun, maxRun, standby, allowedRoles } = body ?? {};
   if (!name || typeof name !== 'string' || !name.trim()) return { error: 'Shift name is required.' };
   if (!isTime(startTime) || !isTime(endTime))
@@ -46,7 +56,11 @@ export function createShiftType(db: Db, { actor }: CommandContext, input: unknow
   if (no) return no;
   const { error, fields } = parseShiftType(input);
   if (error) return refuse('invalid', error);
-  const st: ShiftType = { id: newId('s'), ...fields! };
+  const asked = parseColor((input as any)?.color);
+  if (typeof asked === 'object') return refuse('invalid', asked.error);
+  // No colour given: the palette rule, from the colours other shift types use.
+  const color = asked ?? pickColor(db.shiftTypes.map((s) => s.color));
+  const st: ShiftType = { id: newId('s'), ...fields!, color };
   db.shiftTypes.push(st);
   return ok(st);
 }
@@ -62,12 +76,14 @@ export function editShiftType(
   if (stale) return stale;
   const { error, fields } = parseShiftType(input);
   if (error) return refuse('invalid', error);
+  const color = parseColor(input.color);
+  if (typeof color === 'object') return refuse('invalid', color.error);
   // Standby is locked once the type is scheduled (ADR 0005); every other
   // field stays editable.
   const locked = fields!.standby !== st.standby ? standbyLock(db, st) : null;
   if (locked) return refuse('conflict', locked);
   // Mutate in place so existing schedules keep referencing the same id.
-  Object.assign(st, fields!);
+  Object.assign(st, fields!, color ? { color } : {});
   bumpVersion(st);
   return ok(st);
 }

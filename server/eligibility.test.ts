@@ -7,7 +7,7 @@ import {
 import type { DayFacts, EligibilityPolicy, HeldShifts } from './eligibility.js';
 import type { Assignment, Db, Schedule, ShiftType, User, VacationCharge } from '../shared/types.js';
 
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 const mgr: ShiftType = { ...day, id: 'mgr', name: 'Manager', allowedRoles: ['role-mgr'] };
 const shiftTypes: Record<string, ShiftType> = { day, mgr };
 

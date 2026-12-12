@@ -90,6 +90,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`min_run\` INT NULL,
     \`max_run\` INT NULL,
     \`standby\` BOOLEAN NOT NULL DEFAULT FALSE,
+    \`color\` VARCHAR(16) NOT NULL DEFAULT '',
     \`version\` INT NOT NULL DEFAULT 1,
     \`position\` INT NOT NULL
   ) ${TABLE_SUFFIX}`,
@@ -609,9 +610,14 @@ async function migratePersonValues(pool: Pool): Promise<void> {
 // order, onto the palette through the pick rule, so no two share a colour up
 // to 15; none once the migration has run. Pure, so it's testable without MySQL.
 export function personColorRows(users: { id: string }[], alreadyRun: boolean): [string, string][] {
-  if (alreadyRun) return [];
+  return alreadyRun ? [] : paletteInOrder(users);
+}
+
+// [colour, id] for each row in order, each picked by the palette rule from
+// the colours given before it.
+function paletteInOrder(rows: { id: string }[]): [string, string][] {
   const given: string[] = [];
-  return users.map(({ id }) => {
+  return rows.map(({ id }) => {
     const color = pickColor(given);
     given.push(color);
     return [color, id];
@@ -635,6 +641,33 @@ async function migratePersonPalette(pool: Pool): Promise<void> {
     if (alreadyRun) return;
     // IGNORE: another instance booting at the same moment re-colours the same way.
     await conn.query('INSERT IGNORE INTO `schema_migrations` (`name`, `applied_at`) VALUES (?, ?)', [PERSON_PALETTE_MIGRATION, new Date().toISOString()]);
+  });
+}
+
+// The shift_types updates ([colour, shift type]) that give every existing
+// shift type a colour (#135), in definition order, through the palette rule;
+// none once the back-fill has run. Pure, so it's testable without MySQL.
+export function shiftTypeColorRows(shiftTypes: { id: string }[], alreadyRun: boolean): [string, string][] {
+  return alreadyRun ? [] : paletteInOrder(shiftTypes);
+}
+
+const SHIFT_TYPE_COLOR_MIGRATION = 'shift-type-color-135';
+
+// Shift types gain a colour (#135): back-fill one for every existing shift
+// type once, marked in schema_migrations in the same transaction, so a
+// restart never re-colours them after an admin has picked colours.
+async function migrateShiftTypeColors(pool: Pool): Promise<void> {
+  await ensureColumn(pool, 'shift_types', 'color', "`color` VARCHAR(16) NOT NULL DEFAULT ''");
+  await inTransaction(pool, async (conn) => {
+    const [marker] = await conn.query('SELECT 1 FROM `schema_migrations` WHERE `name` = ? FOR UPDATE', [SHIFT_TYPE_COLOR_MIGRATION]);
+    const [shiftTypes] = await conn.query('SELECT `id` FROM `shift_types` ORDER BY `position`');
+    const alreadyRun = (marker as unknown[]).length > 0;
+    for (const row of shiftTypeColorRows(shiftTypes as { id: string }[], alreadyRun)) {
+      await conn.query('UPDATE `shift_types` SET `color` = ? WHERE `id` = ?', row);
+    }
+    if (alreadyRun) return;
+    // IGNORE: another instance booting at the same moment colours the same way.
+    await conn.query('INSERT IGNORE INTO `schema_migrations` (`name`, `applied_at`) VALUES (?, ?)', [SHIFT_TYPE_COLOR_MIGRATION, new Date().toISOString()]);
   });
 }
 
@@ -690,4 +723,5 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await migrateIncludedShiftTypes(pool);
   await migratePersonValues(pool);
   await migratePersonPalette(pool);
+  await migrateShiftTypeColors(pool);
 }

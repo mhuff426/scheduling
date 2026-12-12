@@ -16,7 +16,7 @@ import type { Pool, PoolConnection } from 'mysql2/promise';
 import type { Db, RoleTag, Schedule, User } from '../shared/types.js';
 import { getDbConfig } from './config.js';
 import { migrateLegacySettlement, usualValues, type LegacySettlement } from '../shared/settlement.js';
-import { PALETTE } from '../shared/palette.js';
+import { PALETTE, pickColor } from '../shared/palette.js';
 
 // A schedule as it may be loaded from data saved before per-day vacation
 // years (#37): its settlement possibly still in the legacy shape.
@@ -123,6 +123,14 @@ export function normalizeDb(loaded: Db): Db {
     st.allowedRoles ??= [];
     st.version ??= 1;
     st.standby ??= false;
+  }
+  // A shift type with no colour (#135) gets one by the palette rule, in
+  // definition order, from the colours the other shift types have.
+  const shiftTypeColors = loaded.shiftTypes.map((st) => st.color).filter(Boolean);
+  for (const st of loaded.shiftTypes) {
+    if (st.color) continue;
+    st.color = pickColor(shiftTypeColors);
+    shiftTypeColors.push(st.color);
   }
   for (const a of loaded.awayTime) a.version ??= 1;
   // Per-day vacation years: legacy per-schedule charge counts become dated

@@ -3,7 +3,7 @@
 // (migrateToVacationYears) writes, and the weight-to-standby mapping the
 // shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { includedShiftTypeRows, legacySettlementRows, personColorRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
+import { includedShiftTypeRows, legacySettlementRows, personColorRows, shiftTypeColorRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
 import { extraDays, personOnSchedule, shortfall, vacationYearOf } from '../shared/settlement.js';
 import { PALETTE } from '../shared/palette.js';
 import type { PersonValues, User } from '../shared/types.js';
@@ -100,7 +100,7 @@ import type { PersonValues, User } from '../shared/types.js';
   // person as their own (pre-migration) values did.
   const personValues: Record<string, PersonValues> = {};
   for (const [requiredShifts, shiftMaximum, sid, uid] of rows) if (sid === 'sch1') personValues[uid] = { requiredShifts, shiftMaximum };
-  const shiftTypes = [{ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily' as const, dayOfWeek: null, staffRequired: 1, standby: false }];
+  const shiftTypes = [{ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily' as const, dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' }];
   const schedule = {
     personValues,
     assignments: [{ userId: 'ann', date: '2099-01-01', shiftTypeId: 'day' }, { userId: 'ben', date: '2099-01-02', shiftTypeId: 'day' }],
@@ -141,6 +141,21 @@ import type { PersonValues, User } from '../shared/types.js';
   assert.deepStrictEqual(rows.slice(15).map(([c]) => c), [PALETTE[0], PALETTE[1]], 'then the least used, in palette order');
   assert.deepStrictEqual(personColorRows(users, true), [], 'nothing left to migrate once it has run');
   assert.deepStrictEqual(personColorRows([], false), [], 'no people');
+}
+
+// ---- shift type colour back-fill (#135): every existing shift type gets a
+// colour, in definition order, through the pick rule; it runs once, and a
+// second run has nothing left to migrate
+{
+  // Ordered by position; none has a colour yet (the new column's default).
+  const shiftTypes = Array.from({ length: 16 }, (_, i) => ({ id: `s${i + 1}` }));
+  // [colour, shift type] — UPDATE parameter order.
+  const rows = shiftTypeColorRows(shiftTypes, false);
+  assert.deepStrictEqual(rows.map(([, id]) => id), shiftTypes.map((s) => s.id), 'definition order');
+  assert.deepStrictEqual(rows.slice(0, 15).map(([c]) => c), [...PALETTE], 'no repeats up to 15');
+  assert.deepStrictEqual(rows[15], [PALETTE[0], 's16'], 'then the least used, in palette order');
+  assert.deepStrictEqual(shiftTypeColorRows(shiftTypes, true), [], 'nothing left to migrate once it has run');
+  assert.deepStrictEqual(shiftTypeColorRows([], false), [], 'no shift types');
 }
 
 console.log('All schema tests passed.');
