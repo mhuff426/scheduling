@@ -436,7 +436,9 @@ select, input, textarea {
 .agent-compare { border-collapse: collapse; margin: var(--form-gap) 0; }
 .agent-compare th, .agent-compare td { padding: 4px 12px; text-align: left; border-bottom: 1px solid var(--line); }
 .agent-compare td { font-variant-numeric: tabular-nums; }
-.agent-moves { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
+.agent-moves { display: flex; flex-direction: column; gap: var(--form-gap); }
+.agent-moves h4 { margin: 0 0 4px; }
+.agent-moves ul { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; }
 .rebuild-list { list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }
 .rebuild-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--form-gap); flex-wrap: wrap; }
 .seat-cal-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }

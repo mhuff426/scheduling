@@ -405,12 +405,33 @@ export interface AgentRun {
   error: string | null;
 }
 
-// A side of the preview: the figures the admin compares (#126 adds more).
+// Of some days off a person asked for, how many a version keeps them off.
+export interface DaysOffHonoured {
+  honoured: number;
+  of: number;
+}
+
+// A side of the preview: the figures the admin compares (#126), each worked
+// out from the generator's own figures (generatorFigures) and the schedule
+// summary's definitions. See versionMetrics in server/neverWorse.ts.
 export interface VersionMetrics {
+  // Days off asked for that the version keeps free of any shift, by claim
+  // strength: preferred-off days at full claim (the person's preference
+  // standing), preferred-off days past the outlier cap (demoted), and
+  // unaffordable must-off days (the strongest claim).
+  preferredOffHonoured: { full: DaysOffHonoured; demoted: DaysOffHonoured; unaffordableMustOff: DaysOffHonoured };
   openShifts: number;
   vacationCharges: number;
   // The team's total uncovered shortfall (GLOSSARY.md).
   uncoveredShortfall: number;
+  // Everyone's distance from their overnight target, in shifts, added up.
+  overnightTargetDistance: number;
+  // Days someone works a different shift type from the day before, within
+  // a stretch of consecutive worked days.
+  runSwitches: number;
+  // Fewest to most workable holidays anyone included has worked this
+  // calendar year, this block included.
+  holidaySpread: { fewest: number; most: number };
 }
 
 // What an admin sees of an agent run (GET /api/agent-runs): the run without

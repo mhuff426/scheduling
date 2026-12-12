@@ -178,7 +178,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   assert.strictEqual(preview.status, 'finished');
   assert.strictEqual(preview.replaces, null);
   assert.strictEqual(preview.moves.length, 1);
-  assert.deepStrictEqual(preview.draft, { openShifts: run.draft.schedule.unfilled.length, vacationCharges: 0, uncoveredShortfall: preview.draft.uncoveredShortfall });
+  assert.deepStrictEqual([preview.draft.openShifts, preview.draft.vacationCharges], [run.draft.schedule.unfilled.length, 0]);
   assert.ok(preview.agentVersion.uncoveredShortfall >= preview.draft.uncoveredShortfall);
 }
 

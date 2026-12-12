@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { prettyDate } from '../dates';
-import type { AgentRunPreview, AppState, DraftMove, SeatHolder, VersionMetrics } from '../../../shared/types.js';
+import type { AgentMove, AgentRunPreview, AppState, DaysOffHonoured, DraftMove, SeatHolder, VersionMetrics } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 // The agent pass's runs (ADR 0007), polled while any is running. Owned by the
@@ -36,17 +36,41 @@ interface Props {
   onClose: () => void;
 }
 
-// The figures each side shows, in order (#126 adds more rows).
-const METRICS: { key: keyof VersionMetrics; label: string }[] = [
-  { key: 'openShifts', label: 'Open shifts' },
-  { key: 'vacationCharges', label: 'Vacation charges' },
-  { key: 'uncoveredShortfall', label: 'Uncovered shortfall' },
+// The figures each side shows, in order (VersionMetrics, worked out from the
+// generator's own figures on the server).
+const honoured = ({ honoured: n, of }: DaysOffHonoured) => `${n} of ${of}`;
+const METRICS: { key: string; label: string; value: (m: VersionMetrics) => string | number }[] = [
+  { key: 'preferredOffFull', label: 'Preferred-off days honoured (full claim)', value: (m) => honoured(m.preferredOffHonoured.full) },
+  { key: 'preferredOffDemoted', label: 'Preferred-off days honoured (over the outlier cap)', value: (m) => honoured(m.preferredOffHonoured.demoted) },
+  { key: 'unaffordableMustOff', label: 'Unaffordable must-off days kept off', value: (m) => honoured(m.preferredOffHonoured.unaffordableMustOff) },
+  { key: 'vacationCharges', label: 'Vacation charges', value: (m) => m.vacationCharges },
+  { key: 'uncoveredShortfall', label: 'Uncovered shortfall', value: (m) => m.uncoveredShortfall },
+  { key: 'openShifts', label: 'Open shifts', value: (m) => m.openShifts },
+  { key: 'overnightTargetDistance', label: 'Distance from overnight targets (shifts)', value: (m) => m.overnightTargetDistance },
+  { key: 'runSwitches', label: 'Shift-type switches within runs', value: (m) => m.runSwitches },
+  { key: 'holidaySpread', label: 'Holidays worked this year (fewest–most)', value: (m) => `${m.holidaySpread.fewest}–${m.holidaySpread.most}` },
 ];
+
+// The people a move touches: whoever gives up or takes a seat.
+function peopleIn(move: DraftMove): string[] {
+  if (move.kind === 'swap') return [move.first.userId, move.second.userId];
+  return [move.from, move.to].flatMap((h) => (h.kind === 'person' ? [h.userId] : []));
+}
+
+// Each person the moves affect, in roster order, with those moves in the order the agent made them.
+function movesByPerson(db: AppState, moves: AgentMove[]): { userId: string; name: string; moves: AgentMove[] }[] {
+  const mine = new Map<string, AgentMove[]>();
+  for (const m of moves) for (const id of new Set(peopleIn(m.move))) mine.set(id, [...(mine.get(id) ?? []), m]);
+  const known = db.users.filter((u) => mine.has(u.id)).map((u) => ({ userId: u.id, name: u.name, moves: mine.get(u.id)! }));
+  const unknown = [...mine.keys()].filter((id) => !db.users.some((u) => u.id === id))
+    .map((id) => ({ userId: id, name: 'Someone', moves: mine.get(id)! }));
+  return [...known, ...unknown];
+}
 
 // The agent pass's progress and preview, as a modal that can be closed at
 // any time (the run goes on; the Generate Schedule card lists it). Once the
-// agent stops: the draft and the agent version side by side, the moves with
-// the agent's reasons, and the three choices.
+// agent stops: the draft and the agent version side by side, the moves
+// person by person with the agent's reasons, and the three choices.
 export default function AgentPassPreview({ db, act, run, refresh, onClose }: Props) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -87,11 +111,11 @@ export default function AgentPassPreview({ db, act, run, refresh, onClose }: Pro
         <table className="agent-compare" data-testid="agent-pass-compare">
           <thead><tr><th></th><th>Generator draft</th><th>Agent version</th></tr></thead>
           <tbody>
-            {METRICS.map(({ key, label }) => (
+            {METRICS.map(({ key, label, value }) => (
               <tr key={key} data-metric={key}>
                 <th scope="row">{label}</th>
-                <td>{run.draft[key]}</td>
-                <td>{run.agentVersion[key]}</td>
+                <td>{value(run.draft)}</td>
+                <td>{value(run.agentVersion)}</td>
               </tr>
             ))}
           </tbody>
@@ -105,11 +129,18 @@ export default function AgentPassPreview({ db, act, run, refresh, onClose }: Pro
 
         <h3>Moves ({run.moves.length})</h3>
         {run.moves.length === 0 ? <p className="muted small">No moves{running ? ' yet' : ''}.</p> : (
-          <ul className="agent-moves" data-testid="agent-pass-moves">
-            {run.moves.map((m, i) => (
-              <li key={i}><strong>{describeMove(db, m.move)}</strong> — {m.reason}</li>
+          <div className="agent-moves" data-testid="agent-pass-moves">
+            {movesByPerson(db, run.moves).map((p) => (
+              <section key={p.userId} data-testid="agent-pass-person" data-person={p.userId}>
+                <h4>{p.name} <span className="muted small">· {p.moves.length} move{p.moves.length === 1 ? '' : 's'}</span></h4>
+                <ul>
+                  {p.moves.map((m, i) => (
+                    <li key={i}><strong>{describeMove(db, m.move)}</strong> — {m.reason}</li>
+                  ))}
+                </ul>
+              </section>
             ))}
-          </ul>
+          </div>
         )}
         {run.rejected.length > 0 && (
           <p className="muted small" data-testid="agent-pass-rejected">
