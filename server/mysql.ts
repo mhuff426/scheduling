@@ -19,6 +19,7 @@ import type {
 import type { DbConfig } from './config.js';
 import { ensureSchema, scheduleVersionFromRow } from './schema.js';
 import { electedVacationInYear, electedYears } from '../shared/settlement.js';
+import { overnightShare } from './overnightTargets.js';
 
 export type CollectionKey = keyof Db;
 export const COLLECTION_KEYS: CollectionKey[] = [
@@ -454,9 +455,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     warnings: (warningsBySched.get(r.id) || []).map((w) => w.message),
     // Absent on schedules predating overnight shares.
     ...(overnightBySched.has(r.id) ? {
-      overnightShares: recordOf(overnightBySched.get(r.id)!, (x) => ({
-        overnight: x.overnight, counting: x.counting, share: x.counting ? x.overnight / x.counting : 0, target: x.target,
-      })),
+      overnightShares: recordOf(overnightBySched.get(r.id)!, (x) => overnightShare({ overnight: x.overnight, counting: x.counting }, x.target)),
     } : {}),
     createdAt: r.created_at,
     version: scheduleVersionFromRow(r),

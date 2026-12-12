@@ -20,7 +20,7 @@
 import { newId } from './db.js';
 import { notify, notifySettlementChanges } from './notifications.js';
 import { bumpVersion } from './staleness.js';
-import { summarizeSchedule, includedUsers, resettle } from './scheduler.js';
+import { applySummary, summarizeSchedule, includedUsers, resettle } from './scheduler.js';
 import {
   needsConfirmation, dryRunOverdrawWarnings, settlementOverdrawWarnings, scheduleEligibility, TRADE_POLICY,
 } from './eligibility.js';
@@ -68,10 +68,7 @@ function touchSchedule(db: Db, scheduleId: string) {
 }
 
 function refreshSchedule(db: Db, schedule: Schedule) {
-  const { counts, warnings, overnightShares } = summarizeSchedule(db, schedule);
-  schedule.counts = counts;
-  schedule.warnings = warnings;
-  schedule.overnightShares = overnightShares;
+  applySummary(schedule, summarizeSchedule(db, schedule));
 }
 
 // The two people in a swap: the offerer owns the offered shift (the trade's

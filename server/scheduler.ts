@@ -18,7 +18,7 @@ import {
   vacationYearsOf, yearBalance, settlePerson, settleSchedule, type Settlement,
 } from '../shared/settlement.js';
 import type {
-  Assignment, ContractorShift, Db, OvernightShare, PersonValues, PreferenceStats, Schedule, ScheduleDraft, ShiftType, Slot, TimeOff,
+  Assignment, ContractorShift, Db, OvernightSeats, OvernightShare, PersonValues, PreferenceStats, Schedule, ScheduleDraft, ShiftType, Slot, TimeOff,
   User,
 } from '../shared/types.js';
 import {
@@ -26,7 +26,7 @@ import {
   unaffordableMustOffDays,
 } from './eligibility.js';
 import type { DayFacts, HeldShifts } from './eligibility.js';
-import { overnightTargets } from './overnightTargets.js';
+import { OVERNIGHT_TOLERANCE, overnightShare, overnightTargets } from './overnightTargets.js';
 
 // --- preference anti-gaming constants ---
 // Claim strength of a preferred day demoted by the outlier cap: below the
@@ -42,10 +42,6 @@ const STANDING_MAX = 1.25;
 const STANDING_BLEND = 0.3; // weight of the newest block in the moving average
 const EARLIER_BLOCKS = 6; // how many earlier blocks feed a person's standing
 const MEDIAN_FLOOR = 2; // asks at or below this are neutral even on a quiet roster
-
-// Overnight-share gaps closer than this are a tie (they are fractions, so
-// equal gaps reached differently can differ by rounding).
-const GAP_EPSILON = 1e-9;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -327,7 +323,7 @@ export function resettle(db: Db, schedule: Schedule, settled: Settlement = settl
 // A block's overnight and counting seats, for its roster overnight share
 // (overnight ÷ counting). `slots` are the seats left once contractor shifts
 // are taken out; standby seats count for neither.
-export function overnightSeats(slots: Slot[], shiftById: Record<string, ShiftType | undefined>) {
+export function overnightSeats(slots: Slot[], shiftById: Record<string, ShiftType | undefined>): OvernightSeats {
   let counting = 0, overnight = 0;
   for (const slot of slots) {
     const st = shiftById[slot.shiftTypeId];
@@ -337,6 +333,10 @@ export function overnightSeats(slots: Slot[], shiftById: Record<string, ShiftTyp
   }
   return { overnight, counting };
 }
+
+// An overnight shift that counts toward required shifts (standby ones don't
+// count toward an overnight share).
+const isOvernightCountingShift = (st: ShiftType | undefined) => !!st && isCountingShiftType(st) && isOvernight(st);
 
 // Each person's overnight target in a block, from their overnight preference
 // and their required shifts on the schedule (`people` are as the schedule
@@ -351,9 +351,24 @@ function overnightTargetsFor(
   );
 }
 
-// Recomputes counts and warnings from a schedule's current assignments. Used
-// after generation and after manual reassignments.
-export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
+// What summarizeSchedule works out from a schedule's assignments.
+export interface ScheduleSummary {
+  counts: Record<string, number>;
+  warnings: string[];
+  overnightShares: Record<string, OvernightShare>;
+}
+
+// Puts a summary on a schedule (or a generated result), replacing the old one.
+// Every summary goes through here: after generation, reassigns and trades.
+export function applySummary<S extends object>(schedule: S, summary: ScheduleSummary): S & ScheduleSummary {
+  return Object.assign(schedule, {
+    counts: summary.counts, warnings: summary.warnings, overnightShares: summary.overnightShares,
+  });
+}
+
+// Recomputes counts, warnings and overnight shares from a schedule's current
+// assignments. Used after generation and after manual reassignments.
+export function summarizeSchedule(db: Db, schedule: ScheduleDraft): ScheduleSummary {
   const preferred = new Set(
     db.timeOff.filter((t) => t.type === 'preferred').map((t) => `${t.userId}|${t.date}`)
   );
@@ -362,10 +377,8 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
   const overnightCounts: Record<string, number> = Object.fromEntries(db.users.map((u) => [u.id, 0]));
   for (const a of schedule.assignments) {
     const st = stById[a.shiftTypeId];
-    if (a.userId in counts && isCountingShiftType(st)) {
-      counts[a.userId]++;
-      if (isOvernight(st)) overnightCounts[a.userId]++;
-    }
+    if (a.userId in counts && isCountingShiftType(st)) counts[a.userId]++;
+    if (a.userId in counts && isOvernightCountingShift(st)) overnightCounts[a.userId]++;
   }
 
   const warnings: string[] = [];
@@ -387,9 +400,8 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
   const included = includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p));
   const targets = overnightTargetsFor(included, seats, stById);
   const overnightShares: Record<string, OvernightShare> = Object.fromEntries(included.map((u) => {
-    const counting = counts[u.id] || 0, overnight = overnightCounts[u.id] || 0;
-    const target = schedule.overnightShares?.[u.id]?.target ?? targets[u.id];
-    return [u.id, { overnight, counting, share: counting ? overnight / counting : 0, target }];
+    const held = { overnight: overnightCounts[u.id] || 0, counting: counts[u.id] || 0 };
+    return [u.id, overnightShare(held, schedule.overnightShares?.[u.id]?.target ?? targets[u.id])];
   }));
   for (const u of includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p))) {
     // A shift maximum below someone's required shifts lowers their required
@@ -605,7 +617,7 @@ export function generateSchedule(
     a.userId = u.id;
     const st = shiftById[a.shiftTypeId];
     if (isCountingShiftType(st)) countingShifts.set(u.id, countingShifts.get(u.id) + 1);
-    if (isCountingShiftType(st) && isOvernight(st)) overnights.set(u.id, overnights.get(u.id) + 1);
+    if (isOvernightCountingShift(st)) overnights.set(u.id, overnights.get(u.id) + 1);
     held.get(u.id).push(a);
     heldByDate.get(u.id).set(a.date, a);
     const tc = typeCount.get(u.id);
@@ -617,7 +629,7 @@ export function generateSchedule(
     const u = a.userId;
     const st = shiftById[a.shiftTypeId];
     if (isCountingShiftType(st)) countingShifts.set(u, countingShifts.get(u) - 1);
-    if (isCountingShiftType(st) && isOvernight(st)) overnights.set(u, overnights.get(u) - 1);
+    if (isOvernightCountingShift(st)) overnights.set(u, overnights.get(u) - 1);
     held.set(u, held.get(u).filter((x) => x !== a));
     heldByDate.get(u).delete(a.date);
     const tc = typeCount.get(u);
@@ -736,13 +748,13 @@ export function generateSchedule(
   // (db.meta.rotationCursor) so exact ties don't favor the same people in
   // every block.
   let rotation = db.meta?.rotationCursor || 0;
-  // Overnight-share gap: how far a person's overnight counting shifts are
-  // below their target × the counting shifts they hold so far. Positive is
-  // below target, negative above.
+  // How far a person is below their overnight target: their target × the
+  // counting shifts they hold so far, less the overnight counting shifts they
+  // hold. Positive is below target, negative above.
   const overnightGap = (uid: string) => overnightTarget.get(uid) * countingShifts.get(uid) - overnights.get(uid);
-  // `overnightShare: false` leaves out the overnight-share tier (the open-shift
-  // retry doesn't consider it).
-  const fillSlot = (slot: Slot, { overnightShare = true } = {}) => {
+  // `overnightTargetTier: false` leaves out the overnight target tier (the
+  // open-shift retry doesn't consider it).
+  const fillSlot = (slot: Slot, { overnightTargetTier = true } = {}) => {
     const st = shiftById[slot.shiftTypeId];
     const candidates = employees.filter((u) => eligible(u, slot.date, st));
     if (candidates.length === 0) {
@@ -826,12 +838,12 @@ export function generateSchedule(
       if (A.typeCnt !== B.typeCnt) return A.typeCnt - B.typeCnt;
       if (A.lookahead !== B.lookahead) return A.lookahead - B.lookahead;
       if (A.stCnt !== B.stCnt) return A.stCnt - B.stCnt; // rotate standby duty
-      // Overnight share: an overnight slot goes first to whoever is furthest
+      // Overnight target: an overnight slot goes first to whoever is furthest
       // below their overnight target, a day counting slot to whoever is
       // furthest above it. Standby slots skip this tier.
-      if (overnightShare && slotCounts) {
+      if (overnightTargetTier && slotCounts) {
         const gapDiff = (overnightGap(b.id) - overnightGap(a.id)) * (slotOvernight ? 1 : -1);
-        if (Math.abs(gapDiff) > GAP_EPSILON) return gapDiff;
+        if (Math.abs(gapDiff) > OVERNIGHT_TOLERANCE) return gapDiff;
       }
       if (slotCounts && countingShifts.get(a.id) !== countingShifts.get(b.id))
         return countingShifts.get(a.id) - countingShifts.get(b.id);
@@ -1114,7 +1126,7 @@ export function generateSchedule(
   // A slot still with no one eligible goes back to `unfilled`. Repair doesn't
   // run again: giving out an open shift never leaves anyone further below
   // their required shifts.
-  for (const slot of unfilled.splice(0)) fillSlot(slot, { overnightShare: false });
+  for (const slot of unfilled.splice(0)) fillSlot(slot, { overnightTargetTier: false });
 
   // Settle vacation through the shared settlement (settleSchedule, the one
   // settlement path): shortfall against the person's required shifts is
@@ -1133,16 +1145,11 @@ export function generateSchedule(
   };
   const { vacationCharges } = settleSchedule(db, draft);
   draft.vacationCharges = vacationCharges;
-  const { counts: finalCounts, warnings, overnightShares } = summarizeSchedule(db, draft);
-
-  return {
+  return applySummary({
     assignments,
     unfilled,
-    warnings,
-    counts: finalCounts,
-    overnightShares,
     vacationCharges,
     preferenceStats: stats,
     nextRotationCursor: employees.length ? rotation % employees.length : 0,
-  };
+  }, summarizeSchedule(db, draft));
 }

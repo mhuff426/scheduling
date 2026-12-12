@@ -204,11 +204,16 @@ export interface ScheduleDraft {
 // they hold, of all the counting shifts they hold (standby shifts left out),
 // that share (0 when they hold none) and their overnight target, both
 // fractions from 0 to 1.
-export interface OvernightShare {
-  overnight: number;
-  counting: number;
+export interface OvernightShare extends OvernightSeats {
   share: number;
   target: number;
+}
+
+// Overnight counting shifts and all counting shifts: a block's seats, or the
+// shifts one person holds. Standby shifts count for neither.
+export interface OvernightSeats {
+  overnight: number;
+  counting: number;
 }
 
 // A person's required shifts and shift maximum on one schedule: each a whole

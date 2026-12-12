@@ -563,7 +563,7 @@ function AdminSettlementTable({ db, schedule, users }: { db: AppState; schedule:
         <tbody>
           {users.map((u) => {
             const s = settlementFor(db, schedule, u);
-            const o = schedule.overnightShares?.[u.id];
+            const overnightShare = schedule.overnightShares?.[u.id];
             return (
               <tr key={u.id}>
                 <td><span className="dot" style={{ background: safeBg(u.color) }} /> {u.name}</td>
@@ -574,8 +574,8 @@ function AdminSettlementTable({ db, schedule, users }: { db: AppState; schedule:
                 <td>{s.vacation}{s.vacationPerYear && <span className="muted small"> ({s.vacationPerYear})</span>}</td>
                 <td>{s.election.incentive}</td>
                 <td>
-                  {o ? (
-                    <>{pct(o.share)} <span className="muted small">(target {pct(o.target)}; {o.overnight} of {o.counting})</span></>
+                  {overnightShare ? (
+                    <>{pct(overnightShare.share)} <span className="muted small">(target {pct(overnightShare.target)}; {overnightShare.overnight} of {overnightShare.counting})</span></>
                   ) : '—'}
                 </td>
               </tr>
