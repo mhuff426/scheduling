@@ -2260,4 +2260,37 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
   }
 }
 
+// ---- overnight preferences shape each person's overnight target (#110)
+{
+  const nightsOf = (r: { assignments: Assignment[] }, uid: string) =>
+    r.assignments.filter((x) => x.userId === uid && x.shiftTypeId === 'night').length;
+
+  // ---- a 90% asker gets more overnight shifts than a No preference coworker, a 10% asker fewer
+  {
+    // Each day has 2 night seats and 3 day seats (a 40% roster overnight
+    // share); 8 people over two weeks, so everyone has days off to move
+    // between nights and days.
+    const night2: ShiftType = { ...night, staffRequired: 2 };
+    const day3: ShiftType = { ...day, staffRequired: 3 };
+    const people = [
+      mkUser('hi', 'High', { overnightPreference: 90 }),
+      ...['n1', 'n2', 'n3', 'n4', 'n5', 'n6'].map((id) => mkUser(id, id)),
+      mkUser('lo', 'Low', { overnightPreference: 10 }),
+    ];
+    const none = ['n1', 'n2', 'n3', 'n4', 'n5', 'n6'];
+    for (const cursor of [0, 1, 2, 3]) {
+      const db = mkDb(people, [night2, day3]);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-14' });
+      assert.deepStrictEqual(r.unfilled, []);
+      const noneMax = Math.max(...none.map((u) => nightsOf(r, u)));
+      const noneMin = Math.min(...none.map((u) => nightsOf(r, u)));
+      assert.ok(nightsOf(r, 'hi') > noneMax, `cursor ${cursor}: the 90% asker has ${nightsOf(r, 'hi')} nights, No preference up to ${noneMax}`);
+      assert.ok(nightsOf(r, 'lo') < noneMin, `cursor ${cursor}: the 10% asker has ${nightsOf(r, 'lo')} nights, No preference at least ${noneMin}`);
+      assert.ok(r.overnightShares.hi.target > r.overnightShares.n1.target, 'the summary reports the targets');
+      assert.ok(r.overnightShares.lo.target < r.overnightShares.n1.target);
+    }
+  }
+}
+
 console.log('All scheduler tests passed.');

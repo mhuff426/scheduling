@@ -68,9 +68,10 @@ function touchSchedule(db: Db, scheduleId: string) {
 }
 
 function refreshSchedule(db: Db, schedule: Schedule) {
-  const { counts, warnings } = summarizeSchedule(db, schedule);
+  const { counts, warnings, overnightShares } = summarizeSchedule(db, schedule);
   schedule.counts = counts;
   schedule.warnings = warnings;
+  schedule.overnightShares = overnightShares;
 }
 
 // The two people in a swap: the offerer owns the offered shift (the trade's

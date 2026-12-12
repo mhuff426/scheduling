@@ -191,9 +191,24 @@ export interface ScheduleDraft {
   contractorShifts?: ContractorShift[];
   counts?: Record<string, number>;
   warnings?: string[];
+  // Each included person's overnight share and overnight target, keyed by
+  // user id (admin-only, like counts and warnings). The target is fixed when
+  // the schedule is built; re-summaries keep it. Absent on data predating it.
+  overnightShares?: Record<string, OvernightShare>;
   vacationCharges?: VacationCharge[];
   extraElections?: Record<string, ExtraElection>;
   preferenceStats?: PreferenceStats;
+}
+
+// One person's overnight share on a schedule: the overnight counting shifts
+// they hold, of all the counting shifts they hold (standby shifts left out),
+// that share (0 when they hold none) and their overnight target, both
+// fractions from 0 to 1.
+export interface OvernightShare {
+  overnight: number;
+  counting: number;
+  share: number;
+  target: number;
 }
 
 // A person's required shifts and shift maximum on one schedule: each a whole

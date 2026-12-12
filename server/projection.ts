@@ -94,11 +94,12 @@ export function tradeSeenBy(db: Db, viewerId: string, trade: Trade): Trade {
 // copy keeps the dates, people, assignments, unfilled slots and contractor
 // shifts with their labels (a contractor isn't a person in the system), plus
 // only their own vacation charges, extra-day election, and required shifts
-// and shift maximum. The schedule's warnings, counts and preference stats are
-// admin-only and left out.
+// and shift maximum. The schedule's warnings, counts, preference stats and
+// overnight shares (with each person's overnight target, which reflects their
+// private overnight preference) are admin-only and left out.
 const ownSettlement: CollectionView<'schedules'> = (rows, { viewer }) =>
   rows.map((s): Schedule => {
-    const { warnings: _warnings, counts: _counts, preferenceStats: _stats, ...own } = s;
+    const { warnings: _warnings, counts: _counts, preferenceStats: _stats, overnightShares: _shares, ...own } = s;
     if (s.vacationCharges) own.vacationCharges = s.vacationCharges.filter((c) => c.userId === viewer.id);
     if (s.extraElections) {
       const el = s.extraElections[viewer.id];

@@ -18,7 +18,7 @@ import {
   vacationYearsOf, yearBalance, settlePerson, settleSchedule, type Settlement,
 } from '../shared/settlement.js';
 import type {
-  Assignment, ContractorShift, Db, PersonValues, PreferenceStats, Schedule, ScheduleDraft, ShiftType, Slot, TimeOff,
+  Assignment, ContractorShift, Db, OvernightShare, PersonValues, PreferenceStats, Schedule, ScheduleDraft, ShiftType, Slot, TimeOff,
   User,
 } from '../shared/types.js';
 import {
@@ -26,6 +26,7 @@ import {
   unaffordableMustOffDays,
 } from './eligibility.js';
 import type { DayFacts, HeldShifts } from './eligibility.js';
+import { overnightTargets } from './overnightTargets.js';
 
 // --- preference anti-gaming constants ---
 // Claim strength of a preferred day demoted by the outlier cap: below the
@@ -323,11 +324,10 @@ export function resettle(db: Db, schedule: Schedule, settled: Settlement = settl
   return settled;
 }
 
-// The roster overnight share of a block: its overnight counting seats as a
-// share of all the counting seats the generator fills. `slots` are the seats
-// left once contractor shifts are taken out; standby seats count for neither.
-// 0 when there are no counting seats.
-export function rosterOvernightShare(slots: Slot[], shiftById: Record<string, ShiftType | undefined>): number {
+// A block's overnight and counting seats, for its roster overnight share
+// (overnight ÷ counting). `slots` are the seats left once contractor shifts
+// are taken out; standby seats count for neither.
+export function overnightSeats(slots: Slot[], shiftById: Record<string, ShiftType | undefined>) {
   let counting = 0, overnight = 0;
   for (const slot of slots) {
     const st = shiftById[slot.shiftTypeId];
@@ -335,22 +335,20 @@ export function rosterOvernightShare(slots: Slot[], shiftById: Record<string, Sh
     counting++;
     if (isOvernight(st)) overnight++;
   }
-  return counting ? overnight / counting : 0;
+  return { overnight, counting };
 }
 
-// Each person's overnight target in a block: for now everyone's is the roster
-// overnight share. Worked out once per build, before the greedy pass.
-function overnightTargetsFor(people: User[], rosterShare: number): Record<string, number> {
-  return Object.fromEntries(people.map((u) => [u.id, rosterShare]));
-}
-
-// One person's overnight share in the summary: the overnight counting shifts
-// they hold, of all the counting shifts they hold, next to their target.
-export interface OvernightShare {
-  overnight: number;
-  counting: number;
-  share: number;
-  target: number;
+// Each person's overnight target in a block, from their overnight preference
+// and their required shifts on the schedule (`people` are as the schedule
+// sees them: personOnSchedule). Worked out once per build, before the greedy
+// pass. See overnightTargets.
+function overnightTargetsFor(
+  people: User[], slots: Slot[], shiftById: Record<string, ShiftType | undefined>
+): Record<string, number> {
+  return overnightTargets(
+    people.map((u) => ({ id: u.id, preference: u.overnightPreference ?? null, requiredShifts: requiredShifts(u) })),
+    overnightSeats(slots, shiftById)
+  );
 }
 
 // Recomputes counts and warnings from a schedule's current assignments. Used
@@ -382,12 +380,16 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft) {
   const seats = withoutContractorShifts(scheduleSlots(db, schedule), contractorShiftsOf(schedule));
   const shiftDates = new Set(seats.map((s) => s.date));
   // Each included person's overnight share of the counting shifts they hold,
-  // next to their overnight target. No warning when they're far from it.
-  const included = includedUsers(db, schedule);
-  const targets = overnightTargetsFor(included, rosterOvernightShare(seats, stById));
+  // next to their overnight target. No warning when they're far from it. A
+  // schedule keeps the targets it was built with, so a later change to
+  // someone's overnight preference only affects schedules built afterwards;
+  // a draft (or a schedule predating them) works them out now.
+  const included = includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p));
+  const targets = overnightTargetsFor(included, seats, stById);
   const overnightShares: Record<string, OvernightShare> = Object.fromEntries(included.map((u) => {
     const counting = counts[u.id] || 0, overnight = overnightCounts[u.id] || 0;
-    return [u.id, { overnight, counting, share: counting ? overnight / counting : 0, target: targets[u.id] }];
+    const target = schedule.overnightShares?.[u.id]?.target ?? targets[u.id];
+    return [u.id, { overnight, counting, share: counting ? overnight / counting : 0, target }];
   }));
   for (const u of includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p))) {
     // A shift maximum below someone's required shifts lowers their required
@@ -502,9 +504,9 @@ export function generateSchedule(
     slotsByDate.get(slot.date).push(slot);
   }
   const typeIndex: Record<string, number> = Object.fromEntries(shiftTypes.map((s, i) => [s.id, i]));
-  // Each person's overnight target, worked out once per build from the roster
-  // overnight share of the seats being filled.
-  const overnightTarget = gmap<number>(Object.entries(overnightTargetsFor(employees, rosterOvernightShare(slots, shiftById))));
+  // Each person's overnight target, worked out once per build from their
+  // overnight preference and the seats being filled.
+  const overnightTarget = gmap<number>(Object.entries(overnightTargetsFor(employees, slots, shiftById)));
 
   // Affordability check, per vacation year: when someone's must-off days in
   // this block falling in one vacation year outnumber that year's balance,

@@ -39,7 +39,8 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Consecutive-night limit** | The most overnight shifts in a row the generator will assign a person. |
 | **Overnight shift** | A shift that crosses midnight. |
 | **Roster overnight share** | In one block, the overnight counting shifts as a share of all the counting shifts the generator fills, leaving out contractor shifts. |
-| **Overnight target** | The share of a person's counting shifts in one block that the generator aims to make overnight. For now it is the roster overnight share for everyone. |
+| **Overnight preference** | The share of a person's counting shifts they would like to be overnight, in 5% steps, or No preference (the roster overnight share). A wish, never a promise. |
+| **Overnight target** | The share of a person's counting shifts in one block that the generator aims to make overnight, worked out from everyone's overnight preferences and the overnight seats there are. |
 | **Schedulable day** | A day with a shift where the person has started, isn't away, and has no must-off day except an unaffordable one. |
 | **Shortfall** | How many counting shifts a person is below their required shifts. |
 | **Uncovered shortfall** | The part of a shortfall no vacation charge covers (no unworked must-off day, or no balance); the person just works fewer shifts. |
@@ -70,11 +71,11 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 
 **In** (from `db` plus the admin's build choices):
 
-- **People:** the included people (`userIds`), each with this schedule's required shifts and shift maximum (`personValues`, ADR 0006), roles, start date and consecutive-night limit.
+- **People:** the included people (`userIds`), each with this schedule's required shifts and shift maximum (`personValues`, ADR 0006), roles, start date, consecutive-night limit and overnight preference.
 - **Shifts:** the included shift types (`shiftTypeIds`), with their days, headcount, times, standby flag and run range (`minRun`/`maxRun`), plus contractor shifts, whose seats are removed before filling.
 - **Time off:** must-off days (`timeOff` type `vacation`), preferred-off days (`timeOff` type `preferred`) and away time.
 - **Holidays:** non-workable ones remove the day's slots; workable ones drive holiday fairness, with `settings.holidaysRequiredPerYear`.
-- **Overnight target:** worked out once per build, before the greedy pass, from the seats being filled: the roster overnight share (overnight counting seats ÷ all counting seats, after contractor shifts are taken out; standby seats count for neither). For now every person's overnight target is that share. Code: `rosterOvernightShare`, `overnightTargetsFor`.
+- **Overnight targets:** worked out once per build, before the greedy pass, from each included person's overnight preference and required shifts and the seats being filled: overnight counting seats and all counting seats, after contractor shifts are taken out (standby seats count for neither). See [How overnight preferences become targets](#how-overnight-preferences-become-targets). Code: `overnightSeats`, `overnightTargets` (`server/overnightTargets.ts`).
 - **Other schedules:** year balances count every other saved schedule, later blocks built first included, because a balance belongs to the vacation year. Holiday counts and preference standing count only **earlier blocks**: schedules that end before this block starts. The rotation cursor.
 
 **Out:**
@@ -219,6 +220,18 @@ The winner gets the slot and the rotation cursor moves on one. If no one is elig
 
 **Overnight-share gap** (tier 14) compares the overnight counting shifts a person holds with their overnight target × the counting shifts they hold so far. Standby shifts count in neither. Everything above it is unchanged, so runs are kept together rather than split for a target, and hard limits such as the consecutive-night limit still block. Repair, rescue chains and the open-shift retry (step 9) don't consider it.
 
+#### How overnight preferences become targets
+
+`overnightTargets` turns each included person's overnight preference into their overnight target, a fraction from 0 to 1:
+
+1. The **roster overnight share** is the overnight counting seats ÷ all counting seats (0 when there are none, so a block with no overnight shifts gives everyone a target of 0).
+2. Each person **asks** for their overnight preference, or the roster share when they have No preference.
+3. Asks are **weighted** by each person's required shifts on this schedule, so they compare in seats: the overnight seats to share out are the roster share × everyone's required shifts. If no one has required shifts, everyone weighs the same.
+4. **Too few** overnight seats (the weighted asks add up to more): people asking **above** the roster share keep their ask. Everyone else comes down by the same number of percentage points, never below 0%. If the above-share asks alone still want more than there is, everyone else is at 0% and the above-share asks are scaled down evenly (each by the same factor).
+5. **Too many** (the weighted asks add up to less): everyone goes up by the same number of percentage points, capped at 100%.
+
+For example, at a 50% roster share with three people of equal required shifts, a lone 90% ask is kept and the two on No preference come down to 30%; if all three ask for 20%, all three go up to 50%.
+
 **Recovery penalty** is 1 when the person's last stretch of worked days would get fewer rest days than `recoveryNeed` asks for. Continuing the same shift type the very next day is a run, not a return from rest, so it is never penalised.
 
 ### 7. Single-hop repair
@@ -264,7 +277,7 @@ The generator settles through the shared settlement, `settleSchedule` (`shared/s
 - returns that cut into recovery days
 - outlier-cap demotions
 
-It also reports `overnightShares`: for each included person, the overnight counting shifts they hold, the counting shifts they hold, their overnight share of those (0 when they hold none) and their overnight target. Standby shifts are left out. There is no warning when someone is far from their target. The share is part of the build's result and of each re-summary; it is not stored on the schedule.
+It also reports `overnightShares`: for each included person, the overnight counting shifts they hold, the counting shifts they hold, their overnight share of those (0 when they hold none) and their overnight target. Standby shifts are left out. There is no warning when someone is far from their target. They are stored on the schedule (`schedule_overnight_shares`) and shown to admins in the settlement overview, next to each other; employees' copies leave them out (ADR 0002), since a target reflects a private overnight preference. Each re-summary (after a reassign or a trade) recomputes the shares but keeps the targets the schedule was built with, so a change to someone's overnight preference only affects schedules built afterwards. A schedule stored before overnight shares existed gets targets from the current preferences at its first re-summary.
 
 The same function runs after admin reassigns, once the reassign has re-settled the whole schedule (step 10's `settleSchedule`), so the warnings reflect the new charges.
 
@@ -300,6 +313,7 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 - **A shift maximum below required shifts lowers the required shifts.** The maximum always wins.
 - **Rescue chains may take a heavy asker's preferred-off day, or a demoted one,** to save someone else a charge. They never take a protected day.
 - **Holiday fairness is counted by calendar year of the block's start.** A block that crosses New Year counts its January holidays toward the start year.
+- **Asking for fewer overnight shifts is met only as far as others take them.** When overnight seats are scarce, asks above the roster share are kept and everyone else comes down; when they are plentiful, everyone goes up by the same points, low askers included. So a low ask lowers someone's target only when others ask for more, and even then the generator only steers toward the target (tier 14, below claims, required shifts, runs and recovery days): overnight shifts nobody else can take still go to the low asker.
 - **Rebuilding an earlier block doesn't refresh later ones.** A later block's holiday counts and preference standing were worked out from the earlier block as it was when the later one was built. Rebuilding the earlier block leaves them as they are.
 - **Rotation carries over between builds.** The cursor moves on after every Build and Rebuild. On an exact tie, the cycle still follows the order of `db.users`.
 - **Must-off days the person worked are never charged.** This can only happen with unaffordable ones, because affordable ones block. Charging one would put the charge in the wrong vacation year. So someone reassigned onto a must-off day that carried a charge loses it. If they are still short, the charge moves to their next unworked must-off day; if there is none, or no balance is left, that part of the shortfall is uncovered.
