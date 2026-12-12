@@ -81,6 +81,8 @@ const BLANK_SHIFT = {
   name: '', startTime: '08:00', endTime: '16:00',
   frequency: 'daily', dayOfWeek: 1, staffRequired: 1,
   minRun: '', maxRun: '', standby: false, allowedRoles: [] as string[],
+  // No colour picked: the server picks one by the palette rule (#135).
+  color: undefined as string | undefined,
 };
 
 const STANDBY_HELP = "Standby shifts are scheduled like any other shift, but don't count toward required shifts or the shift maximum.";
@@ -136,7 +138,7 @@ function ShiftTypes({ db, act }: Props) {
           <tbody>
             {db.shiftTypes.map((s) => (
               <tr key={s.id} className={editingId === s.id ? 'row-editing' : ''}>
-                <td><span className="dot" style={{ background: s.color }} /> {s.name}</td>
+                <td><span className="dot" style={{ background: safeBg(s.color || '#cbd5e1') }} /> {s.name}</td>
                 <td>
                   {formatTime(s.startTime)} – {formatTime(s.endTime)}
                   {s.endTime <= s.startTime && s.endTime !== '00:00' && (
@@ -205,9 +207,9 @@ function ShiftTypes({ db, act }: Props) {
           <SwatchPicker
             labelledBy="shift-color-label"
             value={form.color}
-            onChange={(color) => setForm((prev: any) => ({ ...prev, color }))}
+            onChange={(color) => setForm((prev: typeof BLANK_SHIFT) => ({ ...prev, color }))}
           />
-          {!form.color && <span className="muted small">None picked = the next colour no other shift type uses.</span>}
+          {!form.color && <span className="muted small">None picked = a colour no other shift type uses, or the least-used one.</span>}
         </div>
         <div className="role-pick">
           <span className="muted small">Roles that can fill this shift</span>

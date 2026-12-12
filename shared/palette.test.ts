@@ -3,7 +3,7 @@
 // that picks a colour given the colours already in use (#133).
 import assert from 'assert';
 import { PALETTE, pickColor } from './palette.js';
-import { safeBg } from '../client/src/contrast.js';
+import { safeBg } from './contrast.js';
 
 // ---- 15 distinct colours, each already AAA (7:1) against the chip text, so
 // safeBg leaves every one as it is ----

@@ -5,7 +5,7 @@
 // and lightness rather than stepping one pastel tone around the colour wheel.
 // They're ordered so that the first few, which a small team uses, are the
 // most different from each other. Each clears WCAG AAA (7:1) against the
-// near-black chip text (client/src/contrast.ts CHIP_INK), so safeBg leaves
+// near-black chip text (shared/contrast.ts CHIP_INK), so safeBg leaves
 // them as they are.
 export const PALETTE: readonly string[] = [
   '#e7968d', // coral
