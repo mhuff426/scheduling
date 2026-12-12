@@ -3,11 +3,11 @@
 // needed to schedule. People appear here by user id; the Claude agent swaps
 // in the run's opaque ids (./opaqueIds.ts) before anything is sent. No
 // names, away-time labels or away memos are read into these figures.
-import { generatorFigures, runBounds } from './scheduler.js';
+import { generatorFigures, heavyAskers, runBounds } from './scheduler.js';
 import { draftData, type DraftContext } from './draftMoves.js';
 import { hasRequiredRole, isAway, isOvernight } from './eligibility.js';
 import { isCountingShiftType, shiftMaximum } from '../shared/settlement.js';
-import { contractorShiftsOf } from '../shared/slots.js';
+import { contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import { addDaysLocal } from '../shared/blocks.js';
 import type { Slot } from '../shared/types.js';
 
@@ -64,12 +64,15 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
     startDate, endDate, userIds: draft.userIds ?? undefined, shiftTypeIds: draft.shiftTypeIds ?? undefined,
     personValues: draft.personValues, contractorShifts: contractorShiftsOf(draft),
   });
+  // Not among the generator's figures, but read the same way it reads them.
+  const shiftTypes = includedShiftTypes(db, { shiftTypeIds: draft.shiftTypeIds });
+  const heavy = heavyAskers(db, { startDate, endDate, userIds: draft.userIds ?? undefined });
   const dates: string[] = [];
   for (let d = startDate; d <= endDate; d = addDaysLocal(d, 1)) dates.push(d);
 
   return {
     block: { startDate, endDate },
-    shiftTypes: f.shiftTypes.map((st) => {
+    shiftTypes: shiftTypes.map((st) => {
       const { min, max } = runBounds(st);
       return {
         id: st.id, name: st.name, startTime: st.startTime, endTime: st.endTime,
@@ -78,7 +81,7 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
     }),
     holidays: { workable: dates.filter((d) => f.holidayDates.has(d)), requiredPerYear: f.holidaysRequired },
     contractorShifts: contractorShiftsOf(draft).map(({ date, shiftTypeId }) => ({ date, shiftTypeId })),
-    people: f.employees.map((u) => {
+    people: f.people.map((u) => {
       const claim = (date: string) => f.claims.get(`${u.id}|${date}`);
       const max = shiftMaximum(u);
       return {
@@ -86,9 +89,9 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
         requiredShifts: Number(u.requiredShifts) || 0,
         shiftMaximum: Number.isFinite(max) ? max : null,
         maxConsecutiveNights: u.maxConsecutiveNights ?? null,
-        shiftTypes: f.shiftTypes.filter((st) => hasRequiredRole(u, st)).map((st) => st.id),
+        shiftTypes: shiftTypes.filter((st) => hasRequiredRole(u, st)).map((st) => st.id),
         preferenceStanding: f.standings[u.id] ?? 1,
-        heavyAsker: f.heavy.has(u.id),
+        heavyAsker: heavy.has(u.id),
         preferredOff: db.timeOff
           .filter((t) => t.userId === u.id && t.type === 'preferred' && t.date >= startDate && t.date <= endDate)
           .map((t) => ({ date: t.date, claim: claim(t.date) ?? 0, overCap: (claim(t.date) ?? 0) < (f.standings[u.id] ?? 1) })),
@@ -98,7 +101,7 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
         }),
         away: dates.filter((d) => isAway(db, u.id, d)),
         overnightTarget: f.overnightTargets[u.id] ?? 0,
-        holidaysWorkedThisYear: f.holidaysWorked[u.id] ?? 0,
+        holidaysWorkedThisYear: f.holidaysBefore[u.id] ?? 0,
         vacationBalances: f.balances[u.id],
       };
     }),
