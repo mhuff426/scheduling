@@ -110,7 +110,11 @@ export function claudeFor(apiKey: string): ClaudeClient {
 
 export const UNREACHABLE = "Couldn't reach Anthropic — try again.";
 
-/** Why Anthropic refused a call, in words for the admin. Rethrows anything that isn't from the API. */
+/**
+ * Why a call failed, in words for the admin. Anything that isn't Anthropic's
+ * answer (a bug, a broken stub) gets a plain "try again": its message may carry
+ * the key, so neither the reason nor the log line includes it, only its kind.
+ */
 export function refusalReason(err: unknown): string {
   if (err instanceof Anthropic.APIConnectionError) return UNREACHABLE;
   if (err instanceof Anthropic.AuthenticationError) {
@@ -125,7 +129,8 @@ export function refusalReason(err: unknown): string {
     if (noCredits) return 'This key has no credits. Add credits in the Anthropic Console under Settings → Billing, then save it again.';
     return `Anthropic couldn't check the key (${err.message}). Try again.`;
   }
-  throw err;
+  console.error(`[claude] key check failed with ${err instanceof Error ? err.name : typeof err}`);
+  return "Something went wrong checking the key with Anthropic. Try again.";
 }
 
 /** Tries `client` with one tiny call: null when it works, else the reason it doesn't. */
