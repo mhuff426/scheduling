@@ -59,6 +59,8 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`user_id\` VARCHAR(64) NOT NULL PRIMARY KEY,
     \`text\` TEXT NOT NULL,
     \`status\` VARCHAR(16) NOT NULL,
+    \`flag\` VARCHAR(32) NULL,
+    \`reason\` TEXT NULL,
     FOREIGN KEY (\`user_id\`) REFERENCES \`users\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`roles\` (
@@ -578,6 +580,10 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await ensureColumn(pool, 'users', 'email', '`email` VARCHAR(255) NULL');
   await ensureColumn(pool, 'users', 'employee_id', '`employee_id` VARCHAR(64) NULL');
   await ensureColumn(pool, 'users', 'overnight_preference', '`overnight_preference` INT NULL');
+  // Screening (#119): why a note was flagged. The table is new in #118, so
+  // only a database made between #118 and #119 lacks these.
+  await ensureColumn(pool, 'preference_notes', 'flag', '`flag` VARCHAR(32) NULL');
+  await ensureColumn(pool, 'preference_notes', 'reason', '`reason` TEXT NULL');
   // MySQL UNIQUE allows multiple NULLs, so this is safe while email is still optional.
   await ensureIndex(pool, 'users', 'uq_users_email', 'UNIQUE KEY `uq_users_email` (`email`)');
   await migrateToVacationYears(pool);

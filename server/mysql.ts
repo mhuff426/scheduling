@@ -107,12 +107,15 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
           u.overnightPreference ?? null,
         ]);
         (u.roles || []).forEach((rid, j) => userRoles.push([u.id, rid, j]));
-        if (u.preferenceNote) notes.push([u.id, u.preferenceNote.text, u.preferenceNote.status]);
+        if (u.preferenceNote) {
+          const n = u.preferenceNote;
+          notes.push([u.id, n.text, n.status, n.flag ?? null, n.reason ?? null]);
+        }
       });
       return [
         { table: 'users', columns: ['id', 'name', 'vacation_days', 'color', 'required_shifts', 'max_shifts_override', 'max_consecutive_nights', 'start_date', 'theme', 'version', 'position', 'first_name', 'last_name', 'email', 'employee_id', 'overnight_preference'], rows: users },
         { table: 'user_roles', columns: ['user_id', 'role_id', 'position'], rows: userRoles },
-        { table: 'preference_notes', columns: ['user_id', 'text', 'status'], rows: notes },
+        { table: 'preference_notes', columns: ['user_id', 'text', 'status', 'flag', 'reason'], rows: notes },
       ];
     }
     case 'roles':
@@ -368,7 +371,11 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
   };
 
   const rolesByUser = groupBy(userRoleRows, 'user_id');
-  const noteByUser = new Map(preferenceNoteRows.map((r) => [r.user_id, { text: r.text, status: r.status }]));
+  const noteByUser = new Map(preferenceNoteRows.map((r) => [r.user_id, {
+    text: r.text, status: r.status,
+    ...(r.flag == null ? {} : { flag: r.flag }),
+    ...(r.reason == null ? {} : { reason: r.reason }),
+  }]));
   const users: User[] = userRows.map((r) => ({
     id: r.id,
     name: r.name,

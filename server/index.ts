@@ -14,7 +14,8 @@ import {
   apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore,
   type ApiKeyContext,
 } from './anthropicKey.js';
-import { checkApiKey, useScriptedClaude, type ClaudeScript } from './claude.js';
+import { checkApiKey, getClaude, useScriptedClaude, type ClaudeScript } from './claude.js';
+import { claudeScreener, screenNote, type ScreeningDeps } from './preferenceScreening.js';
 import { testHooksEnabled } from './testHooks.js';
 import { appSecret } from './config.js';
 import { updateSettings } from './cadence.js';
@@ -314,8 +315,27 @@ app.post('/api/users', handle((req, res) =>
     return { ...redactUser(user, false), ...(delivered ? {} : { inviteLink: link }) };
   })));
 
+// Preference-note screening (#119): Claude, on the stored key, through the
+// shared client; no screener when no key is set. The agent pass (#114) runs
+// screenUnscreenedNotes(screening) before it starts.
+const screening: ScreeningDeps = {
+  read: readState,
+  mutate: withMutation,
+  screener: async () => {
+    const client = await getClaude(mysqlKeyStore(getPool()), appSecret());
+    return client ? claudeScreener(client) : null;
+  },
+};
+
+// Saving a note answers at once; the note is screened after, outside the
+// command, and its status changes when the verdict comes back.
 app.put('/api/users/:id', handle((req, res) =>
-  sendCommand(req, res, (db, ctx) => editPerson(db, ctx, { ...req.body, id: req.params.id }))));
+  sendCommand(req, res, (db, ctx) => editPerson(db, ctx, { ...req.body, id: req.params.id }), (user) => {
+    if (user.preferenceNote?.status === 'unscreened') {
+      screenNote(screening, user.id).catch((e) => console.error('[screening] failed to record a verdict', e));
+    }
+    return user;
+  })));
 
 app.delete('/api/users/:id', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => removePerson(db, ctx, { id: req.params.id }), async (removed) => {
