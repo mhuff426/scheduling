@@ -42,3 +42,6 @@ export function getDbConfig(): DbConfig {
       : undefined,
   };
 }
+
+/** The server secret the Anthropic API key is encrypted with (ADR 0008), or undefined when unset. */
+export const appSecret = (): string | undefined => process.env.APP_SECRET || undefined;
