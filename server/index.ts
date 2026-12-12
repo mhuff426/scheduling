@@ -9,7 +9,7 @@ import {
   createTrade, respondToOpenTrade, withdrawResponse, acceptTrade, rejectDirect, claimGiveaway, cancelTrade,
   setExtraElection, tradeOptions, swapPartners,
 } from './trades.js';
-import { runCommand, mapOutcome, refusalResponse, type Command, type CommandContext, type Outcome } from './outcome.js';
+import { runCommand, mapOutcome, refusalResponse, findActor, type Command, type CommandContext, type Outcome } from './outcome.js';
 import {
   apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore, appSecret,
   type ApiKeyContext, type ApiKeyStatus,
@@ -371,13 +371,10 @@ app.put('/api/settings', handle((req, res) =>
 const sendKeyCommand = async (
   req: Request, res: Response, command: (ctx: ApiKeyContext) => Promise<Outcome<ApiKeyStatus>>
 ) => {
-  const actor = authedUser(await readState(), req);
-  const o = await command({ actor, store: mysqlKeyStore(getPool()), secret: appSecret() });
-  if (!o.ok) {
-    const { status, body } = refusalResponse(o.refusal);
-    return res.status(status).json(body);
-  }
-  res.json(o.value);
+  const actor = findActor((await readState()).users, sessionUserId(req));
+  const o = actor.ok ? await command({ actor: actor.value, store: mysqlKeyStore(getPool()), secret: appSecret() }) : actor;
+  const { status, body } = o.ok ? { status: 200, body: o.value } : refusalResponse(o.refusal);
+  res.status(status).json(body);
 };
 
 app.get('/api/anthropic-key', handle((req, res) => sendKeyCommand(req, res, apiKeyStatus)));

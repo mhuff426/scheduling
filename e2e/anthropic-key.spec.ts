@@ -146,6 +146,20 @@ test('an employee gets 403 on every key route and never sees the section', async
   await expect(page.getByRole('heading', { name: /Anthropic API key/ })).toHaveCount(0);
 });
 
+test('nobody signed in gets 401 on every key route, as on every other command', async ({ playwright }) => {
+  const nobody = await playwright.request.newContext({ baseURL: BASE, extraHTTPHeaders: { Cookie: 'sid=logged-out' } });
+  for (const res of [
+    await nobody.get('/api/anthropic-key'),
+    await nobody.put('/api/anthropic-key', { data: { key: KEY } }),
+    await nobody.delete('/api/anthropic-key'),
+  ]) {
+    expect(res.status()).toBe(401);
+    expect(await res.json()).toEqual({ error: 'Please log in.', code: 'unauthenticated' });
+  }
+  await nobody.dispose();
+  expect(await storedKeyRow()).toBeNull();
+});
+
 test('no state or tab payload, for an admin or an employee, carries the key or its ciphertext', async ({ playwright, request }) => {
   expect((await request.put('/api/anthropic-key', { data: { key: KEY } })).ok()).toBeTruthy();
   const stored = (await storedKeyRow())!;
