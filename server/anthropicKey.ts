@@ -79,9 +79,6 @@ export function mysqlKeyStore(pool: Pool): ApiKeyStore {
   };
 }
 
-/** The server secret the key is encrypted with, from the environment. */
-export const appSecret = (): string | undefined => process.env.APP_SECRET || undefined;
-
 // ---------------------------------------------------------------------------
 // What counts as a key
 // ---------------------------------------------------------------------------

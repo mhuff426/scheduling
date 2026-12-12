@@ -11,11 +11,12 @@ import {
 } from './trades.js';
 import { runCommand, mapOutcome, refusalResponse, findActor, type Command, type CommandContext, type Outcome } from './outcome.js';
 import {
-  apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore, appSecret,
+  apiKeyStatus, saveApiKey, clearApiKey, mysqlKeyStore,
   type ApiKeyContext,
 } from './anthropicKey.js';
 import { checkApiKey, useScriptedClaude, type ClaudeScript } from './claude.js';
 import { testHooksEnabled } from './testHooks.js';
+import { appSecret } from './config.js';
 import { updateSettings } from './cadence.js';
 import { createShiftType, editShiftType, deleteShiftType } from './shiftTypes.js';
 import { createHoliday, editHoliday, deleteHoliday } from './holidays.js';
