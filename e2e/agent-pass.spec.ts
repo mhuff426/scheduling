@@ -231,6 +231,15 @@ test.describe('with a key', () => {
     expect(s.agentRuns).toEqual([]);
     expect(s.schedules).toEqual([]);
     expect(s.meta.rotationCursor).toBe(0);
+
+    // No schedule was saved, so the block's logs are read from the Generate Schedule card.
+    const unsaved = generateCard(page).getByTestId('unsaved-agent-run-logs');
+    await expect(unsaved.locator('li')).toHaveCount(1);
+    await unsaved.getByRole('button', { name: 'Logs' }).click();
+    const logs = page.getByTestId('agent-run-log');
+    await expect(logs).toHaveCount(2);
+    await expect(logs.nth(0)).toHaveAttribute('data-outcome', 'discarded');
+    await expect(logs.nth(1)).toHaveAttribute('data-outcome', 'discarded');
   });
 
   test('the run goes on with the modal closed; the block is held until it is saved', async ({ page, request }) => {
@@ -240,6 +249,9 @@ test.describe('with a key', () => {
     await expect(preview(page).getByTestId('agent-pass-status')).toContainText('Agent pass running');
     await preview(page).getByRole('button', { name: 'Close' }).click();
     await expect(generateCard(page).getByTestId('agent-run-state')).toHaveText(' · Agent pass running');
+    // The Schedule tab's schedules view shows it for the block too.
+    await page.locator('.tab', { hasText: 'Schedule' }).click();
+    await expect(page.getByTestId('schedules-agent-runs').getByTestId('agent-run-state')).toHaveText('Agent pass running');
 
     // Building the block again is refused while the run is pending.
     await toConfirm(page);
