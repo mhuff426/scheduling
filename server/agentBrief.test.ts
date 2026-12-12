@@ -17,8 +17,8 @@ const withKey: SchedulingAgent = { run: async () => {} };
 
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, minRun: 2, maxRun: 4 };
-const night: ShiftType = { id: 'night', name: 'Night', startTime: '20:00', endTime: '08:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, allowedRoles: ['role-nights'] };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 2, maxRun: 4 };
+const night: ShiftType = { id: 'night', name: 'Night', startTime: '20:00', endTime: '08:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', allowedRoles: ['role-nights'] };
 const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User => ({
   id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 6, ...extra,
 });

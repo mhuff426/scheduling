@@ -19,6 +19,9 @@ _Avoid_: Prior schedule, past block, history
 **Selectable window**:
 The current schedule block and the next four: the only blocks a schedule may be built for.
 
+**Shift type**:
+A kind of shift (its times, how often it repeats, how many people it needs, who may work it) that a schedule is built from. A shift type has its own colour, picked by admins from the shared palette, separate from the colour of any person who works it.
+
 **Included shift types**:
 The shift types chosen for a schedule when it is built. A shift type left out has no shifts in that schedule.
 

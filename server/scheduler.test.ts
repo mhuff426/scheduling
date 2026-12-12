@@ -43,10 +43,10 @@ const allMin = (db: Db, n: number): Db => {
   return db;
 };
 
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
-const eve: ShiftType = { id: 'eve', name: 'Evening', startTime: '16:00', endTime: '00:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
-const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
-const inv: ShiftType = { id: 'inv', name: 'Inventory', startTime: '18:00', endTime: '22:00', frequency: 'weekly', dayOfWeek: 1, staffRequired: 2, standby: false };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+const eve: ShiftType = { id: 'eve', name: 'Evening', startTime: '16:00', endTime: '00:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+const inv: ShiftType = { id: 'inv', name: 'Inventory', startTime: '18:00', endTime: '22:00', frequency: 'weekly', dayOfWeek: 1, staffRequired: 2, standby: false, color: '#888888' };
 
 // ---- slot expansion: 2026-06-01 is a Monday -> 7 daily + 2 weekly = 9
 assert.strictEqual(buildSlots([day, inv], '2026-06-01', '2026-06-07').length, 9);
@@ -407,7 +407,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ---- runs form and cap at maxRun, then rotate to a fresh person
 {
-  const chemo: ShiftType = { id: 'chemo', name: 'Chemo', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, minRun: 3, maxRun: 4 };
+  const chemo: ShiftType = { id: 'chemo', name: 'Chemo', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 3, maxRun: 4 };
   const users = [mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')];
   const db = mkDb(users, [chemo]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-08' });
@@ -423,7 +423,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ---- wide rotation: a long block spreads a grouped type across many people
 {
-  const chemo: ShiftType = { id: 'chemo', name: 'Chemo', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, minRun: 5, maxRun: 7 };
+  const chemo: ShiftType = { id: 'chemo', name: 'Chemo', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 5, maxRun: 7 };
   const users = [...'abcdef'].map((c) => mkUser(c, c.toUpperCase()));
   const db = mkDb(users, [chemo]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-21' });
@@ -453,7 +453,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ---- night cap end to end: one capped worker leaves a slot open rather than over-work
 {
-  const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const db = mkDb([mkUser('a', 'A', { maxConsecutiveNights: 2 })], [night]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
   // A works nights 1 and 2, must rest night 3 (would be the 3rd in a row), works night 4.
@@ -512,8 +512,8 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ---- standby shifts don't count toward required shifts (but are still assigned)
 {
-  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
-  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
+  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [work, standby]);
   allMin(db, 2); // both have 2 required shifts (old global minShifts: 2)
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
@@ -525,8 +525,8 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ---- standby shifts don't count toward the shift maximum
 {
-  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
-  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
+  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const db = mkDb([mkUser('a', 'A', { maxShiftsOverride: 1 }), mkUser('b', 'B', { maxShiftsOverride: 1 })], [work, standby]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
   const standbyAssigned = r.assignments.filter((a) => a.shiftTypeId === 'sb').length;
@@ -540,8 +540,8 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 {
   // A shift of any counting type is one counting shift: holding the weekly
   // shift doesn't earn its holder fewer of the daily ones.
-  const weekly: ShiftType = { id: 'wk1', name: 'Weekly', startTime: '08:00', endTime: '16:00', frequency: 'weekly', dayOfWeek: 1, staffRequired: 1, standby: false };
-  const daily: ShiftType = { id: 'dl', name: 'Daily', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const weekly: ShiftType = { id: 'wk1', name: 'Weekly', startTime: '08:00', endTime: '16:00', frequency: 'weekly', dayOfWeek: 1, staffRequired: 1, standby: false, color: '#888888' };
+  const daily: ShiftType = { id: 'dl', name: 'Daily', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   // 2026-06-01 is a Monday: 1 weekly + 7 daily = 8 counting shifts over a week.
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [weekly, daily]);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
@@ -550,8 +550,8 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
 // ---- standby duty rotates by who has held it least
 {
-  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
-  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
+  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const ids = ['a', 'b', 'c', 'd'];
   const db = mkDb(ids.map((id) => mkUser(id, id.toUpperCase())), [work, standby]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-08' });
@@ -567,9 +567,9 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 // per-day urgency ordering, runs of BOTH types should only ever end at the
 // run cap (or the end of the block), regardless of list position.
 {
-  const t1: ShiftType = { id: 't1', name: 'Top', startTime: '08:00', endTime: '12:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, minRun: 3, maxRun: 4 };
-  const t2: ShiftType = { id: 't2', name: 'Bottom', startTime: '13:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, minRun: 3, maxRun: 4 };
-  const filler: ShiftType = { id: 'u0', name: 'Filler', startTime: '18:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const t1: ShiftType = { id: 't1', name: 'Top', startTime: '08:00', endTime: '12:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 3, maxRun: 4 };
+  const t2: ShiftType = { id: 't2', name: 'Bottom', startTime: '13:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 3, maxRun: 4 };
+  const filler: ShiftType = { id: 'u0', name: 'Filler', startTime: '18:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 
   const runStats = (assignments: Assignment[], typeId: string) => {
     const runs = runLengths(assignments, typeId);
@@ -612,7 +612,7 @@ assert.strictEqual(recoveryNeed(9), 2);
 
 // ---- returning after 1 day off from a 5-day stretch loses to a rested person
 {
-  const W: ShiftType = { id: 'w', name: 'W', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const W: ShiftType = { id: 'w', name: 'W', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   // B is away days 1-5 so A works a 5-day stretch; A is away day 6 so B covers.
   // Day 7: A has the higher load (5 vs 1) AND owes a recovery day, so rested B
   // wins. (desiredShifts was removed; with no required floor on either, the
@@ -628,7 +628,7 @@ assert.strictEqual(recoveryNeed(9), 2);
 
 // ---- soft: when only the unrested person exists, the slot still fills (+ warning)
 {
-  const W: ShiftType = { id: 'w', name: 'W', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const W: ShiftType = { id: 'w', name: 'W', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const timeOff: TimeOff[] = [];
   for (let n = 1; n <= 7; n++) timeOff.push({ id: `v${n}`, userId: 'b', date: `2026-09-0${n}`, type: 'vacation' });
   timeOff.push({ id: 'va', userId: 'a', date: '2026-09-06', type: 'vacation' });
@@ -644,8 +644,8 @@ assert.strictEqual(recoveryNeed(9), 2);
 
 // ---- chaining a different shift type right after a run is discouraged
 {
-  const G: ShiftType = { id: 'g', name: 'G', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, minRun: 3, maxRun: 3 };
-  const X: ShiftType = { id: 'x', name: 'X', startTime: '18:00', endTime: '22:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+  const G: ShiftType = { id: 'g', name: 'G', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 3, maxRun: 3 };
+  const X: ShiftType = { id: 'x', name: 'X', startTime: '18:00', endTime: '22:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')], [G, X]);
   const r = generateSchedule(db, { startDate: '2026-09-01', endDate: '2026-09-04' });
   // A's G run is days 1-3; A must not be handed the X shift on day 4 with zero
@@ -949,7 +949,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   // P requires 1 and has an affordable must-off day on the 2nd; Q requires
   // nothing. P is first in the roster, so on an exact tie P would win the
   // standby on the 1st. But P still needs a counting shift, so P is reserved.
-  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
   const db = mkDb(
     [mkUser('p', 'P', { requiredShifts: 1 }), mkUser('q', 'Q', { requiredShifts: 0 })],
     [standby],
@@ -966,7 +966,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   // 1 throughout. P is away on the 3rd (slack 1 on the 1st); Q isn't (slack
   // 2). P is first in the roster and would win an exact tie. On a standby
   // slot the one with more runway can better afford the day: Q takes the 1st.
-  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true };
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
   const db = mkDb(
     [mkUser('p', 'P', { requiredShifts: 1 }), mkUser('q', 'Q', { requiredShifts: 1 })],
     [standby]
@@ -1161,7 +1161,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.strictEqual(hasRequiredRole({ ...plain, roles: [] }, { allowedRoles: ['role-mgr'] }), false, 'no roles = blocked when restricted');
 }
 
-const mgrShift: ShiftType = { id: 'mgr', name: 'Manager', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, allowedRoles: ['role-mgr'] };
+const mgrShift: ShiftType = { id: 'mgr', name: 'Manager', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', allowedRoles: ['role-mgr'] };
 
 // ---- a role-restricted shift only goes to employees who hold the role
 {
@@ -2001,7 +2001,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
 {
   // 2026-06-01 is a Monday. Each shift type runs on one weekday only.
   const weekly = (id: string, dayOfWeek: number, allowedRoles: string[], times = ['08:00', '16:00']): ShiftType => ({
-    id, name: id, startTime: times[0], endTime: times[1], frequency: 'weekly', dayOfWeek, staffRequired: 1, standby: false, allowedRoles,
+    id, name: id, startTime: times[0], endTime: times[1], frequency: 'weekly', dayOfWeek, staffRequired: 1, standby: false, color: '#888888', allowedRoles,
   });
   const noDoubleBooking = (r: { assignments: Assignment[] }) => {
     const seen = new Set<string>();
@@ -2117,7 +2117,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
 {
   // 2026-06-01 is a Monday. Each shift type runs on one weekday only.
   const weekly = (id: string, dayOfWeek: number, times: string[], extra: Partial<ShiftType> = {}): ShiftType => ({
-    id, name: id, startTime: times[0], endTime: times[1], frequency: 'weekly', dayOfWeek, staffRequired: 1, standby: false, ...extra,
+    id, name: id, startTime: times[0], endTime: times[1], frequency: 'weekly', dayOfWeek, staffRequired: 1, standby: false, color: '#888888', ...extra,
   });
   const DAY = ['08:00', '16:00'];
   const NIGHT = ['22:00', '06:00'];

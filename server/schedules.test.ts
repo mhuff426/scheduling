@@ -13,7 +13,7 @@ import type { Assignment, Db, Schedule, SeatHolder, ShiftType, User } from '../s
 // is 2050-01-01..2050-01-14 and holds TODAY.
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
-const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 
 const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User => ({
   id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', ...extra,
@@ -218,7 +218,7 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
 {
   const nightOnly: ShiftType = {
     id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null,
-    staffRequired: 1, standby: false, allowedRoles: ['role-nurse'],
+    staffRequired: 1, standby: false, color: '#888888', allowedRoles: ['role-nurse'],
   };
   const db = mkDb({ shiftTypes: [day, nightOnly] });
   const both = structuredClone(db);
@@ -385,7 +385,7 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
 // ---- reassign ----
 // Bea holds a Day on the 5th and a Night on the 9th; a Day on the 12th and a
 // Night on the 10th are open.
-const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const night: ShiftType = { id: 'night', name: 'Night', startTime: '22:00', endTime: '06:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ userId, date, shiftTypeId });
 const dayShift = { date: '2099-01-12', shiftTypeId: 'day' };
 const nightShift = { date: '2099-01-10', shiftTypeId: 'night' };

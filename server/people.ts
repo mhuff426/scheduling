@@ -14,15 +14,8 @@ import { preferenceNoteTextFrom } from '../shared/preferenceNote.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { bumpVersion, staleRefusal } from './staleness.js';
 import { isDate } from '../shared/blocks.js';
+import { pickColor } from '../shared/palette.js';
 import type { Db, RoleTag, User } from '../shared/types.js';
-
-// Pastel assignment colors. Each pairs with near-black chip text at >= 7:1
-// (WCAG AAA) — see client/src/contrast.ts (safeBg/CHIP_INK) and the chip styles.
-const PALETTE = [
-  '#fca5a5', '#fdba74', '#fcd34d', '#bef264', '#86efac',
-  '#5eead4', '#67e8f9', '#7dd3fc', '#93c5fd', '#a5b4fc',
-  '#c4b5fd', '#d8b4fe', '#f0abfc', '#f9a8d4', '#fda4af',
-];
 
 const EMAIL = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
@@ -66,7 +59,7 @@ export function createPerson(db: Db, { actor }: CommandContext, input: NewPerson
     employeeId: input.employeeId ? String(input.employeeId).trim() || null : null,
     roles: fixRoles(db, input.roles),
     vacationDays: Math.max(0, Number(input.vacationDays) || 0),
-    color: PALETTE[db.users.length % PALETTE.length],
+    color: pickColor(db.users.map((u) => u.color)),
     startDate: isDate(input.startDate) ? input.startDate : null,
   };
   db.users.push(user);
