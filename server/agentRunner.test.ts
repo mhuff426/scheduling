@@ -1,0 +1,143 @@
+// Running an agent pass in the background (#123), with the scripted agent:
+// tsx server/agentRunner.test.ts
+import assert from 'assert';
+import { runAgentPass, type AgentRunnerDeps } from './agentRunner.js';
+import { scriptedAgent, useScriptedAgent } from './scriptedAgent.js';
+import { agentRunPreview, discardAgentRun, startAgentPass } from './agentPass.js';
+import type { AgentToolCall, SchedulingAgent } from './agent.js';
+import type { CommandContext, Outcome } from './outcome.js';
+import { usualValues } from '../shared/settlement.js';
+import type { AgentRun, Assignment, Db, ShiftType, User } from '../shared/types.js';
+
+const TODAY = '2050-01-03';
+const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
+const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false };
+const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User => ({
+  id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 3, ...extra,
+});
+
+function mkDb(): Db {
+  return {
+    users: [mkUser('admin', 'Ada', { roles: ['role-admin'] }), mkUser('a', 'Ann'), mkUser('b', 'Ben')],
+    roles: [], shiftTypes: [day], settings: { maxVacationPerDay: 2, cadence },
+    timeOff: [], schedules: [], trades: [], notifications: [], awayTime: [], holidays: [],
+    meta: { rotationCursor: 0 }, agentRuns: [],
+  };
+}
+const as = (db: Db, uid: string): CommandContext => ({ actor: db.users.find((u) => u.id === uid)!, today: TODAY });
+function value<T>(o: Outcome<T>): T {
+  if (!o.ok) assert.fail(`unexpected refusal: ${o.refusal.reason}: ${o.refusal.message}`);
+  return o.value;
+}
+// The app's data in memory, as readState and withMutation see MySQL.
+const memory = (db: Db): AgentRunnerDeps => ({ read: async () => structuredClone(db), mutate: async (fn) => fn(db) });
+
+function started() {
+  const db = mkDb();
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day'], people: db.users.map((u) => ({ userId: u.id, ...usualValues(u) })) }));
+  return { db, run };
+}
+const runOf = (db: Db): AgentRun => db.agentRuns![0];
+const handTo = (a: Assignment, userId: string, reason = 'Ben asked for more'): AgentToolCall =>
+  ({ tool: 'reassign', date: a.date, shiftTypeId: a.shiftTypeId, from: { kind: 'person', userId: a.userId }, to: { kind: 'person', userId }, reason });
+const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments.filter((a) => a.userId === userId);
+
+// ---- moves are applied, a blocked one goes back with its reason, nothing is saved ----
+{
+  const { db, run } = started();
+  const [mine] = heldBy(run, 'a');
+  const [bens] = heldBy(run, 'b');
+  // Handing Ben a shift he already holds is refused.
+  const agent = scriptedAgent({ calls: [handTo(mine, 'b'), handTo(bens, 'b'), { tool: 'compare' }, { tool: 'finish' }] });
+  await runAgentPass(memory(db), run.id, agent);
+
+  assert.deepStrictEqual(agent.results[0], { ok: true });
+  assert.deepStrictEqual(agent.results[1], { ok: false, reason: 'b already holds that shift.' }, 'the agent sees the blocking reason, by id');
+  assert.ok(agent.results[2].ok && agent.results[2].comparison, 'compare reads the comparison');
+  assert.ok(agent.results[3].ok, 'finish within the limits');
+
+  const after = runOf(db);
+  assert.strictEqual(after.status, 'finished');
+  assert.strictEqual(after.error, null);
+  assert.deepStrictEqual(after.moves.map((m) => m.reason), ['Ben asked for more']);
+  assert.deepStrictEqual(after.rejected.map((m) => m.blockingReason), ['b already holds that shift.']);
+  assert.ok(after.assignments.some((a) => a.date === mine.date && a.userId === 'b'), 'the agent version has the move');
+  assert.deepStrictEqual(after.draft.schedule.assignments, run.draft.schedule.assignments, 'the draft is untouched');
+  assert.deepStrictEqual(db.schedules, [], 'nothing saved');
+  assert.strictEqual(db.meta.rotationCursor, 0);
+  assert.deepStrictEqual(db.notifications, []);
+}
+
+// ---- a must-off day blocks a move with the rule's reason ----
+{
+  const { db, run } = started();
+  const [mine] = heldBy(run, 'a');
+  db.timeOff.push({ id: 'v', userId: 'b', date: mine.date, type: 'vacation' });
+  const agent = scriptedAgent({ calls: [handTo(mine, 'b')] });
+  await runAgentPass(memory(db), run.id, agent);
+  const result = agent.results[0];
+  assert.ok(!result.ok && /must-off|vacation/i.test(result.reason) && !/Ben/.test(result.reason), `blocked by id: ${JSON.stringify(result)}`);
+  assert.deepStrictEqual(runOf(db).moves, []);
+}
+
+// ---- finish is refused while a never-worse limit is broken; the agent is told which ----
+{
+  const { db, run } = started();
+  const agent = scriptedAgent({ calls: [...heldBy(run, 'a').map((a) => handTo(a, 'b')), { tool: 'finish' }] });
+  await runAgentPass(memory(db), run.id, agent);
+  const finish = agent.results.at(-1)!;
+  assert.ok(!finish.ok && finish.reason.includes("raises a's uncovered shortfall"), JSON.stringify(finish));
+  const preview = agentRunPreview(db, runOf(db));
+  assert.strictEqual(preview.status, 'finished');
+  assert.strictEqual(preview.canSaveAgentVersion, false, 'only the generator draft can be saved');
+  assert.ok(preview.brokenLimits[0].includes("Ann's uncovered shortfall"), 'the admin reads names');
+}
+
+// ---- an agent error ends the run as failed and keeps the valid moves ----
+{
+  const { db, run } = started();
+  const [mine] = heldBy(run, 'a');
+  await runAgentPass(memory(db), run.id, scriptedAgent({ calls: [handTo(mine, 'b')], fail: 'The agent pass timed out after 15 minutes.' }));
+  const preview = agentRunPreview(db, runOf(db));
+  assert.strictEqual(preview.status, 'failed');
+  assert.strictEqual(preview.error, 'The agent pass timed out after 15 minutes.');
+  assert.strictEqual(preview.moves.length, 1);
+  assert.strictEqual(preview.canSaveAgentVersion, true, 'the moves made still meet the limits');
+}
+
+// ---- any other error gives a plain message (its text may carry request details) ----
+{
+  const { db, run } = started();
+  const broken: SchedulingAgent = { run: async () => { throw new Error('sk-ant-secret in a URL'); } };
+  const logged = console.error;
+  console.error = () => {};
+  try { await runAgentPass(memory(db), run.id, broken); } finally { console.error = logged; }
+  assert.strictEqual(runOf(db).status, 'failed');
+  assert.ok(!runOf(db).error!.includes('sk-ant'));
+}
+
+// ---- a run discarded meanwhile stops the agent at its next turn ----
+{
+  const { db, run } = started();
+  const [first, second] = heldBy(run, 'a');
+  let turns = 0;
+  const agent: SchedulingAgent = {
+    async run(session) {
+      session.call(handTo(first, 'b'));
+      value(discardAgentRun(db, as(db, 'admin'), { id: run.id }));
+      turns++;
+      if (!(await session.endTurn())) return;
+      session.call(handTo(second, 'b'));
+      turns++;
+    },
+  };
+  await runAgentPass(memory(db), run.id, agent);
+  assert.strictEqual(turns, 1);
+  assert.deepStrictEqual(db.agentRuns, [], 'nothing written back for a discarded run');
+}
+
+// ---- the scripted agent is test-only ----
+assert.throws(() => useScriptedAgent({ calls: [] }, {}), /tests only/);
+assert.throws(() => useScriptedAgent({ calls: [] }, { E2E_TESTING: '1', NODE_ENV: 'production' }), /tests only/);
+
+console.log('agentRunner tests passed');

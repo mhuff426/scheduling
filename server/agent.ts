@@ -1,0 +1,82 @@
+// The agent seam (ADR 0007): what any agent that reworks a generator draft
+// is given and may do. The test-only scripted agent (./scriptedAgent.ts) and
+// the Claude tool-use loop (#124) both implement SchedulingAgent; the runner
+// (./agentRunner.ts) hands either an AgentSession and never cares which.
+//
+// The agent never writes assignments. Every tool call goes through the
+// session, which checks the move with the hard rules and the generator's
+// eligibility policy (./draftMoves.ts) and either applies it to the agent
+// version or hands back the blocking reason.
+
+import type { Assignment, SeatHolder, VersionMetrics } from '../shared/types.js';
+import type { DraftVersion } from './draftMoves.js';
+
+/**
+ * What the agent is told at the start. The tracer gives the generator draft
+ * only; #124 adds the generator's figures (claim strength, preference
+ * standing, overnight targets, the holiday tally, ...), #125 the notes and
+ * run instructions. People appear by user id; #124 swaps in opaque ids.
+ */
+export interface AgentBrief {
+  draft: DraftVersion;
+}
+
+/** The tools, as calls. Each move carries the agent's reason. */
+export type AgentToolCall =
+  // Reassign one seat from a person (or open) to another person.
+  | { tool: 'reassign'; date: string; shiftTypeId: string; from: SeatHolder; to: SeatHolder; reason: string }
+  // Swap two assignments between the two people holding them.
+  | { tool: 'swap'; first: Assignment; second: Assignment; reason: string }
+  // Read the current comparison of the agent version with the draft.
+  | { tool: 'compare' }
+  // Stop. Refused (with the broken limits) while the agent version breaks a
+  // never-worse limit, so the agent can keep working.
+  | { tool: 'finish' };
+
+/** Where the agent version stands against the generator draft. */
+export interface AgentComparison {
+  draft: VersionMetrics;
+  agentVersion: VersionMetrics;
+  // The never-worse limits it breaks, in words (people by id); empty when none.
+  brokenLimits: string[];
+}
+
+export type AgentToolResult =
+  | { ok: true; comparison?: AgentComparison }
+  // A blocked move's blocking reason, or why finish was refused.
+  | { ok: false; reason: string; comparison?: AgentComparison };
+
+export interface AgentSession {
+  readonly brief: AgentBrief;
+  /** Runs one tool call. Moves are checked here; a blocked one changes nothing. */
+  call(c: AgentToolCall): AgentToolResult;
+  /**
+   * Ends a turn: saves progress so the preview shows it. Resolves false when
+   * the agent must stop (the run was discarded or saved meanwhile).
+   */
+  endTurn(): Promise<boolean>;
+  /** True once finish succeeded. */
+  readonly finished: boolean;
+}
+
+/**
+ * An agent: works through `session` until it finishes, gives up or must
+ * stop. Throwing ends the run as failed (the moves made so far are kept):
+ * with the message of an AgentStopped, else a plain one. #124 adds limits
+ * (moves, turns, minutes).
+ */
+export interface SchedulingAgent {
+  run(session: AgentSession): Promise<void>;
+}
+
+/**
+ * An error an agent throws to stop with a message for the admin (a timeout,
+ * a limit, an API error worded by refusalReason). Any other error stops the
+ * run with a plain message, since its text may carry request details.
+ */
+export class AgentStopped extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'AgentStopped';
+  }
+}
