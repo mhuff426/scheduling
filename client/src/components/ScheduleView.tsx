@@ -7,6 +7,7 @@ import {
   vacationChargedInYear, vacationYearsOf,
 } from '../../../shared/settlement.js';
 import { safeBg, CHIP_INK } from '../contrast';
+import { sortDayChips } from '../../../shared/dayChips.js';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import { contractorLabel, contractorShiftsOf, includedShiftTypes } from '../../../shared/slots.js';
 import type { AppState, Assignment, ContractorShift, Holiday, Schedule, SeatHolder, Slot, User } from '../../../shared/types.js';
@@ -94,6 +95,22 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
   for (const a of visibleAssignments) (byDate[a.date] ||= []).push(a);
   const openByDate: Record<string, Slot[]> = {};
   for (const s of visibleOpen) (openByDate[s.date] ||= []).push(s);
+
+  // A day cell's person and contractor chips, in the one Month view order
+  // (#134). A contractor chip keeps its index among the day's contractor
+  // shifts, which its edit key names.
+  const monthChipsOn = (date: string) => sortDayChips([
+    ...(byDate[date] || []).map((a) => ({
+      kind: 'person' as const, a,
+      startTime: shiftById[a.shiftTypeId]?.startTime ?? '',
+      name: userById[a.userId]?.name ?? '',
+    })),
+    ...(contractorsByDate[date] || []).map((c, j) => ({
+      kind: 'contractor' as const, c, j,
+      startTime: shiftById[c.shiftTypeId]?.startTime ?? '',
+      name: contractorLabel(c),
+    })),
+  ]);
 
   // Moves one seat from its holder to another (a person, a contractor, open).
   const move = async (slot: Slot, from: SeatHolder, to: SeatHolder) => {
@@ -298,7 +315,25 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                       🎉 {holidaysByDate[date].name}
                     </div>
                   )}
-                  {date && (byDate[date] || []).map((a, j) => {
+                  {date && monthChipsOn(date).map((chip) => {
+                    if (chip.kind === 'contractor') {
+                      const { c, j } = chip;
+                      const st = shiftById[c.shiftTypeId];
+                      if (!st) return null;
+                      const key = `${c.date}|${c.shiftTypeId}|c${j}`;
+                      if (isEditing(key)) return seatEditor(key, c, { kind: 'contractor', label: c.label });
+                      return (
+                        <div
+                          key={key}
+                          className={`chip chip-contractor ${buildsSchedules ? 'editable' : ''}`}
+                          title={`Contractor shift: ${contractorLabel(c)} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})${buildsSchedules ? ' — click to change' : ''}`}
+                          onClick={() => buildsSchedules && setEditKey(key)}
+                        >
+                          {contractorLabel(c)} · {st.name}
+                        </div>
+                      );
+                    }
+                    const { a } = chip;
                     const u = userById[a.userId];
                     const st = shiftById[a.shiftTypeId];
                     if (!st) return null;
@@ -306,29 +341,13 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                     if (isEditing(key)) return seatEditor(key, a, { kind: 'person', userId: a.userId });
                     return (
                       <div
-                        key={j}
+                        key={key}
                         className={`chip ${a.userId === currentUser.id ? 'mine' : ''} ${buildsSchedules ? 'editable' : ''}`}
                         style={{ background: safeBg(u ? u.color : NO_USER), color: CHIP_INK }}
                         title={`${u ? u.name : 'Former employee'} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})${buildsSchedules ? ' — click to reassign' : ''}`}
                         onClick={() => buildsSchedules && setEditKey(key)}
                       >
                         {(u ? u.name : '?').split(' ')[0]} · {st.name}
-                      </div>
-                    );
-                  })}
-                  {date && (contractorsByDate[date] || []).map((c, j) => {
-                    const st = shiftById[c.shiftTypeId];
-                    if (!st) return null;
-                    const key = `${c.date}|${c.shiftTypeId}|c${j}`;
-                    if (isEditing(key)) return seatEditor(key, c, { kind: 'contractor', label: c.label });
-                    return (
-                      <div
-                        key={key}
-                        className={`chip chip-contractor ${buildsSchedules ? 'editable' : ''}`}
-                        title={`Contractor shift: ${contractorLabel(c)} — ${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})${buildsSchedules ? ' — click to change' : ''}`}
-                        onClick={() => buildsSchedules && setEditKey(key)}
-                      >
-                        {contractorLabel(c)} · {st.name}
                       </div>
                     );
                   })}
