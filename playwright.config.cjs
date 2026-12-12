@@ -51,6 +51,8 @@ module.exports = defineConfig({
       DB_USER: process.env.DB_USER || 'root',
       DB_PASSWORD: process.env.DB_PASSWORD || 'shiftly',
       E2E_TESTING: '1',
+      // A fixed secret so the Anthropic API key spec can save and read a key.
+      APP_SECRET: 'e2e-only-app-secret',
     },
   },
 });
