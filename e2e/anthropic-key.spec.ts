@@ -169,3 +169,45 @@ test('no state or tab payload, for an admin or an employee, carries the key or i
   await admin.dispose();
   await bea.dispose();
 });
+
+// #117: saving a key first tries it with Anthropic. Under the test hooks every
+// Claude client is the scripted stub (POST /api/test/claude scripts it; each
+// reset puts back the stock script, which accepts any key), so nothing here
+// touches the network or needs a real key.
+const scriptClaude = async (request, script: object) =>
+  expect((await request.post('/api/test/claude', { data: script })).ok()).toBeTruthy();
+
+test('a key Anthropic refuses is not saved: the reason shows and the previous key stays', async ({ page, request }) => {
+  const section = await gotoKeySection(page);
+  await section.getByLabel('API key').fill(KEY);
+  await section.getByRole('button', { name: 'Save' }).click();
+  await expect(section.getByText('Key set, ends …a1b2')).toBeVisible();
+  const before = await storedKeyRow();
+
+  // Replacing it with a key Anthropic calls invalid is refused, with the reason.
+  await scriptClaude(request, { fail: 'invalid-key' });
+  await section.getByRole('button', { name: 'Replace' }).click();
+  await section.getByLabel('API key').fill(OTHER);
+  await section.getByRole('button', { name: 'Save' }).click();
+  await expect(section.getByRole('alert')).toContainText(/invalid or has been revoked/);
+  expect(await storedKeyRow()).toBe(before);
+
+  // An unfunded key, and Anthropic out of reach, are refused the same way.
+  await scriptClaude(request, { fail: 'no-credits' });
+  await section.getByRole('button', { name: 'Save' }).click();
+  await expect(section.getByRole('alert')).toContainText('no credits');
+  await scriptClaude(request, { fail: 'unreachable' });
+  await section.getByRole('button', { name: 'Save' }).click();
+  await expect(section.getByRole('alert')).toContainText("Couldn't reach Anthropic — try again");
+  expect(await storedKeyRow()).toBe(before);
+
+  // The old key is still the one set, after a reload too.
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  await expect(section.getByText('Key set, ends …a1b2')).toBeVisible();
+
+  // Once Anthropic accepts it, the replacement saves.
+  await scriptClaude(request, {});
+  const res = await request.put('/api/anthropic-key', { data: { key: OTHER } });
+  expect(await res.json()).toEqual({ state: 'set', last4: 'z9y8' });
+});
