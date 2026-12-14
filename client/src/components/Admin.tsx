@@ -117,6 +117,10 @@ function ShiftTypes({ db, act }: Props) {
   const cancelEdit = () => { setEditingId(null); setForm(BLANK_SHIFT); };
   // Retired types aren't listed, so they can't be edited (ADR 0009).
   const shiftTypes = shiftTypesInUse(db.shiftTypes);
+  // The type being edited left the list (retired or deleted, here or by
+  // another admin): its stale form closes.
+  const editingListed = !editingId || shiftTypes.some((s) => s.id === editingId);
+  useEffect(() => { if (!editingListed) cancelEdit(); }, [editingListed]);
 
   // Standby is locked once the shift type being edited is scheduled (ADR
   // 0005): the reason, or null when it can change.
@@ -164,10 +168,7 @@ function ShiftTypes({ db, act }: Props) {
                         title="Retire shift type"
                         onClick={() => {
                           if (confirm(`Retire the "${s.name}" shift type? It will be left out of every schedule built from now on; saved schedules keep it. This can't be undone here.`)) {
-                            act(async () => {
-                              await api.retireShiftType(s.id);
-                              if (editingId === s.id) cancelEdit();
-                            });
+                            act(() => api.retireShiftType(s.id));
                           }
                         }}
                       >Retire</button>

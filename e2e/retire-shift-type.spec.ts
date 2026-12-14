@@ -113,3 +113,33 @@ test('a type retired while a Rebuild is open adds its note to the pre-fill notes
   await expect(dialog.getByRole('checkbox', { name: /Evening/ })).toHaveCount(0);
   await expect(dialog.locator('.build-notice')).toHaveText('1 removed person left out · 1 retired shift type left out');
 });
+
+// Another admin retires the type being edited: once the data refreshes, the
+// stale edit form closes.
+test('the edit form closes when the type being edited is retired elsewhere', async ({ page, request }) => {
+  const backup = { id: 's-backup', name: 'Backup', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, allowedRoles: [] };
+  const schedule = {
+    id: 'sch-2099', createdAt: '2099-01-01T00:00:00.000Z', startDate: '2099-01-01', endDate: '2099-01-31',
+    userIds: ['u-admin', 'u-bea'], shiftTypeIds: ['s-day', 's-backup'],
+    assignments: [{ userId: 'u-bea', date: '2099-01-02', shiftTypeId: 's-backup' }],
+    unfilled: [], counts: {}, warnings: [],
+  };
+  const res = await request.post('/api/test/reset', {
+    data: { ...SEED, shiftTypes: [...SEED.shiftTypes, backup], schedules: [schedule] },
+  });
+  expect(res.ok(), await res.text()).toBeTruthy();
+
+  await page.goto('/');
+  await expect(page.locator('.user-switch select')).toBeVisible();
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  const card = shiftTypesCard(page);
+  await card.locator('tbody tr', { hasText: 'Backup' }).getByRole('button', { name: 'Edit' }).click();
+  await expect(card.getByRole('button', { name: 'Save changes' })).toBeVisible();
+
+  expect((await request.post('/api/shift-types/s-backup/retire')).ok()).toBeTruthy();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(card.locator('tbody tr', { hasText: 'Backup' })).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Save changes' })).toHaveCount(0);
+  await expect(card.locator('.editing-note')).toHaveCount(0);
+  await expect(card.getByRole('button', { name: 'Add shift type' })).toBeVisible();
+});
