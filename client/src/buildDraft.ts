@@ -5,6 +5,7 @@
 
 import type { Block } from '../../shared/blocks.js';
 import { countFromText, keptMaximum, schedulePersonValues, usualValues } from '../../shared/settlement.js';
+import { retiredAmong, retiredLeftOut, shiftTypesInUse } from '../../shared/shiftTypeLifecycle.js';
 import { contractorSeats, contractorShiftsOf, scheduleSlots } from '../../shared/slots.js';
 import type {
   AppState, BuildScheduleRequest, PersonValues, RebuildScheduleRequest, Schedule, ShiftType, Slot, User,
@@ -80,12 +81,12 @@ export const isBuilt = (db: Pick<AppState, 'schedules'>, block: Block) =>
   db.schedules.some((s) => s.startDate === block.startDate);
 
 // A new build starts on the first block in the window that isn't built yet,
-// with every shift type and everyone included.
+// with every shift type (but retired ones) and everyone included.
 export function newDraft(db: Pick<AppState, 'schedules' | 'shiftTypes' | 'users'>, blocks: Block[]): BuildDraft {
   const free = blocks.find((b) => !isBuilt(db, b));
   return {
     blockIndex: free ? free.index : null,
-    shiftTypeIds: db.shiftTypes.map((s) => s.id),
+    shiftTypeIds: shiftTypesInUse(db.shiftTypes).map((s) => s.id),
     people: Object.fromEntries(db.users.map((u) => [u.id, personDraft(u)])),
     contractorShifts: [],
   };
@@ -101,15 +102,15 @@ const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? o
 // A Rebuild's draft, pre-filled from the schedule: its included shift types,
 // people with the schedule's own Required/Max, and contractor shifts, on its
 // fixed block. Shift types and people added since it was built start
-// unchecked. Dropped, each with a notice: shift types since deleted, people
-// since removed, and contractor shifts that no longer fit (on a dropped
-// shift type, beyond a shift's current seat count, or on a day that became
-// a closed holiday).
+// unchecked. Dropped, each with a notice: shift types since retired or
+// deleted, people since removed, and contractor shifts that no longer fit (on
+// a dropped shift type, beyond a shift's current seat count, or on a day that
+// became a closed holiday).
 export function rebuildDraft(
   db: Pick<AppState, 'shiftTypes' | 'users' | 'holidays'>, schedule: Schedule
 ): { draft: BuildDraft; notices: string[] } {
   const included = schedule.shiftTypeIds ?? db.shiftTypes.map((s) => s.id);
-  const shiftTypeIds = db.shiftTypes.filter((s) => included.includes(s.id)).map((s) => s.id);
+  const shiftTypeIds = shiftTypesInUse(db.shiftTypes).filter((s) => included.includes(s.id)).map((s) => s.id);
   const people = Object.fromEntries(db.users.map((u) => [u.id,
     schedule.userIds.includes(u.id)
       ? personDraft(u, schedule.personValues?.[u.id])
@@ -122,10 +123,12 @@ export function rebuildDraft(
   const contractorShifts: ContractorDraft[] = contractorShiftsOf(schedule)
     .filter((c) => fit(c) === null)
     .map((c) => ({ date: c.date, shiftTypeId: c.shiftTypeId, label: c.label ?? '' }));
+  const retiredTypes = retiredAmong(db.shiftTypes, included).length;
   const goneTypes = included.filter((id) => !db.shiftTypes.some((s) => s.id === id)).length;
   const gonePeople = schedule.userIds.filter((id) => !db.users.some((u) => u.id === id)).length;
   const goneContractors = contractorShiftsOf(schedule).length - contractorShifts.length;
   const notices = [
+    ...(retiredTypes ? [retiredLeftOut(retiredTypes)] : []),
     ...(goneTypes ? [`${plural(goneTypes, 'deleted shift type')} left out`] : []),
     ...(gonePeople ? [`${plural(gonePeople, 'removed person', 'removed people')} left out`] : []),
     ...(goneContractors ? [`${removedNotice(goneContractors)} (no seat left for them)`] : []),
@@ -140,6 +143,20 @@ export interface DraftChange {
 }
 
 export const removedNotice = (n: number) => `${n} contractor shift${n === 1 ? '' : 's'} removed`;
+
+// An open draft once the data shows shift types it includes as retired
+// (ADR 0009): those types and their contractor shifts dropped, and the notice
+// saying so ('' when nothing was retired, and the draft unchanged).
+export function withoutRetired(draft: BuildDraft, db: Pick<AppState, 'shiftTypes'>): { draft: BuildDraft; notice: string } {
+  const retired = new Set(retiredAmong(db.shiftTypes, draft.shiftTypeIds).map((s) => s.id));
+  if (retired.size === 0) return { draft, notice: '' };
+  const contractorShifts = draft.contractorShifts.filter((c) => !retired.has(c.shiftTypeId));
+  const removed = draft.contractorShifts.length - contractorShifts.length;
+  return {
+    draft: { ...draft, shiftTypeIds: draft.shiftTypeIds.filter((id) => !retired.has(id)), contractorShifts },
+    notice: [retiredLeftOut(retired.size), ...(removed ? [removedNotice(removed)] : [])].join(' · '),
+  };
+}
 
 // Picking a different block clears every contractor shift: their dates belong
 // to the old block.
@@ -208,7 +225,7 @@ export const includedUserIds = (draft: BuildDraft) =>
 export function stepProblem(step: StepId, draft: BuildDraft, db: Pick<AppState, 'shiftTypes'>): string | null {
   if (step === 'block') {
     if (!draft.fixedBlock && draft.blockIndex === null) return 'Pick a schedule block.';
-    if (db.shiftTypes.length === 0) return 'Add a shift type first.';
+    if (shiftTypesInUse(db.shiftTypes).length === 0) return 'Add a shift type first.';
     if (draft.shiftTypeIds.length === 0) return 'Check at least one shift type.';
   }
   if (step === 'people') {

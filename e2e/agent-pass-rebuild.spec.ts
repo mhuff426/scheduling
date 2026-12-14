@@ -156,3 +156,40 @@ test('without the option ticked, Rebuild replaces the schedule as today', async 
   expect(s.schedules).toEqual([expect.objectContaining({ id: 'sch-up', version: 2 })]);
   expect(s.trades).toEqual([]);
 });
+
+// A shift type retired while its agent pass waits (ADR 0009): the Build card,
+// the preview and the schedules view say so, and running the pass again
+// leaves the type out.
+test('a pending rebuild pass that included a since-retired shift type notes it; run again leaves it out', async ({ page, request }) => {
+  const NOTE = '1 retired shift type left out — discard and run again';
+  await rebuildWithAgent(page);
+  await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
+  await expect(preview(page).getByTestId('agent-pass-retired')).toHaveCount(0);
+  await preview(page).getByRole('button', { name: 'Close' }).click();
+  const runItem = generateCard(page).getByTestId('agent-runs').locator('li');
+  await expect(runItem).not.toContainText('retired');
+
+  // Another admin retires Day (the old schedule has Admin on it); the data refreshes.
+  expect((await request.post('/api/shift-types/s-day/retire')).ok()).toBeTruthy();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(runItem.getByTestId('agent-run-retired')).toHaveText(NOTE);
+  await runItem.getByRole('button', { name: 'Review' }).click();
+  await expect(preview(page).getByTestId('agent-pass-retired')).toHaveText(NOTE);
+
+  // The schedules view says so too.
+  await preview(page).getByRole('button', { name: 'Close' }).click();
+  await page.locator('.tab', { hasText: /^Schedule$/ }).click();
+  await expect(page.getByTestId('schedules-agent-runs')).toContainText(NOTE);
+
+  // Discarded and run again: the Rebuild leaves Day out, saying so.
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  page.once('dialog', (dlg) => dlg.accept());
+  await runItem.getByRole('button', { name: 'Review' }).click();
+  await preview(page).getByRole('button', { name: 'Discard' }).click();
+  await expect(preview(page)).toHaveCount(0);
+  await generateCard(page).locator('.rebuild-list li').getByRole('button', { name: 'Rebuild' }).click();
+  const dialog = rebuildModal(page);
+  await expect(dialog.locator('.build-notice')).toHaveText('1 retired shift type left out');
+  await expect(dialog.getByRole('checkbox', { name: /Day/ })).toHaveCount(0);
+  await expect(dialog.getByRole('checkbox', { name: /Evening/ })).toBeChecked();
+});

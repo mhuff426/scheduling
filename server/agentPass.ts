@@ -15,6 +15,7 @@ import { newId } from './db.js';
 import type { DraftContext } from './draftMoves.js';
 import { NO_ANTHROPIC_KEY, couldntMatchName, parseAgentSettings, type AgentSettingsInput } from '../shared/agentSettings.js';
 import { instructionNames } from './runInstructions.js';
+import { retiredAmong } from '../shared/shiftTypeLifecycle.js';
 import { ZERO_TOKENS, type SchedulingAgent } from './agent.js';
 import type { AgentRun, AgentRunPreview, Db, GeneratorDraft, Schedule, User } from '../shared/types.js';
 
@@ -106,6 +107,7 @@ export function agentRunPreview(db: Db, run: AgentRun): AgentRunPreview {
     brokenLimits: broken.map((b) => b.message),
     canSaveAgentVersion: run.status !== 'running' && broken.length === 0,
     instructionWarnings: instructionNames(db, run.runInstructions ?? '').unmatched.map(couldntMatchName),
+    retiredShiftTypes: retiredAmong(db.shiftTypes, run.draft.schedule.shiftTypeIds ?? []).length,
   };
 }
 

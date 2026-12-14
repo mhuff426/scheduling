@@ -4,11 +4,12 @@ import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, selectableBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
 import RoleMultiSelect from './RoleMultiSelect';
 import BuildScheduleModal from './BuildScheduleModal';
-import AgentPassPreview, { runStateLabel, useAgentRuns } from './AgentPassPreview';
+import AgentPassPreview, { retiredRunNote, runStateLabel, useAgentRuns } from './AgentPassPreview';
 import AgentRunLogs, { type LogsOf } from './AgentRunLogs';
 import { safeBg } from '../contrast';
 import { PALETTE } from '../../../shared/palette.js';
-import { yearBalance, standbyLock } from '../../../shared/settlement.js';
+import { yearBalance } from '../../../shared/settlement.js';
+import { isShiftTypeScheduled, shiftTypesInUse, standbyLock } from '../../../shared/shiftTypeLifecycle.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
 import {
@@ -86,6 +87,8 @@ const BLANK_SHIFT = {
 };
 
 const STANDBY_HELP = "Standby shifts are scheduled like any other shift, but don't count toward required shifts or the shift maximum.";
+// Why a scheduled shift type offers Retire where Delete would be (ADR 0009).
+const RETIRE_WHY = "It's in saved schedules, so it can't be deleted. Retiring leaves it out of new schedules and keeps past ones as they are.";
 
 function ShiftTypes({ db, act }: Props) {
   const [form, setForm] = useState<any>(BLANK_SHIFT);
@@ -112,6 +115,12 @@ function ShiftTypes({ db, act }: Props) {
     });
   };
   const cancelEdit = () => { setEditingId(null); setForm(BLANK_SHIFT); };
+  // Retired types aren't listed, so they can't be edited (ADR 0009).
+  const shiftTypes = shiftTypesInUse(db.shiftTypes);
+  // The type being edited left the list (retired or deleted, here or by
+  // another admin): its stale form closes.
+  const editingListed = !editingId || shiftTypes.some((s) => s.id === editingId);
+  useEffect(() => { if (!editingListed) cancelEdit(); }, [editingListed]);
 
   // Standby is locked once the shift type being edited is scheduled (ADR
   // 0005): the reason, or null when it can change.
@@ -131,12 +140,12 @@ function ShiftTypes({ db, act }: Props) {
   return (
     <AdminSection id="shift-types" title="⏰ Shift Types">
       <p className="muted small">Each shift type repeats on its frequency and needs the listed headcount every occurrence.</p>
-      {db.shiftTypes.length > 0 && (
+      {shiftTypes.length > 0 && (
         <div className="table-scroll">
         <table className="table">
           <thead><tr><th>Name</th><th>Time</th><th>Repeats</th><th>People</th><th title="Consecutive days one person stays on this shift type">Run</th><th title={STANDBY_HELP}>Standby</th><th>Roles</th><th /></tr></thead>
           <tbody>
-            {db.shiftTypes.map((s) => (
+            {shiftTypes.map((s) => (
               <tr key={s.id} className={editingId === s.id ? 'row-editing' : ''}>
                 <td><span className="dot" style={{ background: safeBg(s.color || '#cbd5e1') }} /> {s.name}</td>
                 <td>
@@ -152,13 +161,28 @@ function ShiftTypes({ db, act }: Props) {
                 <td>{s.allowedRoles && s.allowedRoles.length ? s.allowedRoles.map(roleName).join(', ') : 'Anyone'}</td>
                 <td className="row-actions">
                   <button className="btn ghost sm" onClick={() => startEdit(s)}>Edit</button>
-                  <button
-                    className="btn danger ghost sm"
-                    title="Delete shift type"
-                    onClick={() => {
-                      if (confirm(`Delete the "${s.name}" shift type?`)) act(() => api.deleteShiftType(s.id));
-                    }}
-                  >✕</button>
+                  {isShiftTypeScheduled(db, s) ? (
+                    <>
+                      <button
+                        className="btn danger ghost sm"
+                        title="Retire shift type"
+                        onClick={() => {
+                          if (confirm(`Retire the "${s.name}" shift type? It will be left out of every schedule built from now on; saved schedules keep it. This can't be undone here.`)) {
+                            act(() => api.retireShiftType(s.id));
+                          }
+                        }}
+                      >Retire</button>
+                      <div className="muted small retire-why">{RETIRE_WHY}</div>
+                    </>
+                  ) : (
+                    <button
+                      className="btn danger ghost sm"
+                      title="Delete shift type"
+                      onClick={() => {
+                        if (confirm(`Delete the "${s.name}" shift type?`)) act(() => api.deleteShiftType(s.id));
+                      }}
+                    >✕</button>
+                  )}
                 </td>
               </tr>
             ))}
@@ -871,7 +895,7 @@ function GenerateSchedule({ db, act }: Props) {
   const [rebuilding, setRebuilding] = useState<Schedule | null>(null);
   // Agent passes running or waiting for a choice, one per block, and the one
   // whose preview is open.
-  const { runs, refresh: refreshRuns } = useAgentRuns();
+  const { runs, refresh: refreshRuns } = useAgentRuns(db.shiftTypes);
   const [reviewing, setReviewing] = useState<string | null>(null);
   const reviewed = runs.find((r) => r.id === reviewing);
   const runFor = (startDate: string) => runs.find((r) => r.startDate === startDate);
@@ -923,6 +947,7 @@ function GenerateSchedule({ db, act }: Props) {
                 <span>
                   {prettyDate(r.startDate)} → {prettyDate(r.endDate)}
                   <span className="muted small" data-testid="agent-run-state"> · {runStateLabel(r)}</span>
+                  {retiredRunNote(r) && <span className="muted small"> · <span data-testid="agent-run-retired">{retiredRunNote(r)}</span></span>}
                 </span>
                 <button className="btn sm" type="button" onClick={() => setReviewing(r.id)}>
                   {r.status === 'running' ? 'Progress' : 'Review'}

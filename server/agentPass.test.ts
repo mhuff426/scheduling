@@ -343,4 +343,17 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
   assert.deepStrictEqual(agentRunPreview(plain, value(startAgentPass(plain, as(plain, 'admin'), buildInput(plain), withKey))).instructionWarnings, []);
 }
 
+// ---- a pending run that included a since-retired shift type says so (ADR 0009) ----
+{
+  const db = mkDb();
+  const night: ShiftType = { ...day, id: 'night', name: 'Night', startTime: '20:00', endTime: '08:00' };
+  const spare: ShiftType = { ...day, id: 'spare', name: 'Spare' };
+  db.shiftTypes.push(night, spare);
+  const run = value(startAgentPass(db, as(db, 'admin'), { ...buildInput(db), shiftTypeIds: ['day', 'night'] }, withKey));
+  assert.strictEqual(agentRunPreview(db, run).retiredShiftTypes, 0, 'nothing retired yet');
+  night.retired = true;
+  spare.retired = true; // retired too, but the run didn't include it
+  assert.strictEqual(agentRunPreview(db, run).retiredShiftTypes, 1, 'only the retired types the run included');
+}
+
 console.log('agentPass tests passed');

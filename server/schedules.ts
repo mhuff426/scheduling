@@ -17,6 +17,7 @@ import {
 import { ok, refuse, requireCan, unconfirmed, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { selectableBlocks } from '../shared/blocks.js';
 import { schedulePersonValues } from '../shared/settlement.js';
+import { retiredAmong, shiftTypesInUse } from '../shared/shiftTypeLifecycle.js';
 import { notifySettlementChanges } from './notifications.js';
 import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/rebuild.js';
 import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorDraft.js';
@@ -45,9 +46,9 @@ interface BuildChoices {
 
 /**
  * Checks the choices for a schedule over `range`: at least one shift type and
- * one person, all existing (each listed at least once); each person's
- * required shifts and shift maximum given, each a whole number ≥ 0 or none
- * (null); and the contractor shifts (see
+ * one person, all existing (each listed at least once) and no shift type
+ * retired; each person's required shifts and shift maximum given, each a
+ * whole number ≥ 0 or none (null); and the contractor shifts (see
  * parseContractorShifts). Returns them, or the refusal.
  */
 function parseBuildChoices(
@@ -58,6 +59,9 @@ function parseBuildChoices(
   if (!Array.isArray(typesIn) || typesIn.length === 0) return refuse('invalid', 'Include at least one shift type.');
   if (!typesIn.every((id) => db.shiftTypes.some((s) => s.id === id)))
     return refuse('invalid', 'A shift type in this schedule no longer exists.');
+  // A retired type is left out of every schedule built from then on (ADR 0009).
+  const [retired] = retiredAmong(db.shiftTypes, typesIn);
+  if (retired) return refuse('invalid', `${retired.name} is retired, so it can't be in a new schedule.`);
   const shiftTypeIds = [...new Set(typesIn as string[])];
   if (!Array.isArray(people) || people.length === 0) return refuse('invalid', 'Include at least one person in the block.');
   const isPerson = (p: unknown): p is BuildPerson =>
@@ -88,7 +92,7 @@ const isRefused = <T extends object>(x: T | Refused): x is Refused => 'ok' in x;
 function cadenceToBuild(db: Db): Cadence | Refused {
   const cadence = db.settings.cadence;
   if (!cadence) return refuse('invalid', 'Configure a schedule cadence in Settings first.');
-  if (db.shiftTypes.length === 0) return refuse('invalid', 'Configure at least one shift type first.');
+  if (shiftTypesInUse(db.shiftTypes).length === 0) return refuse('invalid', 'Configure at least one shift type first.');
   // (No "empty roster" check: the actor is always on the roster.)
   return cadence;
 }

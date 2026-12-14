@@ -11,4 +11,4 @@ Whether a shift is a standby shift is set on its shift type, and it decides whet
 ## Consequences
 
 - Unfilled slots and generated schedules that haven't been saved don't lock a shift type. Nobody holds those shifts, so a later fill just counts by whatever the setting is then.
-- Deleting a scheduled shift type has the same effect on past counts (shifts of a deleted type never count) and is tracked separately.
+- Deleting a scheduled shift type would have the same effect on past counts (shifts of a deleted type never count), so a scheduled type is retired instead (ADR 0009).

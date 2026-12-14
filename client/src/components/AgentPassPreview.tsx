@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api';
 import { prettyDate } from '../dates';
-import type { AgentMove, AgentRunPreview, AppState, DaysOffHonoured, DraftMove, SeatHolder, VersionMetrics } from '../../../shared/types.js';
+import { isInUse, retiredLeftOut } from '../../../shared/shiftTypeLifecycle.js';
+import type { AgentMove, AgentRunPreview, AppState, DaysOffHonoured, DraftMove, SeatHolder, ShiftType, VersionMetrics } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 // The agent pass's runs (ADR 0007), polled while any is running. The
@@ -9,12 +10,15 @@ import type { Act } from '../App';
 // Schedule tab's schedules view shows each block's state (AgentRunsNotice).
 const POLL_MS = 1000;
 
-export function useAgentRuns(): { runs: AgentRunPreview[]; refresh: () => Promise<void> } {
+// Also refetched when the data shows another shift type retired, so a
+// pending run that included it says so (retiredRunNote).
+export function useAgentRuns(shiftTypes: ShiftType[]): { runs: AgentRunPreview[]; refresh: () => Promise<void> } {
   const [runs, setRuns] = useState<AgentRunPreview[]>([]);
   const refresh = useCallback(async () => {
     try { setRuns(await api.agentRuns()); } catch { /* the next poll retries */ }
   }, []);
-  useEffect(() => { refresh(); }, [refresh]);
+  const retired = shiftTypes.filter((s) => !isInUse(s)).map((s) => s.id).join();
+  useEffect(() => { refresh(); }, [refresh, retired]);
   const running = runs.some((r) => r.status === 'running');
   useEffect(() => {
     if (!running) return;
@@ -29,18 +33,27 @@ export const runStateLabel = (r: AgentRunPreview) =>
   r.status === 'running' ? 'Agent pass running' : r.status === 'failed' ? 'Agent pass failed — review' : 'Agent pass ready to review';
 
 /**
+ * The note for a pending run that included shift types retired since it
+ * started (ADR 0009): its draft can't be saved, and running the pass again
+ * leaves them out. '' when there are none.
+ */
+export const retiredRunNote = (r: AgentRunPreview) =>
+  r.retiredShiftTypes ? `${retiredLeftOut(r.retiredShiftTypes)} — discard and run again` : '';
+
+/**
  * For schedule builders on the schedules view: each block with an agent pass
  * pending and its state ("Agent pass running" and so on). Render it only for
  * schedule builders: employees can't read the runs.
  */
-export function AgentRunsNotice() {
-  const { runs } = useAgentRuns();
+export function AgentRunsNotice({ shiftTypes }: { shiftTypes: ShiftType[] }) {
+  const { runs } = useAgentRuns(shiftTypes);
   if (runs.length === 0) return null;
   return (
     <ul className="agent-runs-notice muted small" data-testid="schedules-agent-runs">
       {runs.map((r) => (
         <li key={r.id} data-agent-run={r.startDate}>
           {prettyDate(r.startDate)} → {prettyDate(r.endDate)} · <span data-testid="agent-run-state">{runStateLabel(r)}</span>
+          {retiredRunNote(r) && <> · <span data-testid="agent-run-retired">{retiredRunNote(r)}</span></>}
           {' '}<span>(review it on Admin → Generate Schedule)</span>
         </li>
       ))}
@@ -127,6 +140,7 @@ export default function AgentPassPreview({ db, act, run, refresh, onClose }: Pro
         </p>
         {running && <p className="muted small">You can close this: the agent keeps working, and the Generate Schedule card shows when it's done.</p>}
         {run.error && <p className="build-error" role="status" data-testid="agent-pass-error">{run.error}</p>}
+        {retiredRunNote(run) && <p className="build-notice" role="status" data-testid="agent-pass-retired">{retiredRunNote(run)}</p>}
         {run.instructionWarnings.length > 0 && (
           <div className="build-notice" role="status" data-testid="agent-pass-instruction-warnings">
             The run instructions were sent with these names as written, not as ids:

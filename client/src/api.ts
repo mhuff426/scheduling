@@ -40,6 +40,7 @@ export const api = {
   updateShiftType: (id: string, s: any) =>
     request('PUT', `/api/shift-types/${id}`, s).then((r) => { noteVersion('shiftTypes', id, r.version); return r; }),
   deleteShiftType: (id: string) => request('DELETE', `/api/shift-types/${id}`),
+  retireShiftType: (id: string) => request('POST', `/api/shift-types/${id}/retire`),
   updateSettings: (s: any) =>
     request('PUT', '/api/settings', s).then((r) => { noteVersion('settings', 'settings', r.version); return r; }),
   addTimeOff: (t: any) => request('POST', '/api/timeoff', t),

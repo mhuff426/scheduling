@@ -87,6 +87,9 @@ export interface ShiftType {
   standby: boolean; // standby shifts don't count toward required shifts or the shift maximum
   allowedRoles?: string[]; // role ids; empty/absent = anyone
   color: string; // a palette colour (#135), separate from any person's colour
+  // Retired (ADR 0009, GLOSSARY.md): left out of every schedule built from
+  // then on, kept for the saved schedules that hold it. Absent = in use.
+  retired?: boolean;
   version?: number;
 }
 
@@ -525,6 +528,10 @@ export interface AgentRunPreview {
   // "Couldn't match a name: '…'" for each name in the run instructions that
   // was sent as written, not as an opaque id.
   instructionWarnings: string[];
+  // How many of the shift types the run included have been retired since it
+  // started (ADR 0009): its draft can no longer be saved, and running the
+  // pass again leaves them out.
+  retiredShiftTypes: number;
 }
 
 // What GET /api/state returns: the whole db plus a derived, never-persisted map.
