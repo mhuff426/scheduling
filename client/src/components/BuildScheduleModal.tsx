@@ -11,7 +11,7 @@ import {
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
 import { scheduleCapacity } from '../../../shared/capacity.js';
-import { activeShiftTypes } from '../../../shared/settlement.js';
+import { shiftTypesInUse } from '../../../shared/shiftTypeLifecycle.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
 import {
@@ -273,6 +273,7 @@ function StepBody(props: StepProps) {
 }
 
 function BlockStep({ draft, change, db, blocks, block, rebuild }: StepProps) {
+  const offered = shiftTypesInUse(db.shiftTypes);
   return (
     <>
       {rebuild ? (
@@ -298,9 +299,9 @@ function BlockStep({ draft, change, db, blocks, block, rebuild }: StepProps) {
       </div>}
       <fieldset className="build-fieldset">
         <legend>Included shift types</legend>
-        {activeShiftTypes(db.shiftTypes).length === 0 && <p className="muted small">No shift types yet — add one under Shift Types.</p>}
+        {offered.length === 0 && <p className="muted small">No shift types yet — add one under Shift Types.</p>}
         <div className="include-list">
-          {activeShiftTypes(db.shiftTypes).map((s) => (
+          {offered.map((s) => (
             <label key={s.id} className="include-item">
               <input
                 type="checkbox"
@@ -496,7 +497,7 @@ function CapacityWarning({ draft, db, block }: StepProps) {
 
 function ConfirmStep({ draft, db, block }: StepProps) {
   const types = db.shiftTypes.filter((s) => draft.shiftTypeIds.includes(s.id));
-  const leftOutTypes = activeShiftTypes(db.shiftTypes).filter((s) => !draft.shiftTypeIds.includes(s.id));
+  const leftOutTypes = shiftTypesInUse(db.shiftTypes).filter((s) => !draft.shiftTypeIds.includes(s.id));
   const ids = includedUserIds(draft);
   const people = db.users.filter((u) => ids.includes(u.id));
   const leftOutPeople = db.users.filter((u) => !ids.includes(u.id));

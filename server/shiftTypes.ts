@@ -4,7 +4,7 @@
 import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { staleRefusal, bumpVersion } from './staleness.js';
-import { deleteLock, retireLock, standbyLock } from '../shared/settlement.js';
+import { deleteLock, isInUse, retireLock, standbyLock } from '../shared/shiftTypeLifecycle.js';
 import { PALETTE, pickColor } from '../shared/palette.js';
 import type { Db, ShiftType } from '../shared/types.js';
 
@@ -13,7 +13,7 @@ const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 const NOT_FOUND = 'Shift type not found.';
 
 // The shift type the admin can still reach (not retired), or undefined.
-const findInUse = (db: Db, id: string) => db.shiftTypes.find((s) => s.id === id && !s.retired);
+const findInUse = (db: Db, id: string) => db.shiftTypes.find((s) => s.id === id && isInUse(s));
 const OFF_PALETTE = 'Pick the shift type colour from the palette.';
 
 // The palette colour asked for (#135), shaped like parseShiftType's result:
@@ -97,13 +97,13 @@ export function editShiftType(
 export function deleteShiftType(db: Db, { actor }: CommandContext, { id }: { id: string }): Outcome<{ ok: true }> {
   const no = requireCan(actor, 'configureScheduling');
   if (no) return no;
-  const idx = db.shiftTypes.findIndex((s) => s.id === id && !s.retired);
-  if (idx === -1) return refuse('not_found', NOT_FOUND);
+  const st = findInUse(db, id);
+  if (!st) return refuse('not_found', NOT_FOUND);
   // A scheduled type can't be deleted (ADR 0009): its shifts would silently
   // stop counting in the schedules that hold it.
-  const locked = deleteLock(db, db.shiftTypes[idx]);
+  const locked = deleteLock(db, st);
   if (locked) return refuse('conflict', locked);
-  db.shiftTypes.splice(idx, 1);
+  db.shiftTypes.splice(db.shiftTypes.indexOf(st), 1);
   return ok({ ok: true as const });
 }
 
@@ -117,7 +117,7 @@ export function retireShiftType(db: Db, { actor }: CommandContext, { id }: { id:
   const st = findInUse(db, id);
   if (!st) return refuse('not_found', NOT_FOUND);
   const never = retireLock(db, st);
-  if (never) return refuse('invalid', never);
+  if (never) return refuse('conflict', never);
   st.retired = true;
   bumpVersion(st);
   return ok(st);

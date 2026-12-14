@@ -8,7 +8,8 @@ import AgentPassPreview, { runStateLabel, useAgentRuns } from './AgentPassPrevie
 import AgentRunLogs, { type LogsOf } from './AgentRunLogs';
 import { safeBg } from '../contrast';
 import { PALETTE } from '../../../shared/palette.js';
-import { activeShiftTypes, isShiftTypeScheduled, yearBalance, standbyLock } from '../../../shared/settlement.js';
+import { yearBalance } from '../../../shared/settlement.js';
+import { isShiftTypeScheduled, shiftTypesInUse, standbyLock } from '../../../shared/shiftTypeLifecycle.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
 import {
@@ -115,7 +116,7 @@ function ShiftTypes({ db, act }: Props) {
   };
   const cancelEdit = () => { setEditingId(null); setForm(BLANK_SHIFT); };
   // Retired types aren't listed, so they can't be edited (ADR 0009).
-  const shiftTypes = activeShiftTypes(db.shiftTypes);
+  const shiftTypes = shiftTypesInUse(db.shiftTypes);
 
   // Standby is locked once the shift type being edited is scheduled (ADR
   // 0005): the reason, or null when it can change.

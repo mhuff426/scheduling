@@ -1,10 +1,11 @@
 // Smoke test: tsx shared/settlement.test.ts
 import assert from 'assert';
 import {
-  countingShifts, standbyLock, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
+  countingShifts, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
   vacationYearOf, vacationYearsOf, yearBalance, electedVacation, electedVacationInYear, electedYears, shortfallCharges, giveawayCost, applyElectionCut, migrateLegacySettlement,
   settleSchedule,
 } from './settlement.js';
+import { standbyLock } from './shiftTypeLifecycle.js';
 import type { Assignment, Schedule, ShiftType, VacationCharge, VacationChargeCause } from './types.js';
 
 const st = (id: string, standby = false): ShiftType => ({

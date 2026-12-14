@@ -298,7 +298,7 @@ const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule[
   assert.deepEqual(refusal(retireShiftType(db, as(db, 'admin'), { id: 'nope' })),
     { reason: 'not_found', message: 'Shift type not found.' });
   assert.deepEqual(refusal(retireShiftType(db, as(db, 'admin'), { id: 'day' })),
-    { reason: 'invalid', message: 'Day was never scheduled, so delete it instead.' });
+    { reason: 'conflict', message: 'Day was never scheduled, so delete it instead.' });
   assert.deepEqual(db, before, 'a refused retire changes nothing');
 
   const retired = value(retireShiftType(db, as(db, 'admin'), { id: 'backup' }));
