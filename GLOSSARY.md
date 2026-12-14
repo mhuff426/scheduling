@@ -21,9 +21,14 @@ The current schedule block and the next four: the only blocks a schedule may be 
 
 **Shift type**:
 A kind of shift (its times, how often it repeats, how many people it needs, who may work it) that a schedule is built from. A shift type has its own colour, picked by admins from the shared palette, separate from the colour of any person who works it.
+_Avoid_: Shift (for the kind), slot type
 
 **Included shift types**:
 The shift types chosen for a schedule when it is built. A shift type left out has no shifts in that schedule.
+
+**Retired shift type**:
+A shift type that has been scheduled and then taken out of use. It is left out of every schedule built from then on, a rebuild included, while the schedules that already hold it keep showing it, counting it and trading it as before. A shift type that was never scheduled is deleted instead.
+_Avoid_: Archived, deleted, inactive shift type
 
 **Contractor shift**:
 One seat on a shift held by a contractor who isn't a person in the system, so the generator leaves it alone. It is labelled with the contractor's name, or "Contractor" when none is given. Only admins mark or release contractor shifts, before or after the schedule is built. A contractor shift is never traded and never affects settlement.
