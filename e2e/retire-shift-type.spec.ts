@@ -79,3 +79,37 @@ test('a scheduled shift type is retired: gone from the admin list and the Build 
   await expect(jan2.locator('.chip', { hasText: 'Bea · Backup' })).toHaveCount(1);
   await expect(page.locator('.legend')).toContainText('Backup');
 });
+
+// A type retired while a Rebuild is open (the data refreshes): it leaves the
+// draft with its note added to the notes the pre-fill showed, not replacing them.
+test('a type retired while a Rebuild is open adds its note to the pre-fill notes', async ({ page, request }) => {
+  const plus = (n: number) => {
+    const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+    return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+  };
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  // Block 1's schedule: Day and Evening, Bea on an Evening shift, and a
+  // person since removed.
+  const schedule = {
+    id: 'sch-up', version: 1, startDate: plus(14), endDate: plus(27), createdAt: '2020-01-01T00:00:00Z',
+    userIds: ['u-admin', 'u-bea', 'u-gone'], shiftTypeIds: ['s-day', 's-eve'], contractorShifts: [],
+    assignments: [{ userId: 'u-bea', date: plus(20), shiftTypeId: 's-eve' }], unfilled: [],
+  };
+  const res = await request.post('/api/test/reset', {
+    data: { ...SEED, settings: { ...SEED.settings, cadence }, schedules: [schedule] },
+  });
+  expect(res.ok(), await res.text()).toBeTruthy();
+
+  await page.goto('/');
+  await expect(page.locator('.user-switch select')).toBeVisible();
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  await generateCard(page).locator('.rebuild-list li').getByRole('button', { name: 'Rebuild' }).click();
+  const dialog = page.getByRole('dialog', { name: 'Rebuild schedule' });
+  await expect(dialog.locator('.build-notice')).toHaveText('1 removed person left out');
+  await expect(dialog.getByRole('checkbox', { name: /Evening/ })).toBeChecked();
+
+  expect((await request.post('/api/shift-types/s-eve/retire')).ok()).toBeTruthy();
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await expect(dialog.getByRole('checkbox', { name: /Evening/ })).toHaveCount(0);
+  await expect(dialog.locator('.build-notice')).toHaveText('1 removed person left out · 1 retired shift type left out');
+});

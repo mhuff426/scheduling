@@ -51,12 +51,12 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   // (or what a Rebuild's pre-fill dropped).
   const [notice, setNotice] = useState(initial.notices.join(' · '));
   // A shift type retired while the modal is open (the data refreshed) is
-  // dropped from the draft, saying so (ADR 0009).
+  // dropped from the draft, saying so beside the notes already shown (ADR 0009).
   useEffect(() => {
     const { draft: next, notice: dropped } = withoutRetired(draft, db);
     if (!dropped) return;
     setDraft(next);
-    setNotice(dropped);
+    setNotice((shown) => (shown ? `${shown} · ${dropped}` : dropped));
   }, [db.shiftTypes, draft]);
   // A Rebuild sends the version it pre-filled from. Refused as stale, it
   // keeps everything entered, says what changed (the refreshed discards) so
