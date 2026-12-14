@@ -10,5 +10,7 @@
     "jsx": "react-jsx",
     "types": ["vite/client"]
   },
-  "include": ["client/**/*"]
+  "include": ["client/**/*"],
+  // Unit tests of the client's pure modules run under Node (tsconfig.server.json).
+  "exclude": ["client/**/*.test.ts"]
 }

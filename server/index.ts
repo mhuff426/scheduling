@@ -20,7 +20,7 @@ import { reviewPreferenceNote } from './preferenceReview.js';
 import { testHooksEnabled } from './testHooks.js';
 import { appSecret } from './config.js';
 import { updateSettings } from './cadence.js';
-import { createShiftType, editShiftType, deleteShiftType } from './shiftTypes.js';
+import { createShiftType, editShiftType, deleteShiftType, retireShiftType } from './shiftTypes.js';
 import { createHoliday, editHoliday, deleteHoliday } from './holidays.js';
 import { createAwayTime, editAwayTime, deleteAwayTime } from './awayTime.js';
 import { buildIcs } from './ics.js';
@@ -411,6 +411,9 @@ app.put('/api/shift-types/:id', handle((req, res) =>
 
 app.delete('/api/shift-types/:id', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => deleteShiftType(db, ctx, { id: req.params.id }))));
+
+app.post('/api/shift-types/:id/retire', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => retireShiftType(db, ctx, { id: req.params.id }))));
 
 // ---- settings ----
 app.put('/api/settings', handle((req, res) =>

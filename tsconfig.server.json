@@ -9,5 +9,5 @@
     "lib": ["esnext"],
     "types": ["node"]
   },
-  "include": ["server/**/*", "shared/**/*", "scripts/**/*"]
+  "include": ["server/**/*", "shared/**/*", "scripts/**/*", "client/src/**/*.test.ts"]
 }

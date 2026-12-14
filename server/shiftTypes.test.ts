@@ -1,6 +1,6 @@
 // Smoke test: tsx server/shiftTypes.test.ts
 import assert from 'assert';
-import { createShiftType, editShiftType, deleteShiftType } from './shiftTypes.js';
+import { createShiftType, editShiftType, deleteShiftType, retireShiftType } from './shiftTypes.js';
 import { generateSchedule } from './scheduler.js';
 import { normalizeDb } from './db.js';
 import { runCommand, type CommandContext, type Mutate, type Outcome } from './outcome.js';
@@ -250,7 +250,7 @@ const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule[
   db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'backup', userId: 'emp' }]));
   const before = structuredClone(db);
   assert.deepEqual(refusal(deleteShiftType(db, as(db, 'admin'), { id: 'backup' })),
-    { reason: 'conflict', message: "Backup is already scheduled, so it can't be deleted." });
+    { reason: 'conflict', message: "Backup is already scheduled, so it can't be deleted. Retire it instead." });
   assert.deepEqual(db, before, 'a refused delete changes nothing');
 }
 {
@@ -260,7 +260,7 @@ const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule[
   const mutate: Mutate = async (fn) => { const draft = structuredClone(db); const r = await fn(draft); db = draft; return r; };
   const res = await runCommand(mutate, 'admin', TODAY, (d, ctx) => deleteShiftType(d, ctx, { id: 'day' }));
   assert.equal(res.status, 409);
-  assert.deepEqual(res.body, { error: "Day is already scheduled, so it can't be deleted.", code: 'conflict' });
+  assert.deepEqual(res.body, { error: "Day is already scheduled, so it can't be deleted. Retire it instead.", code: 'conflict' });
   assert.deepEqual(db.shiftTypes.map((s) => s.id), ['day']);
 }
 {
@@ -283,6 +283,58 @@ const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule[
   const unsaved = generateSchedule(unsavedOnly, { startDate: '2026-06-01', endDate: '2026-06-03' });
   assert.ok(unsaved.assignments.some((a) => a.shiftTypeId === 'backup'), 'the generated schedule holds a Backup shift');
   assert.deepEqual(value(deleteShiftType(unsavedOnly, as(unsavedOnly, 'admin'), { id: 'backup' })), { ok: true }, 'only an unsaved generated schedule');
+}
+
+// ---- retire (ADR 0009) ----
+{
+  // Only whoever can configure scheduling retires, and only a scheduled type:
+  // a never-scheduled one is deleted instead.
+  const db = mkDb();
+  db.shiftTypes.push(backup());
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'backup', userId: 'emp' }]));
+  const before = structuredClone(db);
+  assert.deepEqual(refusal(retireShiftType(db, as(db, 'emp'), { id: 'backup' })),
+    { reason: 'forbidden', message: 'Admin access required.' });
+  assert.deepEqual(refusal(retireShiftType(db, as(db, 'admin'), { id: 'nope' })),
+    { reason: 'not_found', message: 'Shift type not found.' });
+  assert.deepEqual(refusal(retireShiftType(db, as(db, 'admin'), { id: 'day' })),
+    { reason: 'invalid', message: 'Day was never scheduled, so delete it instead.' });
+  assert.deepEqual(db, before, 'a refused retire changes nothing');
+
+  const retired = value(retireShiftType(db, as(db, 'admin'), { id: 'backup' }));
+  assert.equal(retired.retired, true);
+  assert.deepEqual(db.shiftTypes.map((s) => [s.id, !!s.retired]), [['day', false], ['backup', true]],
+    'kept, retired, so the schedules holding it still find it');
+}
+{
+  // A retired type is gone from the admin's reach: it can't be retired
+  // again, edited or deleted, and a new type may reuse its name.
+  const db = mkDb();
+  db.shiftTypes.push(backup());
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'backup', userId: 'emp' }]));
+  value(retireShiftType(db, as(db, 'admin'), { id: 'backup' }));
+  const gone = { reason: 'not_found', message: 'Shift type not found.' };
+  assert.deepEqual(refusal(retireShiftType(db, as(db, 'admin'), { id: 'backup' })), gone);
+  assert.deepEqual(refusal(editShiftType(db, as(db, 'admin'), { ...valid, id: 'backup' })), gone);
+  assert.deepEqual(refusal(deleteShiftType(db, as(db, 'admin'), { id: 'backup' })), gone);
+  assert.equal(value(createShiftType(db, as(db, 'admin'), { ...valid, name: 'Backup' })).name, 'Backup');
+}
+{
+  // Deleting a scheduled type is refused pointing at Retire.
+  const db = mkDb();
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'day', userId: 'emp' }]));
+  assert.deepEqual(refusal(deleteShiftType(db, as(db, 'admin'), { id: 'day' })),
+    { reason: 'conflict', message: "Day is already scheduled, so it can't be deleted. Retire it instead." });
+}
+{
+  // Through the adapter: stored, version bumped.
+  let db = mkDb();
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'day', userId: 'emp' }]));
+  const mutate: Mutate = async (fn) => { const draft = structuredClone(db); const r = await fn(draft); db = draft; return r; };
+  const res = await runCommand(mutate, 'admin', TODAY, (d, ctx) => retireShiftType(d, ctx, { id: 'day' }));
+  assert.equal(res.status, 200);
+  assert.equal(db.shiftTypes[0].retired, true);
+  assert.equal(db.shiftTypes[0].version, 2);
 }
 
 // ---- through the adapter: a refused edit leaves the data unchanged ----

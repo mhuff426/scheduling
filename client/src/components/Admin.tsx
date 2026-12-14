@@ -8,7 +8,7 @@ import AgentPassPreview, { runStateLabel, useAgentRuns } from './AgentPassPrevie
 import AgentRunLogs, { type LogsOf } from './AgentRunLogs';
 import { safeBg } from '../contrast';
 import { PALETTE } from '../../../shared/palette.js';
-import { yearBalance, standbyLock } from '../../../shared/settlement.js';
+import { activeShiftTypes, isShiftTypeScheduled, yearBalance, standbyLock } from '../../../shared/settlement.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
 import {
@@ -86,6 +86,8 @@ const BLANK_SHIFT = {
 };
 
 const STANDBY_HELP = "Standby shifts are scheduled like any other shift, but don't count toward required shifts or the shift maximum.";
+// Why a scheduled shift type offers Retire where Delete would be (ADR 0009).
+const RETIRE_WHY = "It's in saved schedules, so it can't be deleted. Retiring leaves it out of new schedules and keeps past ones as they are.";
 
 function ShiftTypes({ db, act }: Props) {
   const [form, setForm] = useState<any>(BLANK_SHIFT);
@@ -112,6 +114,8 @@ function ShiftTypes({ db, act }: Props) {
     });
   };
   const cancelEdit = () => { setEditingId(null); setForm(BLANK_SHIFT); };
+  // Retired types aren't listed, so they can't be edited (ADR 0009).
+  const shiftTypes = activeShiftTypes(db.shiftTypes);
 
   // Standby is locked once the shift type being edited is scheduled (ADR
   // 0005): the reason, or null when it can change.
@@ -131,12 +135,12 @@ function ShiftTypes({ db, act }: Props) {
   return (
     <AdminSection id="shift-types" title="⏰ Shift Types">
       <p className="muted small">Each shift type repeats on its frequency and needs the listed headcount every occurrence.</p>
-      {db.shiftTypes.length > 0 && (
+      {shiftTypes.length > 0 && (
         <div className="table-scroll">
         <table className="table">
           <thead><tr><th>Name</th><th>Time</th><th>Repeats</th><th>People</th><th title="Consecutive days one person stays on this shift type">Run</th><th title={STANDBY_HELP}>Standby</th><th>Roles</th><th /></tr></thead>
           <tbody>
-            {db.shiftTypes.map((s) => (
+            {shiftTypes.map((s) => (
               <tr key={s.id} className={editingId === s.id ? 'row-editing' : ''}>
                 <td><span className="dot" style={{ background: safeBg(s.color || '#cbd5e1') }} /> {s.name}</td>
                 <td>
@@ -152,13 +156,31 @@ function ShiftTypes({ db, act }: Props) {
                 <td>{s.allowedRoles && s.allowedRoles.length ? s.allowedRoles.map(roleName).join(', ') : 'Anyone'}</td>
                 <td className="row-actions">
                   <button className="btn ghost sm" onClick={() => startEdit(s)}>Edit</button>
-                  <button
-                    className="btn danger ghost sm"
-                    title="Delete shift type"
-                    onClick={() => {
-                      if (confirm(`Delete the "${s.name}" shift type?`)) act(() => api.deleteShiftType(s.id));
-                    }}
-                  >✕</button>
+                  {isShiftTypeScheduled(db, s) ? (
+                    <>
+                      <button
+                        className="btn danger ghost sm"
+                        title="Retire shift type"
+                        onClick={() => {
+                          if (confirm(`Retire the "${s.name}" shift type? It will be left out of every schedule built from now on; saved schedules keep it. This can't be undone here.`)) {
+                            act(async () => {
+                              await api.retireShiftType(s.id);
+                              if (editingId === s.id) cancelEdit();
+                            });
+                          }
+                        }}
+                      >Retire</button>
+                      <div className="muted small retire-why">{RETIRE_WHY}</div>
+                    </>
+                  ) : (
+                    <button
+                      className="btn danger ghost sm"
+                      title="Delete shift type"
+                      onClick={() => {
+                        if (confirm(`Delete the "${s.name}" shift type?`)) act(() => api.deleteShiftType(s.id));
+                      }}
+                    >✕</button>
+                  )}
                 </td>
               </tr>
             ))}

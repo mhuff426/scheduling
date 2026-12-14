@@ -1151,4 +1151,35 @@ function withHistory(db: Db, schedule: Schedule) {
   assert.ok(second.overnightShares!.a.target < second.overnightShares!.b.target, 'a later build uses the new preference');
 }
 
+// ---- retired shift types (ADR 0009) ----
+// A Build or Rebuild naming a retired type is refused; with only retired
+// types left there's nothing to build.
+{
+  const retiredNight: ShiftType = { ...night, retired: true };
+  const db = mkDb({ shiftTypes: [day, retiredNight] });
+  const upcoming = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { blockIndex: 1, shiftTypeIds: ['day'] })));
+  const before = structuredClone(db);
+  const refused = "invalid: Night is retired, so it can't be in a new schedule.";
+  assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db, { shiftTypeIds: ['day', 'night'] }))), refused);
+  assert.strictEqual(refusalOf(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming, { shiftTypeIds: ['day', 'night'] }))), refused);
+  assert.deepStrictEqual(db, before, 'nothing changed');
+
+  const onlyRetired = mkDb({ shiftTypes: [retiredNight] });
+  assert.strictEqual(refusalOf(buildSchedule(onlyRetired, as(onlyRetired, 'admin'), fullBuild(onlyRetired, { shiftTypeIds: ['night'] }))),
+    'invalid: Configure at least one shift type first.');
+}
+
+// A saved schedule holding a retired type keeps working: its shifts can
+// still be filled, reassigned and opened, and they still count.
+{
+  const db = reassignDb({}, { shiftTypes: [day, { ...night, retired: true }] });
+  const filled = value(reassign(db, { ...nightShift, to: person('cy') }));
+  assert.ok(filled.assignments.some((x) => x.userId === 'cy' && x.date === '2099-01-10' && x.shiftTypeId === 'night'));
+  assert.strictEqual(filled.counts!.cy, 1, 'a retired type still counts');
+  value(reassign(db, { date: '2099-01-09', shiftTypeId: 'night', from: person('bea'), to: person('cy') }));
+  assert.strictEqual(db.schedules[0].counts!.cy, 2);
+  value(reassign(db, { date: '2099-01-09', shiftTypeId: 'night', from: person('cy'), to: contractor('Dana') }));
+  assert.strictEqual(db.schedules[0].counts!.cy, 1);
+}
+
 console.log('All schedule tests passed.');

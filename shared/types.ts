@@ -87,6 +87,9 @@ export interface ShiftType {
   standby: boolean; // standby shifts don't count toward required shifts or the shift maximum
   allowedRoles?: string[]; // role ids; empty/absent = anyone
   color: string; // a palette colour (#135), separate from any person's colour
+  // Retired (ADR 0009, GLOSSARY.md): left out of every schedule built from
+  // then on, kept for the saved schedules that hold it. Absent = in use.
+  retired?: boolean;
   version?: number;
 }
 

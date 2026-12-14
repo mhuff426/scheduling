@@ -5,7 +5,9 @@ import { readFileSync } from 'node:fs';
 // isolated, seeded database (reset at the start of the test). No auth: the
 // first roster user is an admin. The rule itself (what "scheduled" means) is
 // unit-tested in server/shiftTypes.test.ts; this shows the admin screen
-// showing the refusal reason and keeping the type.
+// offering Retire instead of Delete for it (#140, e2e/retire-shift-type.spec.ts),
+// a delete from a stale screen refused with the reason, and a never-scheduled
+// type deleting.
 
 const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
 
@@ -35,10 +37,12 @@ test('deleting a shift type held in a saved schedule is refused with the reason;
   const row = (name: string) => card.locator('tbody tr', { hasText: name });
   const del = (name: string) => row(name).getByTitle('Delete shift type').click();
 
-  // Scheduled: refused, the reason shown, the type kept.
-  await del('Backup');
-  await expect(page.locator('.banner.error')).toContainText("Backup is already scheduled, so it can't be deleted.");
-  await expect(row('Backup')).toHaveCount(1);
+  // Scheduled: no Delete to click; a delete sent anyway (a stale screen) is
+  // refused with the reason, and the type kept.
+  await expect(row('Backup').getByTitle('Delete shift type')).toHaveCount(0);
+  const refused = await page.request.delete('/api/shift-types/s-backup');
+  expect(refused.status()).toBe(409);
+  expect((await refused.json()).error).toBe("Backup is already scheduled, so it can't be deleted. Retire it instead.");
   const state = await (await page.request.get('/api/state')).json();
   expect(state.shiftTypes.some((s) => s.id === 's-backup')).toBe(true);
 

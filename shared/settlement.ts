@@ -41,8 +41,21 @@ export function deleteLock(
   data: { schedules: { assignments: Assignment[] }[] },
   st: Pick<ShiftType, 'id' | 'name'>
 ): string | null {
-  return isShiftTypeScheduled(data, st) ? `${st.name} is already scheduled, so it can't be deleted.` : null;
+  return isShiftTypeScheduled(data, st) ? `${st.name} is already scheduled, so it can't be deleted. Retire it instead.` : null;
 }
+
+// Why a shift type can't be retired, or null when it can: only a scheduled
+// type is retired; one never scheduled is deleted instead (ADR 0009).
+export function retireLock(
+  data: { schedules: { assignments: Assignment[] }[] },
+  st: Pick<ShiftType, 'id' | 'name'>
+): string | null {
+  return isShiftTypeScheduled(data, st) ? null : `${st.name} was never scheduled, so delete it instead.`;
+}
+
+// The shift types a new schedule can include: every one not retired.
+export const activeShiftTypes = <T extends Pick<ShiftType, 'retired'>>(shiftTypes: T[]): T[] =>
+  shiftTypes.filter((s) => !s.retired);
 
 // Counting shifts one person holds in a schedule (standby excluded).
 export function countingShifts(

@@ -91,6 +91,7 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`max_run\` INT NULL,
     \`standby\` BOOLEAN NOT NULL DEFAULT FALSE,
     \`color\` VARCHAR(16) NOT NULL DEFAULT '',
+    \`retired\` BOOLEAN NOT NULL DEFAULT FALSE,
     \`version\` INT NOT NULL DEFAULT 1,
     \`position\` INT NOT NULL
   ) ${TABLE_SUFFIX}`,
@@ -700,6 +701,8 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   for (const t of VERSIONED_TABLES) {
     await ensureColumn(pool, t, 'version', '`version` INT NOT NULL DEFAULT 1');
   }
+  // Retired shift types (ADR 0009): every existing type is in use.
+  await ensureColumn(pool, 'shift_types', 'retired', '`retired` BOOLEAN NOT NULL DEFAULT FALSE');
   await ensureColumn(pool, 'away_time', 'label', '`label` VARCHAR(255) NULL');
   await ensureColumn(pool, 'away_time', 'memo', '`memo` TEXT NULL');
   await ensureIndex(pool, 'time_off', 'uq_time_off_user_date', 'UNIQUE KEY `uq_time_off_user_date` (`user_id`, `date`)');

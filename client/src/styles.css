@@ -345,6 +345,7 @@ select, input, textarea {
    out inline instead. */
 .row-actions { white-space: nowrap; vertical-align: middle; text-align: right; }
 .row-actions .btn + .btn { margin-left: 4px; }
+.row-actions .retire-why { white-space: normal; max-width: 18rem; margin-left: auto; margin-top: 2px; }
 .editing-note { color: var(--accent-fg); font-weight: 600; }
 .standing-low { color: var(--danger-fg); font-weight: 700; }
 .standing-high { color: var(--success); font-weight: 700; }

@@ -1,15 +1,19 @@
-// Shift-type commands (ADR 0003): create, edit and delete, for whoever can
-// configure scheduling.
+// Shift-type commands (ADR 0003): create, edit, delete and retire (ADR 0009),
+// for whoever can configure scheduling. A retired type is out of the admin's
+// reach: none of these find it.
 import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { staleRefusal, bumpVersion } from './staleness.js';
-import { deleteLock, standbyLock } from '../shared/settlement.js';
+import { deleteLock, retireLock, standbyLock } from '../shared/settlement.js';
 import { PALETTE, pickColor } from '../shared/palette.js';
 import type { Db, ShiftType } from '../shared/types.js';
 
 const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 
 const NOT_FOUND = 'Shift type not found.';
+
+// The shift type the admin can still reach (not retired), or undefined.
+const findInUse = (db: Db, id: string) => db.shiftTypes.find((s) => s.id === id && !s.retired);
 const OFF_PALETTE = 'Pick the shift type colour from the palette.';
 
 // The palette colour asked for (#135), shaped like parseShiftType's result:
@@ -72,7 +76,7 @@ export function editShiftType(
 ): Outcome<ShiftType> {
   const no = requireCan(actor, 'configureScheduling');
   if (no) return no;
-  const st = db.shiftTypes.find((s) => s.id === input.id);
+  const st = findInUse(db, input.id);
   if (!st) return refuse('not_found', NOT_FOUND);
   const stale = staleRefusal(st, input.expectedVersion, `The shift type "${st.name}"`);
   if (stale) return stale;
@@ -93,7 +97,7 @@ export function editShiftType(
 export function deleteShiftType(db: Db, { actor }: CommandContext, { id }: { id: string }): Outcome<{ ok: true }> {
   const no = requireCan(actor, 'configureScheduling');
   if (no) return no;
-  const idx = db.shiftTypes.findIndex((s) => s.id === id);
+  const idx = db.shiftTypes.findIndex((s) => s.id === id && !s.retired);
   if (idx === -1) return refuse('not_found', NOT_FOUND);
   // A scheduled type can't be deleted (ADR 0009): its shifts would silently
   // stop counting in the schedules that hold it.
@@ -101,4 +105,20 @@ export function deleteShiftType(db: Db, { actor }: CommandContext, { id }: { id:
   if (locked) return refuse('conflict', locked);
   db.shiftTypes.splice(idx, 1);
   return ok({ ok: true as const });
+}
+
+// Retire a scheduled shift type (ADR 0009): kept for the saved schedules that
+// hold it, which go on showing, counting and trading it, but left out of
+// every schedule built from then on and hidden from the admin. Not undone
+// here. A never-scheduled type is deleted instead.
+export function retireShiftType(db: Db, { actor }: CommandContext, { id }: { id: string }): Outcome<ShiftType> {
+  const no = requireCan(actor, 'configureScheduling');
+  if (no) return no;
+  const st = findInUse(db, id);
+  if (!st) return refuse('not_found', NOT_FOUND);
+  const never = retireLock(db, st);
+  if (never) return refuse('invalid', never);
+  st.retired = true;
+  bumpVersion(st);
+  return ok(st);
 }

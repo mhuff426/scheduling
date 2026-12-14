@@ -5,11 +5,13 @@ import { safeBg } from '../contrast';
 import {
   STEPS, buildRequest, changedFrom, draftBlock, includedUserIds, isBuilt, newDraft, rebuildDraft, rebuildRequest,
   removedNotice, seatsByDate, stepProblem, usualText, withBlock, withContractor, withContractorLabel, withShiftTypeToggled, withoutContractor,
+  withoutRetired,
   type BuildDraft, type DateRange, type DraftChange, type PersonDraft, type StepId, type ValueField,
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
 import { scheduleCapacity } from '../../../shared/capacity.js';
+import { activeShiftTypes } from '../../../shared/settlement.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
 import {
@@ -48,6 +50,14 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   // "N contractor shifts removed" after a step-1 change that dropped some
   // (or what a Rebuild's pre-fill dropped).
   const [notice, setNotice] = useState(initial.notices.join(' · '));
+  // A shift type retired while the modal is open (the data refreshed) is
+  // dropped from the draft, saying so (ADR 0009).
+  useEffect(() => {
+    const { draft: next, notice: dropped } = withoutRetired(draft, db);
+    if (!dropped) return;
+    setDraft(next);
+    setNotice(dropped);
+  }, [db.shiftTypes, draft]);
   // A Rebuild sends the version it pre-filled from. Refused as stale, it
   // keeps everything entered, says what changed (the refreshed discards) so
   // the admin reviews before running again, and takes the version the
@@ -288,9 +298,9 @@ function BlockStep({ draft, change, db, blocks, block, rebuild }: StepProps) {
       </div>}
       <fieldset className="build-fieldset">
         <legend>Included shift types</legend>
-        {db.shiftTypes.length === 0 && <p className="muted small">No shift types yet — add one under Shift Types.</p>}
+        {activeShiftTypes(db.shiftTypes).length === 0 && <p className="muted small">No shift types yet — add one under Shift Types.</p>}
         <div className="include-list">
-          {db.shiftTypes.map((s) => (
+          {activeShiftTypes(db.shiftTypes).map((s) => (
             <label key={s.id} className="include-item">
               <input
                 type="checkbox"
@@ -486,7 +496,7 @@ function CapacityWarning({ draft, db, block }: StepProps) {
 
 function ConfirmStep({ draft, db, block }: StepProps) {
   const types = db.shiftTypes.filter((s) => draft.shiftTypeIds.includes(s.id));
-  const leftOutTypes = db.shiftTypes.filter((s) => !draft.shiftTypeIds.includes(s.id));
+  const leftOutTypes = activeShiftTypes(db.shiftTypes).filter((s) => !draft.shiftTypeIds.includes(s.id));
   const ids = includedUserIds(draft);
   const people = db.users.filter((u) => ids.includes(u.id));
   const leftOutPeople = db.users.filter((u) => !ids.includes(u.id));
