@@ -528,6 +528,10 @@ export interface AgentRunPreview {
   // "Couldn't match a name: '…'" for each name in the run instructions that
   // was sent as written, not as an opaque id.
   instructionWarnings: string[];
+  // How many of the shift types the run included have been retired since it
+  // started (ADR 0009): its draft can no longer be saved, and running the
+  // pass again leaves them out.
+  retiredShiftTypes: number;
 }
 
 // What GET /api/state returns: the whole db plus a derived, never-persisted map.

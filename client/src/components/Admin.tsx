@@ -4,7 +4,7 @@ import { DOW, MONTHS, formatTime, todayYmd, prettyDate } from '../dates';
 import { UNITS, selectableBlocks, isValidCadence, cadenceChangeProblem, sameCadence } from '../../../shared/blocks.js';
 import RoleMultiSelect from './RoleMultiSelect';
 import BuildScheduleModal from './BuildScheduleModal';
-import AgentPassPreview, { runStateLabel, useAgentRuns } from './AgentPassPreview';
+import AgentPassPreview, { retiredRunNote, runStateLabel, useAgentRuns } from './AgentPassPreview';
 import AgentRunLogs, { type LogsOf } from './AgentRunLogs';
 import { safeBg } from '../contrast';
 import { PALETTE } from '../../../shared/palette.js';
@@ -894,7 +894,7 @@ function GenerateSchedule({ db, act }: Props) {
   const [rebuilding, setRebuilding] = useState<Schedule | null>(null);
   // Agent passes running or waiting for a choice, one per block, and the one
   // whose preview is open.
-  const { runs, refresh: refreshRuns } = useAgentRuns();
+  const { runs, refresh: refreshRuns } = useAgentRuns(db.shiftTypes);
   const [reviewing, setReviewing] = useState<string | null>(null);
   const reviewed = runs.find((r) => r.id === reviewing);
   const runFor = (startDate: string) => runs.find((r) => r.startDate === startDate);
@@ -946,6 +946,7 @@ function GenerateSchedule({ db, act }: Props) {
                 <span>
                   {prettyDate(r.startDate)} → {prettyDate(r.endDate)}
                   <span className="muted small" data-testid="agent-run-state"> · {runStateLabel(r)}</span>
+                  {retiredRunNote(r) && <span className="muted small"> · <span data-testid="agent-run-retired">{retiredRunNote(r)}</span></span>}
                 </span>
                 <button className="btn sm" type="button" onClick={() => setReviewing(r.id)}>
                   {r.status === 'running' ? 'Progress' : 'Review'}

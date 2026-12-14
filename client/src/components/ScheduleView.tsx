@@ -99,7 +99,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
             ? 'Head to Admin → Generate Schedule to create the first one.'
             : 'Your admin hasn’t published a schedule yet. Check back soon!'}
         </p>
-        {buildsSchedules && <AgentRunsNotice />}
+        {buildsSchedules && <AgentRunsNotice shiftTypes={db.shiftTypes} />}
       </div>
     );
   }
@@ -241,7 +241,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
 
   return (
     <div>
-      {buildsSchedules && <AgentRunsNotice />}
+      {buildsSchedules && <AgentRunsNotice shiftTypes={db.shiftTypes} />}
       <div className="toolbar">
         <select value={schedule.id} onChange={(e) => {
           setScheduleId(e.target.value);
