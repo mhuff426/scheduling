@@ -3,7 +3,7 @@
 import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { staleRefusal, bumpVersion } from './staleness.js';
-import { standbyLock } from '../shared/settlement.js';
+import { deleteLock, standbyLock } from '../shared/settlement.js';
 import { PALETTE, pickColor } from '../shared/palette.js';
 import type { Db, ShiftType } from '../shared/types.js';
 
@@ -95,6 +95,10 @@ export function deleteShiftType(db: Db, { actor }: CommandContext, { id }: { id:
   if (no) return no;
   const idx = db.shiftTypes.findIndex((s) => s.id === id);
   if (idx === -1) return refuse('not_found', NOT_FOUND);
+  // A scheduled type can't be deleted (ADR 0009): its shifts would silently
+  // stop counting in the schedules that hold it.
+  const locked = deleteLock(db, db.shiftTypes[idx]);
+  if (locked) return refuse('conflict', locked);
   db.shiftTypes.splice(idx, 1);
   return ok({ ok: true as const });
 }

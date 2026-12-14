@@ -242,6 +242,48 @@ const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule[
   assert.deepEqual(value(deleteShiftType(db, as(db, 'admin'), { id: 'day' })), { ok: true });
   assert.equal(db.shiftTypes.length, 0);
 }
+{
+  // A scheduled shift type (ADR 0005's meaning) can't be deleted (ADR 0009):
+  // refused as a conflict naming the type, and nothing changes.
+  const db = mkDb();
+  db.shiftTypes.push(backup());
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'backup', userId: 'emp' }]));
+  const before = structuredClone(db);
+  assert.deepEqual(refusal(deleteShiftType(db, as(db, 'admin'), { id: 'backup' })),
+    { reason: 'conflict', message: "Backup is already scheduled, so it can't be deleted." });
+  assert.deepEqual(db, before, 'a refused delete changes nothing');
+}
+{
+  // Through the adapter: refused with 409 conflict and the type is kept.
+  let db = mkDb();
+  db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'day', userId: 'emp' }]));
+  const mutate: Mutate = async (fn) => { const draft = structuredClone(db); const r = await fn(draft); db = draft; return r; };
+  const res = await runCommand(mutate, 'admin', TODAY, (d, ctx) => deleteShiftType(d, ctx, { id: 'day' }));
+  assert.equal(res.status, 409);
+  assert.deepEqual(res.body, { error: "Day is already scheduled, so it can't be deleted.", code: 'conflict' });
+  assert.deepEqual(db.shiftTypes.map((s) => s.id), ['day']);
+}
+{
+  // Not scheduled: a type only in unfilled seats, only in contractor shifts,
+  // or only in a generated schedule that hasn't been saved still deletes.
+  const unfilledOnly = mkDb();
+  unfilledOnly.shiftTypes.push(backup());
+  unfilledOnly.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'day', userId: 'emp' }],
+    [{ date: '2026-06-02', shiftTypeId: 'backup' }]));
+  assert.deepEqual(value(deleteShiftType(unfilledOnly, as(unfilledOnly, 'admin'), { id: 'backup' })), { ok: true }, 'only unfilled seats');
+  assert.deepEqual(unfilledOnly.shiftTypes.map((s) => s.id), ['day']);
+
+  const contractorOnly = mkDb();
+  contractorOnly.shiftTypes.push(backup());
+  contractorOnly.schedules.push({ ...savedSchedule([]), contractorShifts: [{ date: '2026-06-02', shiftTypeId: 'backup', label: 'Acme' }] });
+  assert.deepEqual(value(deleteShiftType(contractorOnly, as(contractorOnly, 'admin'), { id: 'backup' })), { ok: true }, 'only contractor shifts');
+
+  const unsavedOnly = mkDb();
+  unsavedOnly.shiftTypes.push(backup());
+  const unsaved = generateSchedule(unsavedOnly, { startDate: '2026-06-01', endDate: '2026-06-03' });
+  assert.ok(unsaved.assignments.some((a) => a.shiftTypeId === 'backup'), 'the generated schedule holds a Backup shift');
+  assert.deepEqual(value(deleteShiftType(unsavedOnly, as(unsavedOnly, 'admin'), { id: 'backup' })), { ok: true }, 'only an unsaved generated schedule');
+}
 
 // ---- through the adapter: a refused edit leaves the data unchanged ----
 {
