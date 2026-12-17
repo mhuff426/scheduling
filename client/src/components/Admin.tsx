@@ -445,7 +445,7 @@ function Roster({ db, act }: Props) {
     <AdminSection id="roster" title="👥 Roster">
       <div className="table-scroll">
       <table className="table">
-        <thead><tr><th>Employee</th><th>Roles</th><th>Vacation days / yr</th><th title="Vacation days actually charged by schedule outcomes this year. Must-off requests are free until a schedule settles them, and charges vanish if their schedule is deleted.">Used ({yearNow})</th><th title="Usual required shifts per schedule block: where a new schedule starts. Schedules already built keep their own.">Required / block</th><th title="Usual cap on this person's shifts per schedule block: where a new schedule starts. Blank = unlimited (no cap). Schedules already built keep their own.">Max / block</th><th title="Preference standing: 1.00 is neutral. Drops when someone consistently asks for more preferred days off than the roster norm; recovers after a few normal blocks. Read-only.">Pref standing</th><th>Start date</th><th /></tr></thead>
+        <thead><tr><th>Employee</th><th>Roles</th><th>Vacation days / yr</th><th title="Vacation days actually charged by schedule outcomes this year. Must-off requests are free until a schedule settles them, and charges vanish if their schedule is deleted.">Used ({yearNow})</th><th title="Usual required shifts per schedule block: where a new schedule starts. Schedules already built keep their own.">Required / block</th><th title="Preference standing: 1.00 is neutral. Drops when someone consistently asks for more preferred days off than the roster norm; recovers after a few normal blocks. Read-only.">Pref standing</th><th>Start date</th><th /></tr></thead>
         <tbody>
           {db.users.map((u) => (
             <tr key={u.id}>
@@ -489,18 +489,6 @@ function Roster({ db, act }: Props) {
                     const v = e.target.value === '' ? null : Number(e.target.value);
                     if (v !== (u.requiredShifts ?? null))
                       act(() => api.updateUser(u.id, { requiredShifts: v, expectedVersion: versionOf('users', u.id) }));
-                  }}
-                />
-              </td>
-              <td>
-                <input
-                  className="inline-num"
-                  type="number" min="1" placeholder="—"
-                  defaultValue={u.maxShiftsOverride ?? ''}
-                  onBlur={(e) => {
-                    const v = e.target.value === '' ? null : Number(e.target.value);
-                    if (v !== (u.maxShiftsOverride ?? null))
-                      act(() => api.updateUser(u.id, { maxShiftsOverride: v, expectedVersion: versionOf('users', u.id) }));
                   }}
                 />
               </td>

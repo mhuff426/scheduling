@@ -41,8 +41,8 @@ export function parseShiftType(body: any): { error: string; fields?: undefined }
   const max = Number.isFinite(maxNum) && maxNum >= 1 ? Math.max(min, maxNum) : null;
   return {
     fields: {
-      // Standby shifts don't count toward required shifts or the shift
-      // maximum. Anything other than true means counting.
+      // Standby shifts don't count toward required shifts. Anything other
+      // than true means counting.
       standby: standby === true,
       name: name.trim(),
       startTime,

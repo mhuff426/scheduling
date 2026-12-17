@@ -17,7 +17,7 @@
 //   (reserved words); all identifiers backtick-quoted.
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import { pickColor } from '../shared/palette.js';
-import { electedVacationInYear, electedYears, keptMaximum, migrateLegacySettlement } from '../shared/settlement.js';
+import { electedVacationInYear, electedYears, migrateLegacySettlement } from '../shared/settlement.js';
 
 const TABLE_SUFFIX = 'ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_0900_ai_ci';
 
@@ -40,7 +40,6 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`vacation_days\` INT NOT NULL,
     \`color\` VARCHAR(16) NOT NULL,
     \`required_shifts\` INT NULL,
-    \`max_shifts_override\` INT NULL,
     \`max_consecutive_nights\` INT NULL,
     \`overnight_preference\` INT NULL,
     \`start_date\` CHAR(10) NULL,
@@ -188,14 +187,13 @@ export const SCHEMA_STATEMENTS: string[] = [
     \`position\` INT NOT NULL,
     UNIQUE KEY \`uq_schedules_start\` (\`start_date\`)
   ) ${TABLE_SUFFIX}`,
-  // An included person, with their required shifts and shift maximum for
-  // this schedule (ADR 0006; NULL = none).
+  // An included person, with their required shifts for this schedule
+  // (ADR 0006; NULL = none).
   `CREATE TABLE IF NOT EXISTS \`schedule_users\` (
     \`schedule_id\` VARCHAR(64) NOT NULL,
     \`user_id\` VARCHAR(64) NOT NULL,
     \`position\` INT NOT NULL,
     \`required_shifts\` INT NULL,
-    \`max_shifts\` INT NULL,
     PRIMARY KEY (\`schedule_id\`, \`user_id\`),
     FOREIGN KEY (\`schedule_id\`) REFERENCES \`schedules\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
@@ -594,47 +592,52 @@ async function migrateIncludedShiftTypes(pool: Pool): Promise<void> {
   });
 }
 
-// The schedule_users updates ([required shifts, shift maximum, schedule,
-// person]) that give each included person their current usual values
-// (users.required_shifts / max_shifts_override); a person no longer in the
-// roster gets none. Pure, so it's testable without MySQL.
-type PersonValueRow = [number | null, number | null, string, string];
+// The schedule_users updates ([required shifts, schedule, person]) that give
+// each included person their current usual required shifts
+// (users.required_shifts); a person no longer in the roster gets none. Pure,
+// so it's testable without MySQL.
+type PersonValueRow = [number | null, string, string];
 export function schedulePersonValueRows(
   scheduleUsers: { schedule_id: string; user_id: string }[],
-  users: { id: string; required_shifts: number | null; max_shifts_override: number | null }[]
+  users: { id: string; required_shifts: number | null }[]
 ): PersonValueRow[] {
   const byId = new Map(users.map((u) => [u.id, u]));
-  return scheduleUsers.map(({ schedule_id, user_id }) => {
-    const u = byId.get(user_id);
-    return [u?.required_shifts ?? null, keptMaximum(u?.max_shifts_override ?? null), schedule_id, user_id];
-  });
+  return scheduleUsers.map(({ schedule_id, user_id }) => [byId.get(user_id)?.required_shifts ?? null, schedule_id, user_id]);
 }
 
-// Per-schedule required shifts and shift maximum (#81, ADR 0006): every
-// schedule built before then freezes each included person's values as they
-// stand now, so its settlement doesn't move. Runs once, when the columns are
-// first added (they're added here, not in CREATE TABLE's existing-table skip).
+// Per-schedule required shifts (#81, ADR 0006): every schedule built before
+// then freezes each included person's required shifts as they stand now, so
+// its settlement doesn't move. Runs once, when the column is first added
+// (it's added here, not in CREATE TABLE's existing-table skip).
 async function migratePersonValues(pool: Pool): Promise<void> {
   if (await columnExists(pool, 'schedule_users', 'required_shifts')) return;
-  await pool.query('ALTER TABLE `schedule_users` ADD COLUMN `required_shifts` INT NULL, ADD COLUMN `max_shifts` INT NULL');
-  // DDL commits on its own: if the fill fails, drop the columns again so the
+  await pool.query('ALTER TABLE `schedule_users` ADD COLUMN `required_shifts` INT NULL');
+  // DDL commits on its own: if the fill fails, drop the column again so the
   // next boot retries instead of leaving everyone with no values.
   await inTransaction(pool, async (conn) => {
     const [scheduleUsers] = await conn.query('SELECT `schedule_id`, `user_id` FROM `schedule_users`');
-    const [users] = await conn.query('SELECT `id`, `required_shifts`, `max_shifts_override` FROM `users`');
+    const [users] = await conn.query('SELECT `id`, `required_shifts` FROM `users`');
     const rows = schedulePersonValueRows(
       scheduleUsers as { schedule_id: string; user_id: string }[],
-      users as { id: string; required_shifts: number | null; max_shifts_override: number | null }[]
+      users as { id: string; required_shifts: number | null }[]
     );
     for (const row of rows) {
-      await conn.query(
-        'UPDATE `schedule_users` SET `required_shifts` = ?, `max_shifts` = ? WHERE `schedule_id` = ? AND `user_id` = ?', row
-      );
+      await conn.query('UPDATE `schedule_users` SET `required_shifts` = ? WHERE `schedule_id` = ? AND `user_id` = ?', row);
     }
   }).catch(async (e) => {
-    await pool.query('ALTER TABLE `schedule_users` DROP COLUMN `required_shifts`, DROP COLUMN `max_shifts`');
+    await pool.query('ALTER TABLE `schedule_users` DROP COLUMN `required_shifts`');
     throw e;
   });
+}
+
+// The shift maximum is removed (#157, ADR 0012): drop the person's usual
+// maximum and each schedule's per-person maximum. Saved schedules aren't
+// migrated (their maximum isn't folded into required shifts). Each column is
+// dropped only while it exists, so every later boot is a no-op.
+export async function dropShiftMaximum(pool: Pool): Promise<void> {
+  for (const [table, column] of [['users', 'max_shifts_override'], ['schedule_users', 'max_shifts']]) {
+    if (await columnExists(pool, table, column)) await pool.query(`ALTER TABLE \`${table}\` DROP COLUMN \`${column}\``);
+  }
 }
 
 // The users updates ([colour, person]) that move every person, in list
@@ -755,6 +758,7 @@ export async function ensureSchema(pool: Pool): Promise<void> {
   await migrateWeightToStandby(pool);
   await migrateIncludedShiftTypes(pool);
   await migratePersonValues(pool);
+  await dropShiftMaximum(pool);
   await migratePersonPalette(pool);
   await migrateShiftTypeColors(pool);
 }

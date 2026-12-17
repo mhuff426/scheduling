@@ -313,7 +313,7 @@ const persists = (o: Outcome<unknown>) => !o.ok && o.refusal.persist === true;
     [mkUser('a', 'Ann', { vacationDays: 5, requiredShifts: 3 }), mkUser('b', 'Ben')],
     [A('a', '2099-01-15', 'day'), A('a', '2099-01-16', 'day')]
   );
-  db.schedules[0].personValues = { a: { requiredShifts: 1, shiftMaximum: null }, b: { requiredShifts: 0, shiftMaximum: null } };
+  db.schedules[0].personValues = { a: { requiredShifts: 1 }, b: { requiredShifts: 0 } };
   // 2 held against 1 owed: 1 extra day (3 owed would leave none).
   assert.ok(msg(setExtraElection(db, as(db, 'a'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 2 })).includes('Only 1 extra'));
   value(setExtraElection(db, as(db, 'a'), { scheduleId: 'sch1', vacationByYear: {}, incentive: 1 }));
@@ -478,19 +478,20 @@ const otherSchedule = (id: string, chargeDates: string[]) => ({
   assert.deepStrictEqual(db.schedules[0].extraElections!.c, { incentive: 0, vacationByYear: { 2099: 2 } });
 }
 
-// ---- max-shifts cap deliberately does NOT block a claim ----
+// ---- a claim may take someone past their required shifts: picked-up
+// shifts are extra days by design (ADR 0012) ----
 {
   const db = mkDb(
-    [mkUser('a', 'Ann'), mkUser('b', 'Ben', { maxShiftsOverride: 1 })],
+    [mkUser('a', 'Ann'), mkUser('b', 'Ben', { requiredShifts: 1 })],
     [A('a', '2099-01-15', 'day'), A('b', '2099-01-10', 'day')]
   );
-  // b's per-user maxShiftsOverride is 1 (already at the cap with their own shift)
+  // b owes 1 and already holds it
   const trade = value(createTrade(db, as(db, 'a'), {
     scheduleId: 'sch1', type: 'giveaway',
     offered: { date: '2099-01-15', shiftTypeId: 'day' },
   }));
   const r = claimGiveaway(db, as(db, 'b'), { tradeId: trade!.id });
-  assert.ok(r.ok, `cap must not block an extra pickup: ${msg(r)}`);
+  assert.ok(r.ok, `required shifts must not block an extra pickup: ${msg(r)}`);
   assert.strictEqual(owner(db, '2099-01-15', 'day'), 'b');
 }
 
@@ -922,10 +923,10 @@ const swapDb = (timeOff: TimeOff[]) => mkDb(
   assert.strictEqual(owner(db, '2099-01-07', 'day'), 'b');
 }
 
-// ---- swaps ignore the shift maximum and the consecutive-night limit ----
+// ---- swaps ignore required shifts and the consecutive-night limit ----
 {
   const db = mkDb(
-    [mkUser('a', 'Ann', { maxConsecutiveNights: 1, maxShiftsOverride: 1 }), mkUser('b', 'Ben')],
+    [mkUser('a', 'Ann', { maxConsecutiveNights: 1, requiredShifts: 1 }), mkUser('b', 'Ben')],
     [A('a', '2099-01-05', 'night'), A('a', '2099-01-20', 'day'), A('b', '2099-01-06', 'night')]
   );
   const trade = value(createTrade(db, as(db, 'a'), {

@@ -192,12 +192,12 @@ test('step 2 shows overlapping away time as chips and flags people away for the 
   await expect(modal(page).locator('.build-summary')).not.toContainText(FLAG);
 });
 
-// Step 2: each person's Required and Max for this schedule, from their usual
-// values, with a "changed" marker and reset; Run keeps them on the schedule
-// and leaves the roster alone.
-test('step 2 edits Required and Max per person; the schedule keeps them, the roster does not change', async ({ page, request }) => {
+// Step 2: each person's Required for this schedule (the only number: there
+// is no Max), from their usual value, with a "changed" marker and reset; Run
+// keeps them on the schedule and leaves the roster alone.
+test('step 2 edits Required per person; the schedule keeps them, the roster does not change', async ({ page, request }) => {
   const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
-  const users = SEED.users.map((u) => (u.id === 'u-bea' ? { ...u, requiredShifts: 5, maxShiftsOverride: 8 } : u));
+  const users = SEED.users.map((u) => (u.id === 'u-bea' ? { ...u, requiredShifts: 5 } : u));
   const res = await request.post('/api/test/reset', { data: { ...SEED, users, settings: { ...SEED.settings, cadence } } });
   expect(res.ok()).toBeTruthy();
 
@@ -205,14 +205,13 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   await button(page, 'Next').click();
 
   const required = (name: string) => modal(page).getByRole('spinbutton', { name: `Required for ${name}` });
-  const max = (name: string) => modal(page).getByRole('spinbutton', { name: `Max for ${name}` });
   const row = (name: string) => modal(page).locator('.build-person', { has: page.getByRole('checkbox', { name, exact: true }) });
 
   // Pre-filled with the usual values (blank = none); nothing marked changed.
+  // Required is each row's only field.
   await expect(required('Bea')).toHaveValue('5');
-  await expect(max('Bea')).toHaveValue('8');
   await expect(required('Cy')).toHaveValue('');
-  await expect(max('Cy')).toHaveValue('');
+  await expect(row('Bea').getByRole('spinbutton')).toHaveCount(1);
   await expect(modal(page).getByText(/changed \(usual/)).toHaveCount(0);
 
   // Changing a value marks it with the usual value; reset puts it back.
@@ -222,16 +221,14 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   await expect(required('Bea')).toHaveValue('5');
   await expect(row('Bea')).not.toContainText('changed');
 
-  // Blank Max is no maximum: clearing Bea's is a change from 8.
-  await max('Bea').fill('');
-  await expect(row('Bea')).toContainText('changed (usual: 8)');
-  await max('Cy').fill('3');
-  await expect(row('Cy')).toContainText('changed (usual: none)');
+  // Blank is none: clearing Bea's is a change from 5.
+  await required('Bea').fill('');
+  await expect(row('Bea')).toContainText('changed (usual: 5)');
 
   // Not a whole number: Next is disabled with the reason.
   await required('Cy').fill('-1');
   await expect(button(page, 'Next')).toBeDisabled();
-  await expect(modal(page).getByText('Required and Max must be whole numbers of 0 or more, or blank.')).toBeVisible();
+  await expect(modal(page).getByText('Required must be a whole number of 0 or more, or blank.')).toBeVisible();
   await required('Cy').fill('4');
   await expect(row('Cy')).toContainText('changed (usual: none)');
 
@@ -239,7 +236,6 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   // its fields are disabled.
   await check(page, 'Admin').uncheck();
   await expect(required('Admin')).toBeDisabled();
-  await expect(max('Admin')).toBeDisabled();
   await expect(row('Admin')).toHaveCSS('opacity', '0.55');
   await expect(row('Bea')).toHaveCSS('opacity', '1');
   await check(page, 'Admin').check();
@@ -249,10 +245,9 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   // The confirmation highlights the changed values.
   for (let i = 0; i < 3; i++) await button(page, 'Next').click();
   const changed = modal(page).locator('.build-summary .build-changed');
-  await expect(changed).toHaveCount(3);
-  await expect(changed.filter({ hasText: 'Bea' })).toContainText('Max none (usual: 8)');
-  await expect(changed.filter({ hasText: 'Cy' }).filter({ hasText: 'Required' })).toContainText('Required 4 (usual: none)');
-  await expect(changed.filter({ hasText: 'Cy' }).filter({ hasText: 'Max' })).toContainText('Max 3 (usual: none)');
+  await expect(changed).toHaveCount(2);
+  await expect(changed.filter({ hasText: 'Bea' })).toContainText('Required none (usual: 5)');
+  await expect(changed.filter({ hasText: 'Cy' })).toContainText('Required 4 (usual: none)');
 
   await button(page, 'Run').click();
   await expect(modal(page)).toHaveCount(0);
@@ -260,15 +255,15 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
 
   const state = await (await request.get('/api/state')).json();
   expect(state.schedules[0].personValues).toEqual({
-    'u-admin': { requiredShifts: null, shiftMaximum: null },
-    'u-bea': { requiredShifts: 5, shiftMaximum: null },
-    'u-cy': { requiredShifts: 4, shiftMaximum: 3 },
+    'u-admin': { requiredShifts: null },
+    'u-bea': { requiredShifts: null },
+    'u-cy': { requiredShifts: 4 },
   });
   // The roster's usual values are untouched.
   const bea = state.users.find((u) => u.id === 'u-bea');
-  expect([bea.requiredShifts, bea.maxShiftsOverride]).toEqual([5, 8]);
+  expect(bea.requiredShifts).toBe(5);
   const cy = state.users.find((u) => u.id === 'u-cy');
-  expect([cy.requiredShifts ?? null, cy.maxShiftsOverride ?? null]).toEqual([null, null]);
+  expect(cy.requiredShifts ?? null).toBeNull();
 });
 
 // Step 4 lists every seat of the block in a calendar; seats marked as
@@ -472,7 +467,7 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
   // Block 0 (started today) and block 1 (starts in two weeks). Block 1's
   // schedule includes Day and a since-deleted type, Admin and Bea (Cy is
-  // left out), Bea with Required 3 / Max 4 for it, and three contractor
+  // left out), Bea with Required 3 for it, and three contractor
   // shifts, two of them on one one-seat Day; it has a trade and Bea's
   // extra-day election.
   const schedule = (id: string, start: number, extra = {}) => ({
@@ -482,7 +477,7 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   const upcoming = schedule('sch-up', 14, {
     version: 3,
     shiftTypeIds: ['s-day', 's-gone'],
-    personValues: { 'u-admin': { requiredShifts: null, shiftMaximum: null }, 'u-bea': { requiredShifts: 3, shiftMaximum: 4 } },
+    personValues: { 'u-admin': { requiredShifts: null }, 'u-bea': { requiredShifts: 3 } },
     assignments: [{ userId: 'u-admin', date: plus(20), shiftTypeId: 's-day' }],
     contractorShifts: [
       { date: plus(15), shiftTypeId: 's-day', label: 'Dana' },
@@ -522,14 +517,13 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   await expect(dialog.getByRole('checkbox', { name: 'Evening · 4pm–10pm' })).not.toBeChecked();
   await next();
 
-  // Step 2: the schedule's people and its own Required/Max, marked as changed.
+  // Step 2: the schedule's people and its own Required, marked as changed.
   await expect(dialog.getByRole('checkbox', { name: 'Admin', exact: true })).toBeChecked();
   await expect(dialog.getByRole('checkbox', { name: 'Bea', exact: true })).toBeChecked();
   await expect(dialog.getByRole('checkbox', { name: 'Cy', exact: true })).not.toBeChecked();
   await expect(dialog.getByRole('spinbutton', { name: 'Required for Bea' })).toHaveValue('3');
-  await expect(dialog.getByRole('spinbutton', { name: 'Max for Bea' })).toHaveValue('4');
-  await expect(dialog.getByText('changed (usual: none)')).toHaveCount(2);
-  await dialog.getByRole('spinbutton', { name: 'Max for Bea' }).fill('5');
+  await expect(dialog.getByText('changed (usual: none)')).toHaveCount(1);
+  await dialog.getByRole('spinbutton', { name: 'Required for Bea' }).fill('5');
   await next();
   await next(); // Step 3: outside shifts.
 
@@ -563,7 +557,7 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   await expect(dialog.getByRole('checkbox', { name: 'I understand' })).not.toBeChecked();
   for (let i = 0; i < 3; i++) await dialog.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(staleNotice).toBeVisible();
-  await expect(dialog.getByRole('spinbutton', { name: 'Max for Bea' })).toHaveValue('5');
+  await expect(dialog.getByRole('spinbutton', { name: 'Required for Bea' })).toHaveValue('5');
   for (let i = 0; i < 3; i++) await next();
 
   // Reviewed: run again, and the schedule is replaced.
@@ -577,7 +571,7 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   expect(rebuilt.version).toBe(5);
   expect(rebuilt.shiftTypeIds).toEqual(['s-day']);
   expect(rebuilt.userIds).toEqual(['u-admin', 'u-bea']);
-  expect(rebuilt.personValues['u-bea']).toEqual({ requiredShifts: 3, shiftMaximum: 5 });
+  expect(rebuilt.personValues['u-bea']).toEqual({ requiredShifts: 5 });
   expect(rebuilt.contractorShifts).toEqual([
     { date: plus(15), shiftTypeId: 's-day', label: 'Dana' },
     { date: plus(16), shiftTypeId: 's-day', label: null },

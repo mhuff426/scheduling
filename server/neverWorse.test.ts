@@ -21,7 +21,7 @@ function mkDb(timeOff: TimeOff[] = []): Db {
 
 // A four-day draft for Ann and Ben, each owing `required` shifts.
 function mkDraft(assignments: Assignment[], required: number | null, extra: Partial<DraftVersion> = {}): DraftVersion {
-  const values = { requiredShifts: required, shiftMaximum: null };
+  const values = { requiredShifts: required };
   return {
     startDate: D1, endDate: D4, userIds: ['a', 'b'], shiftTypeIds: ['day'], personValues: { a: values, b: values },
     assignments, unfilled: [], contractorShifts: [], vacationCharges: [], extraElections: {}, ...extra,

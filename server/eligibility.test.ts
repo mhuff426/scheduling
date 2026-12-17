@@ -319,12 +319,14 @@ for (const [name, policy] of POLICIES) {
   }
 }
 
-// ---- the generator no longer reads a shift maximum: it is the person's
-// required shifts that stop it, never a maximum below them ----
+// ---- no policy warns about how many shifts someone holds: far above their
+// required shifts, admin reassign and trades let them take another with no
+// warning (only the generator stops at required shifts, ADR 0012) ----
 {
-  const person = mkUser({ requiredShifts: 5, maxShiftsOverride: 2 });
-  const two = [A('b', '2099-01-05', 'day'), A('b', '2099-01-06', 'day')];
-  assert.deepStrictEqual(check({ policy: GENERATOR_POLICY, person, assignments: two }), { eligible: true, warnings: [] });
+  const person = mkUser({ requiredShifts: 1 });
+  const many = ['05', '06', '07', '08'].map((d) => A('b', `2099-01-${d}`, 'day'));
+  for (const policy of [ADMIN_REASSIGN_POLICY, TRADE_POLICY])
+    assert.deepStrictEqual(check({ policy, person, assignments: many }), { eligible: true, warnings: [] });
 }
 
 // ---- when several rules break, the blocking reason is the first, in a fixed
@@ -370,10 +372,10 @@ for (const [name, policy] of POLICIES) {
 // ---- a limit set to warn makes the person eligible, listing every warning ----
 {
   const warnAll: EligibilityPolicy = {
-    affordableMustOff: 'warn', unaffordableMustOff: 'warn', consecutiveNightLimit: 'warn', shiftMaximum: 'warn', requiredShifts: 'ignore',
+    affordableMustOff: 'warn', unaffordableMustOff: 'warn', consecutiveNightLimit: 'warn', requiredShifts: 'ignore',
   };
   const r = check({
-    policy: warnAll, person: mkUser({ maxConsecutiveNights: 1, maxShiftsOverride: 1 }), shiftType: night,
+    policy: warnAll, person: mkUser({ maxConsecutiveNights: 1, requiredShifts: 1 }), shiftType: night,
     facts: mustOffOn(true), assignments: [A('b', '2099-01-09', 'night')],
   });
   assert.deepStrictEqual(r, {
@@ -381,22 +383,21 @@ for (const [name, policy] of POLICIES) {
     warnings: [
       { kind: 'must-off day', message: "2099-01-10 is one of Ben's must-off days." },
       { kind: 'consecutive-night limit', message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' },
-      { kind: 'shift maximum', message: 'Ben is already at their maximum of 1 shifts for this schedule.' },
     ],
   });
 }
 
-// ---- admin reassign past both limits gets both warnings in one answer ----
+// ---- admin reassign past the night limit, at their required shifts, gets
+// only the night-limit warning ----
 {
   const r = check({
-    policy: ADMIN_REASSIGN_POLICY, person: mkUser({ maxConsecutiveNights: 1, maxShiftsOverride: 1 }),
+    policy: ADMIN_REASSIGN_POLICY, person: mkUser({ maxConsecutiveNights: 1, requiredShifts: 1 }),
     shiftType: night, assignments: [A('b', '2099-01-09', 'night')],
   });
   assert.deepStrictEqual(r, {
     eligible: true,
     warnings: [
       { kind: 'consecutive-night limit', message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' },
-      { kind: 'shift maximum', message: 'Ben is already at their maximum of 1 shifts for this schedule.' },
     ],
   });
 }
@@ -404,18 +405,18 @@ for (const [name, policy] of POLICIES) {
 // ---- confirmation contract: a request needs confirming unless it confirmed
 // every warning it now triggers, identified by its message ----
 {
-  const max = { kind: 'shift maximum' as const, message: 'Ben is already at their maximum of 2 shifts for this schedule.' };
-  const nights = { kind: 'consecutive-night limit' as const, message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' };
+  const nights = { kind: 'consecutive-night limit' as const, message: 'Ben would exceed their 2-night limit on consecutive overnight shifts.' };
+  const mustOff = { kind: 'must-off day' as const, message: "2099-01-10 is one of Ben's must-off days." };
   assert.strictEqual(needsConfirmation([], []), false, 'no warnings, no step');
-  assert.strictEqual(needsConfirmation([max], []), true, 'confirmed nothing');
-  assert.strictEqual(needsConfirmation([max], [max.message]), false, 'confirmed');
-  assert.strictEqual(needsConfirmation([max, nights], [max.message]), true, 'a new warning appeared');
-  assert.strictEqual(needsConfirmation([max], [max.message, nights.message]), false, 'a confirmed warning went away');
-  // A new warning of a kind already confirmed (the maximum changed since) is
+  assert.strictEqual(needsConfirmation([nights], []), true, 'confirmed nothing');
+  assert.strictEqual(needsConfirmation([nights], [nights.message]), false, 'confirmed');
+  assert.strictEqual(needsConfirmation([nights, mustOff], [nights.message]), true, 'a new warning appeared');
+  assert.strictEqual(needsConfirmation([nights], [nights.message, mustOff.message]), false, 'a confirmed warning went away');
+  // A new warning of a kind already confirmed (the limit changed since) is
   // a different warning: refused again.
-  const newMax = { kind: 'shift maximum' as const, message: 'Ben is already at their maximum of 1 shifts for this schedule.' };
-  assert.strictEqual(needsConfirmation([newMax], [max.message]), true, 'a new warning of a confirmed kind');
-  assert.strictEqual(needsConfirmation([max], ['shift maximum']), true, 'a kind alone confirms nothing');
+  const newNights = { kind: 'consecutive-night limit' as const, message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' };
+  assert.strictEqual(needsConfirmation([newNights], [nights.message]), true, 'a new warning of a confirmed kind');
+  assert.strictEqual(needsConfirmation([nights], ['consecutive-night limit']), true, 'a kind alone confirms nothing');
 }
 
 // ---- the request's `confirmedWarnings` is read once into a list of messages ----
@@ -441,7 +442,7 @@ assert.deepStrictEqual(parseConfirmedWarnings(['a', 2, null, 'b']), ['a', 'b'], 
   }
   const indexed = indexedHeldShifts('b', { list, byDate, counts });
   const plain = scheduleHeldShifts(assignments, 'b', shiftTypes);
-  const person = mkUser({ maxConsecutiveNights: 2, maxShiftsOverride: 4 });
+  const person = mkUser({ maxConsecutiveNights: 2, requiredShifts: 4 });
   let compared = 0;
   for (let d = 1; d <= 12; d++) {
     const date = `2099-01-${String(d).padStart(2, '0')}`;

@@ -577,7 +577,7 @@ export function generatorFigures(
   // Required shifts are the one measure of "needs shifts": the generator works
   // to give everyone theirs, and settlement charges vacation only for a shortfall
   // that's left at the end. It is also the generator's limit: no one is given
-  // more (ADR 0012). Neither a shift maximum nor must-off days lower it.
+  // more (ADR 0012). Must-off days don't lower it.
   const required: Record<string, number> = Object.fromEntries(people.map((u) => [u.id, requiredShifts(u)]));
 
   // Holiday fairness (soft): only WORKABLE holidays are schedulable/counted,

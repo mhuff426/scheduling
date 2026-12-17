@@ -18,7 +18,7 @@ const STALE = 'This changed since the agent ran — run again';
 const OLD = {
   id: 'sch-up', version: 1, startDate: plus(14), endDate: plus(27), createdAt: '2020-01-01T00:00:00Z',
   userIds: ['u-admin', 'u-bea', 'u-cy'], shiftTypeIds: ['s-day', 's-eve'], contractorShifts: [],
-  personValues: Object.fromEntries(['u-admin', 'u-bea', 'u-cy'].map((id) => [id, { requiredShifts: null, shiftMaximum: null }])),
+  personValues: Object.fromEntries(['u-admin', 'u-bea', 'u-cy'].map((id) => [id, { requiredShifts: null }])),
   assignments: [{ userId: 'u-admin', date: plus(20), shiftTypeId: 's-day' }], unfilled: [],
 };
 const TRADE = {

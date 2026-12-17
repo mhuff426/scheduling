@@ -3,9 +3,13 @@
 // (migrateToVacationYears) writes, and the weight-to-standby mapping the
 // shift-type migration (migrateWeightToStandby) uses, without needing a database.
 import assert from 'assert';
-import { includedShiftTypeRows, legacySettlementRows, personColorRows, shiftTypeColorRows, schedulePersonValueRows, scheduleVersionFromRow, standbyFromWeight } from './schema.js';
+import {
+  dropShiftMaximum, includedShiftTypeRows, legacySettlementRows, personColorRows, shiftTypeColorRows, schedulePersonValueRows, scheduleVersionFromRow,
+  standbyFromWeight,
+} from './schema.js';
 import { extraDays, personOnSchedule, shortfall, vacationYearOf } from '../shared/settlement.js';
 import { PALETTE } from '../shared/palette.js';
+import type { Pool } from 'mysql2/promise';
 import type { PersonValues, User } from '../shared/types.js';
 
 // ---- per-day vacation years migration: no year balance changes for a New-Year-spanning schedule
@@ -76,30 +80,30 @@ import type { PersonValues, User } from '../shared/types.js';
   assert.deepStrictEqual(includedShiftTypeRows([], [], shiftTypes), [], 'no schedules');
 }
 
-// ---- per-schedule required shifts and shift maximum migration: each
-// included person gets their values as they stand at migration, so every
-// schedule settles exactly as before ----
+// ---- per-schedule required shifts migration: each included person gets
+// their required shifts as they stand at migration, so every schedule
+// settles exactly as before ----
 {
   const scheduleUsers = [
     { schedule_id: 'sch1', user_id: 'ann' }, { schedule_id: 'sch1', user_id: 'ben' },
     { schedule_id: 'sch2', user_id: 'ann' }, { schedule_id: 'sch2', user_id: 'gone' },
   ];
   const users = [
-    { id: 'ann', required_shifts: 4, max_shifts_override: 3 },
-    { id: 'ben', required_shifts: 0, max_shifts_override: null },
-    { id: 'cy', required_shifts: 9, max_shifts_override: 9 },
+    { id: 'ann', required_shifts: 4 },
+    { id: 'ben', required_shifts: 0 },
+    { id: 'cy', required_shifts: 9 },
   ];
-  // [required shifts, shift maximum, schedule, person] — UPDATE parameter order.
+  // [required shifts, schedule, person] — UPDATE parameter order.
   const rows = schedulePersonValueRows(scheduleUsers, users);
   assert.deepStrictEqual(rows, [
-    [4, 3, 'sch1', 'ann'], [0, null, 'sch1', 'ben'],
-    [4, 3, 'sch2', 'ann'], [null, null, 'sch2', 'gone'],
+    [4, 'sch1', 'ann'], [0, 'sch1', 'ben'],
+    [4, 'sch2', 'ann'], [null, 'sch2', 'gone'],
   ]);
 
   // Settles identically: a schedule with the migrated values settles each
   // person as their own (pre-migration) values did.
   const personValues: Record<string, PersonValues> = {};
-  for (const [requiredShifts, shiftMaximum, sid, uid] of rows) if (sid === 'sch1') personValues[uid] = { requiredShifts, shiftMaximum };
+  for (const [requiredShifts, sid, uid] of rows) if (sid === 'sch1') personValues[uid] = { requiredShifts };
   const shiftTypes = [{ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily' as const, dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' }];
   const schedule = {
     personValues,
@@ -107,7 +111,7 @@ import type { PersonValues, User } from '../shared/types.js';
     vacationCharges: [{ userId: 'ann', date: '2099-01-03', cause: 'shortfall' as const }],
   };
   for (const u of users.slice(0, 2)) {
-    const person: User = { id: u.id, name: u.id, roles: [], vacationDays: 10, color: '#888', requiredShifts: u.required_shifts, maxShiftsOverride: u.max_shifts_override };
+    const person: User = { id: u.id, name: u.id, roles: [], vacationDays: 10, color: '#888', requiredShifts: u.required_shifts };
     const before = { shortfall: shortfall({ shiftTypes }, schedule, person), extra: extraDays({ shiftTypes }, schedule, person) };
     const onSchedule = personOnSchedule(schedule, person);
     assert.deepStrictEqual(
@@ -117,6 +121,30 @@ import type { PersonValues, User } from '../shared/types.js';
   }
   assert.deepStrictEqual(schedulePersonValueRows([], users), [], 'no schedules');
 }
+
+// ---- the shift maximum is gone (#157): the person's usual maximum and each
+// schedule's per-person maximum are dropped from the database, and a second
+// run (every later boot) finds nothing left to drop ----
+await (async () => {
+  // A database's columns, as information_schema and ALTER TABLE see them.
+  const columns = new Set([
+    'users.required_shifts', 'users.max_shifts_override', 'users.max_consecutive_nights',
+    'schedule_users.required_shifts', 'schedule_users.max_shifts',
+  ]);
+  const pool = {
+    async query(sql: string, params: string[] = []) {
+      if (sql.includes('information_schema.COLUMNS')) return [columns.has(`${params[0]}.${params[1]}`) ? [{ 1: 1 }] : []];
+      const drop = /^ALTER TABLE `(\w+)` DROP COLUMN `(\w+)`$/.exec(sql);
+      if (!drop) throw new Error(`unexpected query: ${sql}`);
+      if (!columns.delete(`${drop[1]}.${drop[2]}`)) throw new Error(`Can't DROP '${drop[2]}'; check that column/key exists`);
+      return [{}];
+    },
+  } as unknown as Pool;
+  await dropShiftMaximum(pool);
+  assert.deepStrictEqual([...columns], ['users.required_shifts', 'users.max_consecutive_nights', 'schedule_users.required_shifts']);
+  await dropShiftMaximum(pool);
+  assert.deepStrictEqual([...columns], ['users.required_shifts', 'users.max_consecutive_nights', 'schedule_users.required_shifts'], 'idempotent');
+})();
 
 // ---- schedule versions (#86): a schedule row from before the version column
 // (or with the column's default) is at the initial version, 1; a stored

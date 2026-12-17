@@ -8,7 +8,7 @@ import { draftData, type DraftContext } from './draftMoves.js';
 import { isOvernight } from './eligibility.js';
 import { hasRequiredRole } from '../shared/roles.js';
 import { isAway, outsideShiftFactsOf } from '../shared/dayFacts.js';
-import { isCountingShiftType, shiftMaximum } from '../shared/settlement.js';
+import { isCountingShiftType } from '../shared/settlement.js';
 import { contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import { addDaysLocal } from '../shared/blocks.js';
 import type { Slot } from '../shared/types.js';
@@ -19,7 +19,7 @@ export interface AgentShiftType {
   startTime: string;
   endTime: string;
   overnight: boolean;
-  // Standby shifts don't count toward required shifts or the shift maximum.
+  // Standby shifts don't count toward required shifts.
   countsTowardRequired: boolean;
   // Run limits: how many days in a row someone should hold this shift type
   // (maxRun null: no upper limit). 1 and null: the type has no run target.
@@ -29,8 +29,7 @@ export interface AgentShiftType {
 
 export interface AgentPersonFigures {
   id: string;
-  requiredShifts: number;
-  shiftMaximum: number | null; // null: no maximum
+  requiredShifts: number; // the generator gives no one more (ADR 0012)
   maxConsecutiveNights: number | null; // their own limit, if they have one
   shiftTypes: string[]; // the shift types their roles allow
   preferenceStanding: number; // 0.5..1.25, 1 is neutral
@@ -91,11 +90,9 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
     contractorShifts: contractorShiftsOf(draft).map(({ date, shiftTypeId }) => ({ date, shiftTypeId })),
     people: f.people.map((u) => {
       const claim = (date: string) => f.claims.get(`${u.id}|${date}`);
-      const max = shiftMaximum(u);
       return {
         id: u.id,
         requiredShifts: Number(u.requiredShifts) || 0,
-        shiftMaximum: Number.isFinite(max) ? max : null,
         maxConsecutiveNights: u.maxConsecutiveNights ?? null,
         shiftTypes: shiftTypes.filter((st) => hasRequiredRole(u, st)).map((st) => st.id),
         preferenceStanding: f.standings[u.id] ?? 1,

@@ -3,7 +3,9 @@
 // offered, and dropped with a notice from a Rebuild's pre-fill or an open
 // draft when the type is retired.
 import assert from 'assert';
-import { STEPS, newDraft, outsideShiftSummary, outsideShiftsWithHeld, rebuildDraft, rebuildRequest, stepProblem, withoutRetired } from './buildDraft.js';
+import {
+  STEPS, buildRequest, changedFrom, newDraft, outsideShiftSummary, outsideShiftsWithHeld, rebuildDraft, rebuildRequest, stepProblem, withoutRetired,
+} from './buildDraft.js';
 import type { AppState, Schedule, ShiftType, User } from '../../shared/types.js';
 
 const st = (id: string, name: string, extra: Partial<ShiftType> = {}): ShiftType => ({
@@ -33,6 +35,24 @@ const schedule: Schedule = {
 {
   const db = mkDb([st('night', 'Night', { retired: true })]);
   assert.strictEqual(stepProblem('block', newDraft(db, blocks), db), 'Add a shift type first.');
+}
+
+// The People step sets only each person's required shifts (no Max): a row
+// starts from their usual value, a change from it is marked, and Run sends
+// just the required shifts.
+{
+  const db = { ...mkDb([st('day', 'Day')]), users: [{ ...user, requiredShifts: 6 }] };
+  const draft = newDraft(db, blocks);
+  assert.deepStrictEqual(draft.people.a, { included: true, required: '6' });
+  assert.strictEqual(changedFrom(db.users[0], draft.people.a), undefined, 'unchanged');
+  draft.people.a.required = '4';
+  assert.strictEqual(changedFrom(db.users[0], draft.people.a), 6, 'changed from her usual 6');
+  assert.deepStrictEqual(buildRequest(draft, db).people, [{ userId: 'a', requiredShifts: 4 }]);
+  draft.people.a.required = '-1';
+  assert.strictEqual(stepProblem('people', draft, db), 'Required must be a whole number of 0 or more, or blank.');
+  // A Rebuild starts from the schedule's own required shifts.
+  const { draft: rebuilt } = rebuildDraft(db, { ...schedule, personValues: { a: { requiredShifts: 2 } } });
+  assert.deepStrictEqual(rebuilt.people.a, { included: true, required: '2' });
 }
 
 // A Rebuild drops the retired types it included, and their contractor
@@ -94,9 +114,6 @@ assert.deepStrictEqual(STEPS.map((s) => s.title), ['Block and shift types', 'Peo
       { id: 'b', outside: 1, required: '2', short: false },
     ]
   );
-  // A Max below her Required no longer lowers what she owes (ADR 0012).
-  draft.people.a.max = '3';
-  assert.strictEqual(outsideShiftSummary(draft, db, week)[0].short, true);
   // Lowered to 4, Ann can work every shift she owes.
   draft.people.a.required = '4';
   assert.strictEqual(outsideShiftSummary(draft, db, week)[0].short, false);

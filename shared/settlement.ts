@@ -6,8 +6,8 @@
 
 import type { Assignment, ExtraElection, PersonValues, ShiftType, TimeOff, User, VacationCharge } from './types.js';
 
-// The one counting rule: a shift counts toward required shifts and the shift
-// maximum when its shift type exists and isn't standby. Shifts of a deleted
+// The one counting rule: a shift counts toward required shifts when its
+// shift type exists and isn't standby. Shifts of a deleted
 // shift type (undefined) don't count.
 export function isCountingShiftType(st: Pick<ShiftType, 'standby'> | undefined): boolean {
   return !!st && !st.standby;
@@ -25,59 +25,43 @@ export function countingShifts(
   ).length;
 }
 
-// A person's shift maximum per schedule: their maxShiftsOverride, or no
-// maximum (Infinity) when it's absent, invalid or non-positive. (0/blank
-// means "no override", not "no shifts" — exclude someone from the block for
-// that.)
-export function shiftMaximum(user: Pick<User, 'maxShiftsOverride'>): number {
-  const o = Number(user.maxShiftsOverride);
-  return Number.isFinite(o) && o > 0 ? o : Infinity;
-}
-
 // Counting shifts a person owes in one schedule: the requirement set for
-// them, never lowered to a shift maximum (ADR 0012) and never reduced by
-// must-off days — vacation charges cover that gap instead. None is 0.
+// them (ADR 0012), never reduced by must-off days — vacation charges cover
+// that gap instead. None is 0.
 export function requiredShifts(user: Pick<User, 'requiredShifts'>): number {
   return Number(user.requiredShifts) || 0;
 }
 
-type SettledPerson = Pick<User, 'id' | 'requiredShifts' | 'maxShiftsOverride'>;
+type SettledPerson = Pick<User, 'id' | 'requiredShifts'>;
 
-// A person as one schedule settles them: their required shifts and shift
-// maximum are the schedule's own copy (ADR 0006), never their usual values. A
-// person the schedule has no values for (not included) owes nothing and has
-// no maximum. Data predating per-schedule values has none at all and keeps
-// the person's own (loading fills them in, so this only covers hand-built
-// data). Every reader of required shifts or the shift maximum for a schedule
-// goes through here.
+// A person as one schedule settles them: their required shifts are the
+// schedule's own copy (ADR 0006), never their usual value. A person the
+// schedule has no values for (not included) owes nothing. Data predating
+// per-schedule values has none at all and keeps the person's own (loading
+// fills them in, so this only covers hand-built data). Every reader of
+// required shifts for a schedule goes through here.
 export function personOnSchedule<P extends SettledPerson>(
   schedule: { personValues?: Record<string, PersonValues> }, person: P
 ): P {
   const all = schedule.personValues;
   if (!all) return person;
   const v = all[person.id];
-  return { ...person, requiredShifts: v?.requiredShifts ?? null, maxShiftsOverride: v?.shiftMaximum ?? null };
+  return { ...person, requiredShifts: v?.requiredShifts ?? null };
 }
 
-// Whether a required shifts or shift maximum value is valid for a schedule:
-// a whole number of 0 or more, or none (null).
+// Whether a required shifts value is valid for a schedule: a whole number of
+// 0 or more, or none (null).
 export const isCountOrNone = (v: unknown): v is number | null =>
   v === null || (typeof v === 'number' && Number.isInteger(v) && v >= 0);
 
-// A shift maximum as a schedule keeps it: 0 is no maximum (as in the roster,
-// see shiftMaximum), so it is kept as none.
-export const keptMaximum = (max: number | null): number | null => max || null;
-
-// A person's values for a schedule from a required shifts and a shift
-// maximum as given, or null when either isn't a whole number ≥ 0 or none.
-// The one place both rules live: the Build and Rebuild commands and the
-// build modal go through it (the migration through keptMaximum).
-export function schedulePersonValues(requiredShifts: unknown, shiftMaximum: unknown): PersonValues | null {
-  if (!isCountOrNone(requiredShifts) || !isCountOrNone(shiftMaximum)) return null;
-  return { requiredShifts, shiftMaximum: keptMaximum(shiftMaximum) };
+// A person's values for a schedule from a required shifts as given, or null
+// when it isn't a whole number ≥ 0 or none. The one place the rule lives:
+// the Build and Rebuild commands and the build modal go through it.
+export function schedulePersonValues(requiredShifts: unknown): PersonValues | null {
+  return isCountOrNone(requiredShifts) ? { requiredShifts } : null;
 }
 
-// A Required or Max field as typed: none when blank, a whole number ≥ 0, or
+// A Required field as typed: none when blank, a whole number ≥ 0, or
 // undefined when it is neither.
 export function countFromText(text: string): number | null | undefined {
   const t = text.trim();
@@ -87,9 +71,9 @@ export function countFromText(text: string): number | null | undefined {
 }
 
 // The values a new schedule starts from for a person: their usual required
-// shifts and shift maximum.
-export function usualValues(person: Pick<User, 'requiredShifts' | 'maxShiftsOverride'>): PersonValues {
-  return { requiredShifts: person.requiredShifts ?? null, shiftMaximum: person.maxShiftsOverride ?? null };
+// shifts.
+export function usualValues(person: Pick<User, 'requiredShifts'>): PersonValues {
+  return { requiredShifts: person.requiredShifts ?? null };
 }
 type SettledSchedule = { assignments: Assignment[]; vacationCharges?: VacationCharge[] };
 

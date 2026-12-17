@@ -37,9 +37,9 @@ function mkDraft(assignments: Assignment[], extra: Partial<DraftVersion> = {}): 
   return {
     startDate: D1, endDate: D4, userIds: ['a', 'b', 'c'], shiftTypeIds: ['day', 'night'],
     personValues: {
-      a: { requiredShifts: 4, shiftMaximum: null },
-      b: { requiredShifts: 4, shiftMaximum: null },
-      c: { requiredShifts: 4, shiftMaximum: null },
+      a: { requiredShifts: 4 },
+      b: { requiredShifts: 4 },
+      c: { requiredShifts: 4 },
     },
     assignments, unfilled: [], contractorShifts: [], vacationCharges: [], extraElections: {},
     ...extra,
@@ -129,7 +129,7 @@ const erNights = (db: Db, dates: string[]) => {
     tweak?.(db);
     const draft = mkDraft([at(D2, seat, 'a'), at(D4, 'sb', 'c'), ...cal], {
       shiftTypeIds: ['day', 'night', 'sb'],
-      personValues: { a: { requiredShifts: 4, shiftMaximum: null }, b: { requiredShifts: 4, shiftMaximum: null }, c: { requiredShifts: required, shiftMaximum: null } },
+      personValues: { a: { requiredShifts: 4 }, b: { requiredShifts: 4 }, c: { requiredShifts: required } },
     });
     const ctx = { db, generatorDraft: draft, name: byId };
     const moves: DraftMove[] = [

@@ -2,15 +2,16 @@ import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 
 // Admin reassign under the admin reassign policy (ADR 0001): hard rules and
-// affordable must-off days block; an unaffordable must-off day, the shift
-// maximum and the consecutive-night limit are eligibility warnings the admin
-// confirms. Confirmation contract: a request that triggers warnings is refused
+// affordable must-off days block; an unaffordable must-off day and the
+// consecutive-night limit are eligibility warnings the admin confirms. Nothing
+// stops an admin giving someone more than their required shifts (ADR 0012). Confirmation contract: a request that triggers warnings is refused
 // with code `eligibility_warnings` carrying the warnings, until it is resent
 // with `confirmedWarnings` listing their messages.
 //
 // The rules themselves are unit-tested in server/schedules.test.ts; this spec
-// keeps one confirmed reassign and one declined one, through the UI, plus
-// handing an open shift to a contractor and releasing it.
+// keeps one reassign past required shifts, one confirmed reassign and one
+// declined one, through the UI, plus handing an open shift to a contractor and
+// releasing it.
 //
 // Runs against the isolated, seeded e2e database (reset before each test). The
 // default `request` fixture is auto-authenticated as the admin (u-admin).
@@ -39,10 +40,40 @@ async function reset(request, bea: Record<string, unknown> = {}, extra: Record<s
   expect(res.ok()).toBeTruthy();
 }
 
-const atMax = 'Bea is already at their maximum of 2 shifts for this schedule.';
+// Bea's must-off days on the 12th and 13th outrun her one-day balance, so the
+// open Day on the 12th is an unaffordable must-off day: a warning to confirm.
+const mustOff = "2099-01-12 is one of Bea's must-off days.";
+const unaffordable = [
+  { id: 't-12', userId: 'u-bea', date: '2099-01-12', type: 'vacation' },
+  { id: 't-13', userId: 'u-bea', date: '2099-01-13', type: 'vacation' },
+];
 
-test('admin reassigns past the shift maximum through the confirm dialog', async ({ page, request }) => {
-  await reset(request, { maxShiftsOverride: 2 });
+test('admin reassigns someone past their required shifts with no confirm dialog', async ({ page, request }) => {
+  // Bea owes 2 and already holds 2.
+  await reset(request, { requiredShifts: 2 });
+  await page.goto('/');
+  await expect(page.locator('.cal-grid')).toBeVisible();
+  // Let the first load's fetches settle: a re-render remounts the chip's select.
+  await page.waitForLoadState('networkidle');
+
+  const dialogs: string[] = [];
+  page.on('dialog', (d) => { dialogs.push(d.message()); d.accept(); });
+
+  await page.locator('.chip-open', { hasText: 'Day' }).click();
+  await page.locator('select.chip-edit').selectOption('u-bea');
+
+  await expect(page.locator('.chip', { hasText: 'Bea · Day' })).toHaveCount(2);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  expect(dialogs, 'no warning about how many shifts Bea holds').toEqual([]);
+
+  // Saved: still there after a reload.
+  await page.reload();
+  await expect(page.locator('.chip', { hasText: 'Bea · Day' })).toHaveCount(2);
+});
+
+test('admin reassigns onto an unaffordable must-off day through the confirm dialog', async ({ page, request }) => {
+  await reset(request, { vacationDays: 1 }, { timeOff: unaffordable });
   await page.goto('/');
   await expect(page.locator('.cal-grid')).toBeVisible();
   // Let the first load's fetches settle: a re-render remounts the chip's select.
@@ -56,7 +87,7 @@ test('admin reassigns past the shift maximum through the confirm dialog', async 
 
   await expect(page.locator('.chip', { hasText: 'Bea · Day' })).toHaveCount(2);
   expect(dialogs).toHaveLength(1);
-  expect(dialogs[0]).toContain(atMax);
+  expect(dialogs[0]).toContain(mustOff);
   await expect(page.locator('.banner.error')).toHaveCount(0);
 
   // Saved: still there after a reload.
@@ -66,7 +97,7 @@ test('admin reassigns past the shift maximum through the confirm dialog', async 
 });
 
 test('declining the confirm dialog leaves the schedule unchanged, with no error', async ({ page, request }) => {
-  await reset(request, { maxShiftsOverride: 2 });
+  await reset(request, { vacationDays: 1 }, { timeOff: unaffordable });
   await page.goto('/');
   await expect(page.locator('.cal-grid')).toBeVisible();
   // Let the first load's fetches settle: a re-render remounts the chip's select.
@@ -79,7 +110,7 @@ test('declining the confirm dialog leaves the schedule unchanged, with no error'
   await page.locator('select.chip-edit').selectOption('u-bea');
 
   await expect.poll(() => dialogs.length).toBe(1);
-  expect(dialogs[0]).toContain(atMax);
+  expect(dialogs[0]).toContain(mustOff);
   await expect(page.locator('.banner.error')).toHaveCount(0);
   await expect(page.locator('.chip-open', { hasText: 'Day' })).toHaveCount(1);
   await expect(page.locator('.chip', { hasText: 'Bea · Day' })).toHaveCount(1);

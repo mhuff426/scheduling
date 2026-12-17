@@ -500,15 +500,15 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   assert.ok(r.unfilled.length >= 28 - 22, 'at least the seats beyond everyone\'s required shifts are open');
 }
 
-// ---- required shifts are never lowered to a shift maximum: the generator
-// gives the whole requirement and nothing is charged
+// ---- required shifts are the whole requirement: the generator gives all of
+// it and nothing is charged
 {
   const db = mkDb(
-    [mkUser('a', 'A', { requiredShifts: 5, maxShiftsOverride: 2 }), mkUser('b', 'B', { requiredShifts: 5, maxShiftsOverride: 2 })],
+    [mkUser('a', 'A', { requiredShifts: 5 }), mkUser('b', 'B', { requiredShifts: 5 })],
     [day]
   );
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.deepStrictEqual(r.counts, { a: 5, b: 5 }, 'a shift maximum no longer stops the generator');
+  assert.deepStrictEqual(r.counts, { a: 5, b: 5 }, 'each gets all 5');
   assert.strictEqual(r.unfilled.length, 0);
   assert.deepStrictEqual(chargedBy(r), {});
 }
@@ -912,15 +912,15 @@ assert.strictEqual(recoveryNeed(9), 2);
   );
 }
 
-// ---- (2) a shift maximum no longer caps anyone (ADR 0012)
+// ---- (2) uneven required shifts are each met exactly (ADR 0012)
 {
-  // 10 day-slots. A still has a maximum of 2 on record but owes 6; B owes 4.
+  // 10 day-slots. A owes 6; B owes 4.
   const db = mkDb(
-    [mkUser('a', 'A', { requiredShifts: 6, maxShiftsOverride: 2 }), mkUser('b', 'B', { requiredShifts: 4 })],
+    [mkUser('a', 'A', { requiredShifts: 6 }), mkUser('b', 'B', { requiredShifts: 4 })],
     [day]
   );
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.deepStrictEqual(r.counts, { a: 6, b: 4 }, 'A gets all 6 required shifts despite the maximum of 2');
+  assert.deepStrictEqual(r.counts, { a: 6, b: 4 }, 'A gets all 6 required shifts, B all 4');
   assert.strictEqual(r.unfilled.length, 0, 'all 10 slots fill');
 }
 
@@ -941,10 +941,10 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.strictEqual(chargedBy(r)['b'], undefined, 'no vacation charged to a user with no required floor');
 }
 
-// ---- (4) required shifts above a shift maximum aren't lowered to it: a
-// shortfall against them warns in full
+// ---- (4) required shifts above the block's seats: a shortfall against them
+// warns in full
 {
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: 12, maxShiftsOverride: 3 })], [day]);
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 12 })], [day]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
   assert.strictEqual(r.counts['a'], 10, `A works every day, got ${r.counts['a']}`);
   assert.ok(
@@ -967,12 +967,11 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'charged shortfall does not also warn');
 }
 
-// ---- (5b) a vacation charge follows the full required shifts, not a maximum
+// ---- (5b) a vacation charge follows the full required shifts
 {
-  // A requires 5 and still has a maximum of 3 on record; files 3 must-offs
-  // over a 7-day block. Works the 4 other days; the 1 shift short of 5 is
-  // charged.
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: 5, maxShiftsOverride: 3, vacationDays: 10 })], [day], [
+  // A requires 5 and files 3 must-offs over a 7-day block. Works the 4 other
+  // days; the 1 shift short of 5 is charged.
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 5, vacationDays: 10 })], [day], [
     { id: 'm1', userId: 'a', date: '2026-06-02', type: 'vacation' },
     { id: 'm2', userId: 'a', date: '2026-06-03', type: 'vacation' },
     { id: 'm3', userId: 'a', date: '2026-06-05', type: 'vacation' },

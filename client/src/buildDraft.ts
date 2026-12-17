@@ -5,7 +5,7 @@
 
 import type { Block } from '../../shared/blocks.js';
 import { schedulableDays } from '../../shared/dayFacts.js';
-import { countFromText, keptMaximum, requiredShifts, schedulePersonValues, usualValues } from '../../shared/settlement.js';
+import { countFromText, requiredShifts, schedulePersonValues, usualValues } from '../../shared/settlement.js';
 import { retiredAmong, retiredLeftOut, shiftTypesInUse } from '../../shared/shiftTypeLifecycle.js';
 import { contractorSeats, contractorShiftsOf, scheduleSlots, withoutContractorShifts } from '../../shared/slots.js';
 import type {
@@ -13,16 +13,12 @@ import type {
 } from '../../shared/types.js';
 
 // One person's row in step 2: whether they're included, and their Required
-// and Max for this schedule as typed ('' = none), starting from their usual
-// values (the roster's).
+// for this schedule as typed ('' = none), starting from their usual value
+// (the roster's).
 export interface PersonDraft {
   included: boolean;
   required: string;
-  max: string;
 }
-
-export type ValueField = 'required' | 'max';
-const FIELD_KEY: Record<ValueField, keyof PersonValues> = { required: 'requiredShifts', max: 'shiftMaximum' };
 
 const asText = (n: number | null) => (n === null ? '' : String(n));
 
@@ -30,21 +26,19 @@ const asText = (n: number | null) => (n === null ? '' : String(n));
 // when it is neither (the shared rule, as the server checks it).
 export const parseValue = countFromText;
 
-// A person's row as a new build starts it: included, with their usual values.
+// A person's row as a new build starts it: included, with their usual value.
 export function personDraft(user: User, values: PersonValues = usualValues(user)): PersonDraft {
-  return { included: true, required: asText(values.requiredShifts), max: asText(values.shiftMaximum) };
+  return { included: true, required: asText(values.requiredShifts) };
 }
 
-// The person's usual value for `field` when the row's value differs from it
-// (a Max of 0 is no maximum, the same as blank), else undefined.
-export function changedFrom(user: User, row: PersonDraft, field: ValueField): number | null | undefined {
-  const usual = usualValues(user)[FIELD_KEY[field]];
-  const norm = (v: number | null | undefined) => (field === 'max' && v !== undefined ? keptMaximum(v) : v);
-  const typed = parseValue(row[field]);
-  return norm(typed) === norm(usual) ? undefined : usual;
+// The person's usual required shifts when the row's Required differs from
+// it, else undefined.
+export function changedFrom(user: User, row: PersonDraft): number | null | undefined {
+  const usual = usualValues(user).requiredShifts;
+  return parseValue(row.required) === usual ? undefined : usual;
 }
 
-export const usualText = (user: User, field: ValueField) => asText(usualValues(user)[FIELD_KEY[field]]);
+export const usualText = (user: User) => asText(usualValues(user).requiredShifts);
 
 // One contractor shift marked in step 3; `label` is the name field as typed
 // (blank shows "Contractor").
@@ -106,7 +100,7 @@ export const draftBlock = (draft: BuildDraft, blocks: Block[]): DateRange | unde
 const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`;
 
 // A Rebuild's draft, pre-filled from the schedule: its included shift types,
-// people with the schedule's own Required/Max, and contractor shifts, on its
+// people with the schedule's own Required, and contractor shifts, on its
 // fixed block. Shift types and people added since it was built start
 // unchecked. Dropped, each with a notice: shift types since retired or
 // deleted, people since removed, and contractor shifts that no longer fit (on
@@ -232,7 +226,7 @@ export interface OutsideShiftLine {
   user: User;
   outsideShifts: number; // their outside shifts in the block, whoever recorded them
   required: string; // Required as typed on the People step (read-only here)
-  owed: number; // the shifts they owe: Required, lowered to their Max
+  owed: number; // the shifts they owe: Required
   // Days in the block with a seat of the included shift types left after
   // contractor shifts, less away, must-off and outside-shift days.
   schedulableDays: number;
@@ -284,8 +278,8 @@ export function stepProblem(step: StepId, draft: BuildDraft, db: Pick<AppState, 
     const ids = includedUserIds(draft);
     if (ids.length === 0) return 'Check at least one person.';
     const bad = (t: string) => parseValue(t) === undefined;
-    if (ids.some((id) => bad(draft.people[id].required) || bad(draft.people[id].max)))
-      return 'Required and Max must be whole numbers of 0 or more, or blank.';
+    if (ids.some((id) => bad(draft.people[id].required)))
+      return 'Required must be a whole number of 0 or more, or blank.';
   }
   return null;
 }
@@ -308,8 +302,7 @@ export function buildRequest(draft: BuildDraft, db: Pick<AppState, 'shiftTypes' 
     people: db.users.filter((u) => draft.people[u.id]?.included).map((u) => ({
       userId: u.id,
       // Valid once the people step passes; the server refuses anything else.
-      ...(schedulePersonValues(parseValue(draft.people[u.id].required), parseValue(draft.people[u.id].max))
-        ?? { requiredShifts: null, shiftMaximum: null }),
+      ...(schedulePersonValues(parseValue(draft.people[u.id].required)) ?? { requiredShifts: null }),
     })),
     contractorShifts: [...draft.contractorShifts]
       .sort((a, b) => a.date.localeCompare(b.date))

@@ -48,8 +48,8 @@ interface BuildChoices {
 /**
  * Checks the choices for a schedule over `range`: at least one shift type and
  * one person, all existing (each listed at least once) and no shift type
- * retired; each person's required shifts and shift maximum given, each a
- * whole number ≥ 0 or none (null); and the contractor shifts (see
+ * retired; each person's required shifts given, a whole number ≥ 0 or
+ * none (null); and the contractor shifts (see
  * parseContractorShifts). Returns them, or the refusal.
  */
 function parseBuildChoices(
@@ -69,16 +69,16 @@ function parseBuildChoices(
     !!p && typeof p === 'object' && db.users.some((u) => u.id === (p as BuildPerson).userId);
   if (!people.every(isPerson)) return refuse('invalid', 'A person in this schedule no longer exists.');
   const userIds = [...new Set(people.map((p) => p.userId))];
-  // Each person's required shifts and shift maximum for this schedule: both
-  // always given (none is null), so a stale client can't quietly fall back to
-  // the roster's. A listed-twice person keeps the first.
-  if (!people.every((p) => p.requiredShifts !== undefined && p.shiftMaximum !== undefined))
-    return refuse('invalid', "Give each person's required shifts and shift maximum for this schedule (null for none).");
+  // Each person's required shifts for this schedule: always given (none is
+  // null), so a stale client can't quietly fall back to the roster's. A
+  // listed-twice person keeps the first.
+  if (!people.every((p) => p.requiredShifts !== undefined))
+    return refuse('invalid', "Give each person's required shifts for this schedule (null for none).");
   const personValues: Record<string, PersonValues> = {};
   for (const p of people) {
     if (personValues[p.userId]) continue;
-    const values = schedulePersonValues(p.requiredShifts, p.shiftMaximum);
-    if (!values) return refuse('invalid', 'Required shifts and shift maximum must be whole numbers of 0 or more, or blank.');
+    const values = schedulePersonValues(p.requiredShifts);
+    if (!values) return refuse('invalid', 'Required shifts must be whole numbers of 0 or more, or blank.');
     personValues[p.userId] = values;
   }
   const contractorShifts = parseContractorShifts(db, { ...range, shiftTypeIds }, input.contractorShifts);
@@ -369,9 +369,9 @@ export interface ReassignInput {
  * Manual seat editing: moves one seat of a shift from its holder (a person, a
  * contractor or open) to another. Moving it to a person is checked with the
  * admin reassign policy (ADR 0001): hard rules and affordable must-off days
- * block; an unaffordable must-off day, the shift maximum and the
- * consecutive-night limit warn the admin, who confirms. A contractor shift
- * takes an optional name. Every move re-settles the whole schedule (ADR 0004)
+ * block; an unaffordable must-off day and the consecutive-night limit warn
+ * the admin, who confirms (nothing limits shifts above required shifts). A
+ * contractor shift takes an optional name. Every move re-settles the whole schedule (ADR 0004)
  * and then re-summarizes its counts and warnings; a move that would overdraw
  * anyone's vacation year warns the admin first, whoever takes the seat.
  */

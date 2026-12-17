@@ -95,67 +95,63 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
   assert.strictEqual(build(db, { shiftTypeIds: ['day', 'gone'] }), 'invalid: A shift type in this schedule no longer exists.');
   for (const people of [undefined, [], 'a'])
     assert.strictEqual(build(db, { people }), 'invalid: Include at least one person in the block.', `people ${people}`);
-  assert.strictEqual(build(db, { people: [usual(db, 'a'), { userId: 'ghost', requiredShifts: null, shiftMaximum: null }] }), 'invalid: A person in this schedule no longer exists.');
+  assert.strictEqual(build(db, { people: [usual(db, 'a'), { userId: 'ghost', requiredShifts: null }] }), 'invalid: A person in this schedule no longer exists.');
   assert.strictEqual(build(db, { people: [usual(db, 'a'), 'b'] }), 'invalid: A person in this schedule no longer exists.');
   assert.deepStrictEqual(db.schedules, [], 'nothing built');
 }
 
-// ---- build: refuses a required shifts or shift maximum that isn't a whole number ≥ 0 (or none) ----
+// ---- build: refuses a required shifts that isn't a whole number ≥ 0 (or none) ----
 {
   const db = mkDb();
-  const bad = 'invalid: Required shifts and shift maximum must be whole numbers of 0 or more, or blank.';
+  const bad = 'invalid: Required shifts must be whole numbers of 0 or more, or blank.';
   for (const v of [-1, 1.5, 'x', '2', true, {}]) {
     assert.strictEqual(
-      refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people: [{ userId: 'a', requiredShifts: v, shiftMaximum: null }] }))),
+      refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people: [{ userId: 'a', requiredShifts: v }] }))),
       bad, `required ${JSON.stringify(v)}`
-    );
-    assert.strictEqual(
-      refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people: [{ userId: 'a', requiredShifts: null, shiftMaximum: v }] }))),
-      bad, `max ${JSON.stringify(v)}`
     );
   }
   assert.deepStrictEqual(db.schedules, [], 'nothing built');
   for (const v of [0, 3, null])
     assert.strictEqual(
-      refusalOf(buildSchedule(structuredClone(db), as(db, 'admin'), fullBuild(db, { people: [{ userId: 'a', requiredShifts: v, shiftMaximum: v }] }))),
+      refusalOf(buildSchedule(structuredClone(db), as(db, 'admin'), fullBuild(db, { people: [{ userId: 'a', requiredShifts: v }] }))),
       'ok', `value ${v}`
     );
 }
 
-// ---- build: refuses a person sent without a required shifts or shift
-// maximum (none is null, never left out) ----
+// ---- build: refuses a person sent without required shifts (none is null,
+// never left out) ----
 {
   const db = mkDb();
-  const missing = "invalid: Give each person's required shifts and shift maximum for this schedule (null for none).";
-  for (const person of [{ userId: 'a' }, { userId: 'a', requiredShifts: 2 }, { userId: 'a', shiftMaximum: null }])
+  const missing = "invalid: Give each person's required shifts for this schedule (null for none).";
+  for (const person of [{ userId: 'a' }])
     assert.strictEqual(refusalOf(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people: [person] }))),
       missing, JSON.stringify(person));
   assert.deepStrictEqual(db.schedules, [], 'nothing built');
 }
 
-// ---- build: the schedule keeps each included person's required shifts and
-// shift maximum ----
+// ---- build: the schedule keeps each included person's required shifts, and
+// nothing else: a maximum sent by a stale client is not kept ----
 {
-  const db = mkDb({ users: [admin, mkUser('a', 'Ann', { requiredShifts: 4, maxShiftsOverride: 6 }), mkUser('b', 'Ben', { requiredShifts: 2 })] });
+  const db = mkDb({ users: [admin, mkUser('a', 'Ann', { requiredShifts: 4 }), mkUser('b', 'Ben', { requiredShifts: 2 })] });
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
-    people: [{ userId: 'a', requiredShifts: 1, shiftMaximum: null }, usual(db, 'b')],
+    people: [{ userId: 'a', requiredShifts: 1, shiftMaximum: 6 }, usual(db, 'b')],
   })));
   assert.deepStrictEqual(schedule.personValues, {
-    a: { requiredShifts: 1, shiftMaximum: null },
-    b: { requiredShifts: 2, shiftMaximum: null },
+    a: { requiredShifts: 1 },
+    b: { requiredShifts: 2 },
   });
-  assert.strictEqual(db.users[1].requiredShifts, 4, "Ann's usual values are left alone");
-  assert.strictEqual(db.users[1].maxShiftsOverride, 6);
+  assert.strictEqual(db.users[1].requiredShifts, 4, "Ann's usual required shifts are left alone");
 }
 
-// ---- build: a shift maximum of 0 means no maximum, as in the roster ----
+// ---- build: the generator gives each person their required shifts, and no
+// more: the seats left over are open shifts ----
 {
   const db = mkDb();
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
-    people: [{ userId: 'a', requiredShifts: 14, shiftMaximum: 0 }],
+    people: [{ userId: 'a', requiredShifts: 9 }],
   })));
-  assert.deepStrictEqual(schedule.personValues, { a: { requiredShifts: 14, shiftMaximum: null } });
-  assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'a').length, 14, 'Ann works every Day');
+  assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'a').length, 9, 'Ann gets her 9');
+  assert.strictEqual(schedule.unfilled.length, 5, 'the other Days are open shifts');
 }
 
 // ---- build: the generator uses the schedule's values, not the person's usual ones ----
@@ -164,7 +160,7 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
 {
   const db = mkDb({ users: [admin, mkUser('a', 'Ann', { requiredShifts: 14 }), mkUser('b', 'Ben')] });
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
-    people: [{ userId: 'a', requiredShifts: 4, shiftMaximum: null }, { userId: 'b', requiredShifts: 10, shiftMaximum: null }],
+    people: [{ userId: 'a', requiredShifts: 4 }, { userId: 'b', requiredShifts: 10 }],
   })));
   const held = (uid: string) => schedule.assignments.filter((x) => x.userId === uid).length;
   assert.strictEqual(held('a'), 4, 'Ann stops at this schedule\'s requirement');
@@ -421,8 +417,7 @@ const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ 
 const dayShift = { date: '2099-01-12', shiftTypeId: 'day' };
 const nightShift = { date: '2099-01-10', shiftTypeId: 'night' };
 
-// Bea's `maxShiftsOverride` is the schedule's shift maximum for her (her
-// usual value when it was built).
+// Bea's usual values are the schedule's for her (as when it was built).
 function reassignDb(bea: Record<string, unknown> = {}, extra: Partial<Db> = {}): Db {
   const users = [admin, mkUser('bea', 'Bea', bea), mkUser('cy', 'Cy')];
   const schedule: Schedule = {
@@ -457,26 +452,24 @@ const reassign = (db: Db, input: Partial<ReassignInput>, uid = 'admin') =>
 }
 
 const warningsOf = (o: Outcome<unknown>) => (o.ok ? undefined : o.refusal.warnings);
-const atMax = 'Bea is already at their maximum of 2 shifts for this schedule.';
 const pastNights = 'Bea would exceed their 1-night limit on consecutive overnight shifts.';
 const mustOffMsg = "2099-01-12 is one of Bea's must-off days.";
 const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type: 'vacation' as const });
 
-// The shift maximum warns, and the reassign goes through once confirmed.
+// An admin may take someone past their required shifts, with nothing to
+// confirm: only the generator stops at them (ADR 0012). Bea owes 2 and holds 2.
 {
-  const db = reassignDb({ maxShiftsOverride: 2 });
-  const refused = reassign(db, {});
-  assert.strictEqual(refusalOf(refused), `unconfirmed: ${atMax}`);
-  assert.deepStrictEqual(warningsOf(refused), [{ kind: 'shift maximum', message: atMax }]);
-  const schedule = value(reassign(db, { confirmedWarnings: [atMax] }));
+  const db = reassignDb({ requiredShifts: 2 });
+  const schedule = value(reassign(db, {}));
   assert.ok(schedule.assignments.some((x) => x.userId === 'bea' && x.date === '2099-01-12'));
+  assert.strictEqual(schedule.counts!.bea, 3, 'one above her required shifts');
 }
 
 // An outside shift is a hard rule: the reassign is refused outright, with no
 // warning to confirm past, even alongside a confirmed limit. Bea works an ER
 // night on the 11th (to 07:00 on the 12th) and an ER evening on the 10th.
 {
-  const db = reassignDb({ maxShiftsOverride: 2 }, {
+  const db = reassignDb({ maxConsecutiveNights: 1 }, {
     outsideShiftTypes: [
       { id: 'ost-night', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] },
       { id: 'ost-eve', name: 'ER Evening', startTime: '15:00', endTime: '20:00', allowedRoles: [] },
@@ -488,7 +481,7 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   });
   const rest = 'Bea would have less than 8 hours of rest around that shift.';
   const sameDay = 'Bea already works a shift that day.';
-  for (const confirmedWarnings of [[], [atMax, rest, sameDay]]) {
+  for (const confirmedWarnings of [[], [pastNights, rest, sameDay]]) {
     const r = reassign(db, { confirmedWarnings });
     assert.strictEqual(refusalOf(r), `invalid: ${rest}`);
     assert.strictEqual(warningsOf(r), undefined, 'nothing to confirm');
@@ -497,37 +490,24 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   assert.ok(!db.schedules[0].assignments.some((x) => x.date === '2099-01-10' || x.date === '2099-01-12'), 'nothing reassigned');
 }
 
-// The shift maximum is the schedule's, not Bea's usual one.
-{
-  const usualOnly = reassignDb({ maxShiftsOverride: 2 });
-  usualOnly.schedules[0].personValues = { bea: { requiredShifts: null, shiftMaximum: null } };
-  value(reassign(usualOnly, {}));
-  const scheduleOnly = reassignDb();
-  scheduleOnly.schedules[0].personValues = { bea: { requiredShifts: null, shiftMaximum: 2 } };
-  assert.strictEqual(refusalOf(reassign(scheduleOnly, {})), `unconfirmed: ${atMax}`);
-}
-
 // ---- changing someone's usual values after a build leaves that schedule's
 // settlement unchanged when it is next re-settled ----
 {
   const db = mkDb({ users: [admin, mkUser('a', 'Ann', { requiredShifts: 5 }), mkUser('b', 'Ben')] });
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
-    people: [{ userId: 'a', requiredShifts: 5, shiftMaximum: 5 }, { userId: 'b', requiredShifts: 9, shiftMaximum: null }],
+    people: [{ userId: 'a', requiredShifts: 5 }, { userId: 'b', requiredShifts: 9 }],
   })));
   const ann = db.users[1];
   ann.requiredShifts = 14;
-  ann.maxShiftsOverride = 1;
   // Hand one of Ben's shifts to Ann, then back: a re-settle each time.
   const bens = schedule.assignments.find((x) => x.userId === 'b')!;
   const move = (from: string, to: string) => reassignShift(db, as(db, 'admin'), {
     id: schedule.id, date: bens.date, shiftTypeId: 'day', from: person(from), to: person(to),
   });
-  const atFive = 'Ann is already at their maximum of 5 shifts for this schedule.';
-  assert.strictEqual(refusalOf(move('b', 'a')), `unconfirmed: ${atFive}`, "the schedule's maximum, not her new usual 1");
-  value(reassignShift(db, as(db, 'admin'), { id: schedule.id, date: bens.date, shiftTypeId: 'day', from: person('b'), to: person('a'), confirmedWarnings: [atFive] }));
+  value(move('b', 'a'));
   value(move('a', 'b'));
   assert.ok(!schedule.warnings!.some((w) => w.startsWith('Ann has')), 'still owes 5, not her new usual 14');
-  assert.deepStrictEqual(schedule.personValues!.a, { requiredShifts: 5, shiftMaximum: 5 });
+  assert.deepStrictEqual(schedule.personValues!.a, { requiredShifts: 5 });
 }
 
 // The consecutive-night limit warns, and goes through once confirmed.
@@ -537,32 +517,29 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   value(reassign(db, { ...nightShift, confirmedWarnings: [pastNights] }));
 }
 
-// Past both limits lists both; confirming only one is refused with both again.
+// Past the night limit and above her required shifts, only the night limit
+// warns.
 {
-  const db = reassignDb({ maxConsecutiveNights: 1, maxShiftsOverride: 2 });
-  const both = [
-    { kind: 'consecutive-night limit', message: pastNights },
-    { kind: 'shift maximum', message: atMax },
-  ];
-  assert.deepStrictEqual(warningsOf(reassign(db, nightShift)), both);
-  assert.deepStrictEqual(warningsOf(reassign(db, { ...nightShift, confirmedWarnings: [atMax] })), both);
-  value(reassign(db, { ...nightShift, confirmedWarnings: [pastNights, atMax] }));
+  const db = reassignDb({ maxConsecutiveNights: 1, requiredShifts: 1 });
+  const nights = [{ kind: 'consecutive-night limit', message: pastNights }];
+  assert.deepStrictEqual(warningsOf(reassign(db, nightShift)), nights);
+  value(reassign(db, { ...nightShift, confirmedWarnings: [pastNights] }));
 }
 
 // Confirming a warning of the same kind but a different message doesn't count.
 {
-  const db = reassignDb({ maxShiftsOverride: 2 });
-  const stale = 'Bea is already at their maximum of 3 shifts for this schedule.';
-  const refused = reassign(db, { confirmedWarnings: ['shift maximum', stale] });
-  assert.deepStrictEqual(warningsOf(refused), [{ kind: 'shift maximum', message: atMax }]);
+  const db = reassignDb({ maxConsecutiveNights: 1 });
+  const stale = 'Bea would exceed their 2-night limit on consecutive overnight shifts.';
+  const refused = reassign(db, { ...nightShift, confirmedWarnings: ['consecutive-night limit', stale] });
+  assert.deepStrictEqual(warningsOf(refused), [{ kind: 'consecutive-night limit', message: pastNights }]);
 }
 
 // A hard rule blocks even with the warnings confirmed.
 {
-  const db = reassignDb({ maxShiftsOverride: 2 }, {
-    awayTime: [{ id: 'aw1', userId: 'bea', start: '2099-01-12', end: '2099-01-12' }] as Db['awayTime'],
+  const db = reassignDb({ maxConsecutiveNights: 1 }, {
+    awayTime: [{ id: 'aw1', userId: 'bea', start: '2099-01-10', end: '2099-01-10' }] as Db['awayTime'],
   });
-  assert.strictEqual(refusalOf(reassign(db, { confirmedWarnings: [atMax] })), 'invalid: Bea is on away time that day.');
+  assert.strictEqual(refusalOf(reassign(db, { ...nightShift, confirmedWarnings: [pastNights] })), 'invalid: Bea is on away time that day.');
 }
 
 // One shift a day blocks.
@@ -694,7 +671,7 @@ for (const to of [person('cy'), OPEN, contractor('Dana')]) {
 {
   const db = reassignDb({}, { timeOff: [{ ...vacation('t1', '2099-01-14'), userId: 'cy' }] });
   db.users.find((u) => u.id === 'cy')!.requiredShifts = 1;
-  db.schedules[0].personValues!.cy = { requiredShifts: 1, shiftMaximum: null };
+  db.schedules[0].personValues!.cy = { requiredShifts: 1 };
   db.schedules[0].vacationCharges = [shortfallOn('2099-01-20')]; // Bea isn't short
   const schedule = value(reassign(db, { ...nightShift, to: contractor('Dana') }));
   assert.deepStrictEqual(schedule.vacationCharges, [shortfallOn('2099-01-14', 'cy')]);
@@ -722,7 +699,7 @@ for (const to of [person('cy'), OPEN, contractor('Dana')]) {
 // the giveaway order: incentive days first, then vacation.
 {
   const db = reassignDb({ requiredShifts: 0 });
-  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  db.schedules[0].personValues!.bea = { requiredShifts: 0 };
   db.schedules[0].extraElections = { bea: { incentive: 1, vacationByYear: { 2099: 1 } } };
   let schedule = value(reassign(db, { date: '2099-01-05', from: person('bea'), to: person('cy') }));
   assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 1 } });
@@ -736,7 +713,7 @@ for (const to of [person('cy'), OPEN, contractor('Dana')]) {
 // schedule.
 function electedDb(spent: number): Db {
   const db = reassignDb({ requiredShifts: 0, vacationDays: 0 });
-  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  db.schedules[0].personValues!.bea = { requiredShifts: 0 };
   db.schedules[0].extraElections = { bea: { incentive: 0, vacationByYear: { 2099: 2 } } };
   db.schedules.unshift({
     id: 'sch0', startDate: '2099-03-01', endDate: '2099-03-31', createdAt: '2099-01-01T00:00:00Z', version: 1, userIds: ['bea'],
@@ -776,7 +753,7 @@ for (const to of [person('cy'), OPEN, contractor('Dana')]) {
 // differ from a fresh settle keeps them until its next reassign.
 {
   const db = reassignDb({ requiredShifts: 0 });
-  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  db.schedules[0].personValues!.bea = { requiredShifts: 0 };
   const stale = {
     vacationCharges: [shortfallOn('2099-01-20')], // Bea isn't short
     extraElections: { bea: { incentive: 5, vacationByYear: { 2099: 3 } } }, // more than her 2 extra days
@@ -788,6 +765,19 @@ for (const to of [person('cy'), OPEN, contractor('Dana')]) {
   const schedule = value(reassign(loaded, { ...nightShift, to: contractor() }));
   assert.deepStrictEqual(schedule.vacationCharges, []);
   assert.deepStrictEqual(schedule.extraElections!.bea, { incentive: 0, vacationByYear: { 2099: 2 } });
+}
+
+// ---- data saved while there was a shift maximum loads without one: the
+// person's usual maximum and the schedule's per-person maximum are dropped,
+// and required shifts are left as they were (not lowered to the maximum) ----
+{
+  const db = reassignDb({ requiredShifts: 6 });
+  Object.assign(db.users[1], { maxShiftsOverride: 2 });
+  db.schedules[0].personValues = { bea: { requiredShifts: 6, shiftMaximum: 2 } as never };
+  const loaded = normalizeDb(structuredClone(db));
+  assert.ok(!('maxShiftsOverride' in loaded.users[1]), 'no usual maximum');
+  assert.strictEqual(loaded.users[1].requiredShifts, 6);
+  assert.deepStrictEqual(loaded.schedules[0].personValues, { bea: { requiredShifts: 6 } });
 }
 
 // ---- reassign: people whose settlement changed are told ----
@@ -818,7 +808,7 @@ const settlementNote = (changes: string) =>
 {
   const db = reassignDb({}, { timeOff: [{ ...vacation('t1', '2099-01-14'), userId: 'cy' }] });
   db.users.find((u) => u.id === 'cy')!.requiredShifts = 1;
-  db.schedules[0].personValues!.cy = { requiredShifts: 1, shiftMaximum: null };
+  db.schedules[0].personValues!.cy = { requiredShifts: 1 };
   db.schedules[0].vacationCharges = [shortfallOn('2099-01-20'), shortfallOn('2099-01-25')]; // Bea isn't short
   value(reassign(db, { ...nightShift, to: contractor('Dana') }));
   assert.deepStrictEqual(notesFor(db, 'bea').map((n) => n.message),
@@ -830,7 +820,7 @@ const settlementNote = (changes: string) =>
 // A trimmed election shows before and after, in words.
 {
   const db = reassignDb({ requiredShifts: 0 });
-  db.schedules[0].personValues!.bea = { requiredShifts: 0, shiftMaximum: null };
+  db.schedules[0].personValues!.bea = { requiredShifts: 0 };
   db.schedules[0].extraElections = { bea: { incentive: 1, vacationByYear: { 2099: 1 } } };
   value(reassign(db, { date: '2099-01-05', from: person('bea'), to: person('cy') }));
   value(reassign(db, { ...{ date: '2099-01-09', shiftTypeId: 'night' }, from: person('bea'), to: OPEN }));
@@ -855,7 +845,7 @@ const settlementNote = (changes: string) =>
 {
   const db = reassignDb({}, { timeOff: [{ ...vacation('t1', '2099-01-14'), userId: 'admin' }] });
   db.users[0] = { ...admin, requiredShifts: 1 };
-  db.schedules[0].personValues!.admin = { requiredShifts: 1, shiftMaximum: null };
+  db.schedules[0].personValues!.admin = { requiredShifts: 1 };
   db.schedules[0].assignments.push(A('admin', '2099-01-20', 'day'));
   const schedule = value(reassign(db, { date: '2099-01-20', from: person('admin'), to: OPEN }));
   assert.deepStrictEqual(chargesOf(schedule, 'admin'), [shortfallOn('2099-01-14', 'admin')]);
@@ -923,11 +913,13 @@ const openWarningOn = (s: Schedule, date: string) => s.warnings!.some((w) => w.s
   assert.deepStrictEqual(seatsOn(schedule, '2099-01-15', 'day'), { people: ['bea'], contractors: [], open: 0 });
   assert.strictEqual(schedule.counts!.bea, 3);
 
-  const atMaxDb = withContractor({ maxShiftsOverride: 2 });
-  assert.strictEqual(refusalOf(reassign(atMaxDb, toBea)), `unconfirmed: ${atMax}`, 'warnings asked for');
-  assert.deepStrictEqual(atMaxDb.schedules[0].contractorShifts, [unnamed], 'unchanged until confirmed');
-  value(reassign(atMaxDb, { ...toBea, confirmedWarnings: [atMax] }));
-  assert.deepStrictEqual(seatsOn(atMaxDb.schedules[0], '2099-01-15', 'day').people, ['bea']);
+  // An unaffordable must-off day (two against a balance of one) warns.
+  const mustOffDb = withContractor({ vacationDays: 1 }, { timeOff: [vacation('t1', '2099-01-15'), vacation('t2', '2099-01-16')] });
+  const unaffordable = "2099-01-15 is one of Bea's must-off days.";
+  assert.strictEqual(refusalOf(reassign(mustOffDb, toBea)), `unconfirmed: ${unaffordable}`, 'warnings asked for');
+  assert.deepStrictEqual(mustOffDb.schedules[0].contractorShifts, [unnamed], 'unchanged until confirmed');
+  value(reassign(mustOffDb, { ...toBea, confirmedWarnings: [unaffordable] }));
+  assert.deepStrictEqual(seatsOn(mustOffDb.schedules[0], '2099-01-15', 'day').people, ['bea']);
 
   const away = withContractor({}, {
     awayTime: [{ id: 'aw1', userId: 'bea', start: '2099-01-15', end: '2099-01-15' }] as Db['awayTime'],
@@ -1041,9 +1033,9 @@ const built = (db: Db, blockIndex = 1) => value(buildSchedule(db, as(db, 'admin'
   assert.strictEqual(rebuild({ shiftTypeIds: [] }), 'invalid: Include at least one shift type.');
   assert.strictEqual(rebuild({ shiftTypeIds: ['gone'] }), 'invalid: A shift type in this schedule no longer exists.');
   assert.strictEqual(rebuild({ people: [] }), 'invalid: Include at least one person in the block.');
-  assert.strictEqual(rebuild({ people: [{ userId: 'ghost', requiredShifts: null, shiftMaximum: null }] }), 'invalid: A person in this schedule no longer exists.');
-  assert.strictEqual(rebuild({ people: [{ userId: 'a', requiredShifts: -1, shiftMaximum: null }] }),
-    'invalid: Required shifts and shift maximum must be whole numbers of 0 or more, or blank.');
+  assert.strictEqual(rebuild({ people: [{ userId: 'ghost', requiredShifts: null }] }), 'invalid: A person in this schedule no longer exists.');
+  assert.strictEqual(rebuild({ people: [{ userId: 'a', requiredShifts: -1 }] }),
+    'invalid: Required shifts must be whole numbers of 0 or more, or blank.');
   assert.strictEqual(rebuild({ contractorShifts: [{ date: '2050-01-02', shiftTypeId: 'day' }] }),
     'invalid: A contractor shift on 2050-01-02 is outside the block.', "the schedule's own block");
   assert.strictEqual(rebuild({ contractorShifts: [{ date: '2050-01-16', shiftTypeId: 'day' }, { date: '2050-01-16', shiftTypeId: 'day' }] }),
@@ -1094,7 +1086,7 @@ function withHistory(db: Db, schedule: Schedule) {
   const schedule = value(rebuildSchedule(db, as(db, 'admin'), fullRebuild(db, upcoming, {
     acknowledgedDiscards: true,
     shiftTypeIds: ['night'],
-    people: [{ userId: 'b', requiredShifts: 3, shiftMaximum: 5 }],
+    people: [{ userId: 'b', requiredShifts: 3 }],
     contractorShifts: [{ date: '2050-01-16', shiftTypeId: 'night', label: 'Dana' }],
   })));
   assert.strictEqual(db.schedules.length, 2, 'replaced, not added');
@@ -1107,10 +1099,10 @@ function withHistory(db: Db, schedule: Schedule) {
   assert.ok(!schedule.vacationCharges!.some((c) => c.cause === 'giveaway'), 'giveaway charge gone');
   assert.deepStrictEqual(schedule.shiftTypeIds, ['night']);
   assert.deepStrictEqual(schedule.userIds, ['b']);
-  assert.deepStrictEqual(schedule.personValues, { b: { requiredShifts: 3, shiftMaximum: 5 } });
+  assert.deepStrictEqual(schedule.personValues, { b: { requiredShifts: 3 } });
   assert.deepStrictEqual(schedule.contractorShifts, [{ date: '2050-01-16', shiftTypeId: 'night', label: 'Dana' }]);
   assert.ok(schedule.assignments.every((x) => x.userId === 'b' && x.shiftTypeId === 'night'));
-  assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'b').length, 3, "Ben stops at the new requirement, whatever the maximum");
+  assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'b').length, 3, "Ben stops at the new requirement");
   assert.strictEqual(schedule.assignments.length + schedule.unfilled.length, 13, 'every Night but the contracted one');
   assert.deepStrictEqual(db.schedules.find((s) => s.id === other.id), other, 'other schedules untouched');
   // A second rebuild from the old version is stale.
@@ -1150,14 +1142,14 @@ function withHistory(db: Db, schedule: Schedule) {
     };
     return { s, mutate };
   };
-  const db = reassignDb({ maxShiftsOverride: 2 });
+  const db = reassignDb({ maxConsecutiveNights: 1 });
   const before = structuredClone(db);
   const { s, mutate } = store(db);
-  const input = { id: 'sch1', from: OPEN, to: person('bea'), ...dayShift };
+  const input = { id: 'sch1', from: OPEN, to: person('bea'), ...nightShift };
   const res = await runCommand(mutate, 'admin', TODAY, (d, ctx) => reassignShift(d, ctx, input));
   assert.deepStrictEqual(res, {
     status: 409,
-    body: { error: atMax, code: 'eligibility_warnings', warnings: [{ kind: 'shift maximum', message: atMax }] },
+    body: { error: pastNights, code: 'eligibility_warnings', warnings: [{ kind: 'consecutive-night limit', message: pastNights }] },
   });
   assert.deepStrictEqual(s.db, before, 'unchanged');
 

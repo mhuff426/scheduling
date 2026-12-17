@@ -105,7 +105,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       db.users.forEach((u, i) => {
         users.push([
           u.id, u.name, u.vacationDays, u.color,
-          u.requiredShifts ?? null, u.maxShiftsOverride ?? null,
+          u.requiredShifts ?? null,
           u.maxConsecutiveNights ?? null, u.startDate ?? null, u.theme ?? null,
           u.version ?? 1, i,
           u.firstName ?? null, u.lastName ?? null, u.email ?? null, u.employeeId ?? null,
@@ -118,7 +118,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         }
       });
       return [
-        { table: 'users', columns: ['id', 'name', 'vacation_days', 'color', 'required_shifts', 'max_shifts_override', 'max_consecutive_nights', 'start_date', 'theme', 'version', 'position', 'first_name', 'last_name', 'email', 'employee_id', 'overnight_preference'], rows: users },
+        { table: 'users', columns: ['id', 'name', 'vacation_days', 'color', 'required_shifts', 'max_consecutive_nights', 'start_date', 'theme', 'version', 'position', 'first_name', 'last_name', 'email', 'employee_id', 'overnight_preference'], rows: users },
         { table: 'user_roles', columns: ['user_id', 'role_id', 'position'], rows: userRoles },
         { table: 'preference_notes', columns: ['user_id', 'text', 'status', 'flag', 'reason', 'review'], rows: notes },
       ];
@@ -220,7 +220,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         schedules.push([s.id, s.startDate, s.endDate, s.createdAt, s.preferenceStats?.median ?? null, s.version, i]);
         (s.userIds || []).forEach((uid, j) => {
           const v = s.personValues?.[uid];
-          schedUsers.push([s.id, uid, j, v?.requiredShifts ?? null, v?.shiftMaximum ?? null]);
+          schedUsers.push([s.id, uid, j, v?.requiredShifts ?? null]);
         });
         (s.shiftTypeIds || []).forEach((tid, j) => schedTypes.push([s.id, tid, j]));
         (s.assignments || []).forEach((a, j) => assignments.push([s.id, a.date, a.shiftTypeId, a.userId, j]));
@@ -238,7 +238,7 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
       });
       return [
         { table: 'schedules', columns: ['id', 'start_date', 'end_date', 'created_at', 'preference_median', 'version', 'position'], rows: schedules },
-        { table: 'schedule_users', columns: ['schedule_id', 'user_id', 'position', 'required_shifts', 'max_shifts'], rows: schedUsers },
+        { table: 'schedule_users', columns: ['schedule_id', 'user_id', 'position', 'required_shifts'], rows: schedUsers },
         { table: 'schedule_shift_types', columns: ['schedule_id', 'shift_type_id', 'position'], rows: schedTypes },
         { table: 'assignments', columns: ['schedule_id', 'date', 'shift_type_id', 'user_id', 'position'], rows: assignments },
         { table: 'schedule_unfilled', columns: ['schedule_id', 'date', 'shift_type_id', 'position'], rows: unfilled },
@@ -433,7 +433,6 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     vacationDays: r.vacation_days,
     color: r.color,
     requiredShifts: r.required_shifts,
-    ...(r.max_shifts_override == null ? {} : { maxShiftsOverride: r.max_shifts_override }),
     ...(r.max_consecutive_nights == null ? {} : { maxConsecutiveNights: r.max_consecutive_nights }),
     ...(r.overnight_preference == null ? {} : { overnightPreference: r.overnight_preference }),
     ...(noteByUser.has(r.id) ? { preferenceNote: noteByUser.get(r.id) } : {}),
@@ -526,7 +525,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     userIds: (usersBySched.get(r.id) || []).map((x) => x.user_id),
     shiftTypeIds: (typesBySched.get(r.id) || []).map((x) => x.shift_type_id),
     personValues: Object.fromEntries((usersBySched.get(r.id) || []).map((x) => [
-      x.user_id, { requiredShifts: x.required_shifts ?? null, shiftMaximum: x.max_shifts ?? null },
+      x.user_id, { requiredShifts: x.required_shifts ?? null },
     ])),
     assignments: (assignsBySched.get(r.id) || []).map((a) => ({ userId: a.user_id, date: a.date, shiftTypeId: a.shift_type_id })),
     unfilled: (unfilledBySched.get(r.id) || []).map((u) => ({ date: u.date, shiftTypeId: u.shift_type_id })),
