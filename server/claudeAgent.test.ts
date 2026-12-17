@@ -160,13 +160,21 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   assert.ok(/Honour preference notes where you can, never as guarantees/.test(system), 'goal 8: notes');
   assert.ok(/1\. Must-off days and the never-worse limits[\s\S]*2\. The run instructions[\s\S]*3\. Preferred-off days[\s\S]*4\. Overnight targets[\s\S]*5\. Preference notes/.test(JSON.parse(system)[0].text),
     'the ranking when things conflict');
+  const skill = JSON.parse(system)[0].text as string;
+  assert.ok(/`busy`/.test(skill), 'the brief field for outside shifts is explained');
+  assert.ok(/outside shifts? and away days[^.]*hard rules?[^.]*no (?:preference )?note or run instruction/i.test(skill),
+    'outside shifts and away days are hard rules no note or run instruction can loosen');
+  assert.ok(/checked by the app[^.]*\([^)]*outside shifts[^)]*\)/.test(skill), 'outside shifts are among the rules checked on every move');
   assert.deepStrictEqual(body.tools!.map((t: any) => t.name).sort(), ['check_move', 'finish', 'read_metrics', 'reassign_seat', 'swap_assignments']);
   assert.notStrictEqual((body as any).tool_choice?.type, 'any', 'no forced tool use');
 }
 
-// ---- privacy: no request carries a name, a user id, an away label or memo ----
+// ---- privacy: no request carries a name, a user id, an away label or memo, or an outside shift type ----
 {
-  const { db, run } = started();
+  const db = mkDb();
+  db.outsideShiftTypes = [{ id: 'ost-er', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }];
+  db.outsideShifts = [{ id: 'os-1', userId: 'u-benedikt', date: '2050-01-21', outsideShiftTypeId: 'ost-er' }];
+  const { run } = started(undefined, { db });
   const { client, bodies } = stub((_b, n, brief) => {
     const p = brief.people[0].id;
     if (n === 0) return turn(handOver(firstOf(brief, p), others(brief, p)[0]), use('check_move', { kind: 'reassign', date: '2050-01-15', shiftTypeId: 'day', from: 'open', to: p }));
@@ -176,10 +184,12 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   await runAgentPass(memory(db), run.id, claudeAgent(client));
   assert.ok(bodies.length >= 3);
   const sent = JSON.stringify(bodies);
-  for (const secret of SECRETS) assert.ok(!sent.includes(secret), `no request contains ${secret}`);
+  for (const secret of [...SECRETS, 'ER Night', 'ost-er', 'os-1']) assert.ok(!sent.includes(secret), `no request contains ${secret}`);
   assert.ok(sent.includes('Mornings please'), "a passed note is sent, as its writer's opaque id's");
   const brief = briefOf(bodies[0]);
   assert.ok(brief.people.every((p) => /^P\d+$/.test(p.id)), 'people by opaque id');
+  const busy = (brief.people as { id: string; busy: unknown[] }[]).filter((p) => p.busy.length);
+  assert.deepStrictEqual(busy.map((p) => p.busy), [[{ date: '2050-01-21', start: '19:00', end: '07:00' }]], "the outside shift as busy times, by its worker's opaque id");
   assert.ok(brief.draft.assignments.every((a) => /^P\d+$/.test(a.person)));
 }
 

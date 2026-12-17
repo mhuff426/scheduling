@@ -5,7 +5,7 @@
 // names, away-time labels or away memos are read into these figures.
 import { generatorFigures, heavyAskers, runBounds } from './scheduler.js';
 import { draftData, type DraftContext } from './draftMoves.js';
-import { hasRequiredRole, isAway, isOvernight } from './eligibility.js';
+import { hasRequiredRole, isAway, isOvernight, outsideShiftFactsOf } from './eligibility.js';
 import { isCountingShiftType, shiftMaximum } from '../shared/settlement.js';
 import { contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import { addDaysLocal } from '../shared/blocks.js';
@@ -41,6 +41,11 @@ export interface AgentPersonFigures {
   // had them working, never newly given.
   mustOff: { date: string; affordable: boolean; claim: number | null }[];
   away: string[]; // dates they are away: never schedulable
+  // Their outside shifts, as busy times only (no type), for the block and a
+  // day either side: no shift that date, 8 hours of rest either side, and
+  // overnight ones count toward the consecutive-night limit. An end before
+  // the start ends the next morning.
+  busy: { date: string; start: string; end: string }[];
   overnightTarget: number; // share of their counting shifts that should be overnight
   holidaysWorkedThisYear: number; // workable holidays worked in earlier blocks this calendar year
   vacationBalances: Record<number, number>; // by vacation year, before this block
@@ -69,6 +74,7 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
   const heavy = heavyAskers(db, { startDate, endDate, userIds: draft.userIds ?? undefined });
   const dates: string[] = [];
   for (let d = startDate; d <= endDate; d = addDaysLocal(d, 1)) dates.push(d);
+  const nearDates = [addDaysLocal(startDate, -1), ...dates, addDaysLocal(endDate, 1)];
 
   return {
     block: { startDate, endDate },
@@ -100,10 +106,20 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
           return { date, affordable, claim: affordable ? null : claim(date) ?? null };
         }),
         away: dates.filter((d) => isAway(db, u.id, d)),
+        busy: busyTimes(outsideShiftFactsOf(db, u.id).outsideShift, nearDates),
         overnightTarget: f.overnightTargets[u.id] ?? 0,
         holidaysWorkedThisYear: f.holidaysBefore[u.id] ?? 0,
         vacationBalances: f.balances[u.id],
       };
     }),
   };
+}
+
+// Outside shifts on `dates` as busy times: times only, so neither the outside
+// shift type's name nor its id reaches the agent.
+function busyTimes(outsideShift: (date: string) => { startTime: string; endTime: string } | undefined, dates: string[]) {
+  return dates.flatMap((date) => {
+    const o = outsideShift(date);
+    return o ? [{ date, start: o.startTime, end: o.endTime }] : [];
+  });
 }
