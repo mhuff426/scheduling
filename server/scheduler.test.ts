@@ -583,7 +583,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
   const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   for (const types of [[standby, work], [work, standby]]) {
-    const db = mkDb([mkUser('a', 'A', { requiredShifts: 0 })], types);
+    const db = mkDb([mkUser('a', 'A', { requiredShifts: 6 })], types);
     const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-06' });
     const mine = r.assignments.filter((a) => a.userId === 'a').map((a) => `${a.date} ${a.shiftTypeId}`).sort();
     assert.deepStrictEqual(
@@ -604,10 +604,11 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   // Two people, one counting seat a day plus a second one every Wednesday, and
   // a standby type that runs in blocks of 3. On a Wednesday both people are
   // needed for counting seats, so no standby run may hold either of them.
+  // Between them they owe the block's 24 counting seats.
   const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888', minRun: 3, maxRun: 3 };
   const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const wed: ShiftType = { id: 'wed', name: 'Wednesday', startTime: '17:00', endTime: '21:00', frequency: 'weekly', dayOfWeek: 3, staffRequired: 1, standby: false, color: '#888888' };
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: 0 }), mkUser('b', 'B', { requiredShifts: 0 })], [standby, work, wed]);
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 12 }), mkUser('b', 'B', { requiredShifts: 12 })], [standby, work, wed]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-21' });
   const openCounting = r.unfilled.filter((s) => s.shiftTypeId !== 'sb');
   assert.deepStrictEqual(openCounting, [], `every counting seat is filled: ${JSON.stringify(openCounting)}`);
