@@ -128,16 +128,40 @@ export function clashes(a: Occurrence, b: Occurrence): boolean {
   return a.date === b.date || tooLittleRest(a, b);
 }
 
-// True when a new occurrence of `st` on `date` leaves at least REST_MINUTES
-// on both sides of every shift the user already holds.
-export function restOk(heldAssignments: Iterable<Assignment>, shiftById: Record<string, ShiftType>, date: string, st: ShiftType): boolean {
+// True when `other` starts while `standby` is running (its start counts, its
+// end doesn't).
+function startsDuring(standby: Occurrence, other: Occurrence): boolean {
+  const [s, e] = shiftBounds(standby.date, standby);
+  const [start] = shiftBounds(other.date, other);
+  return start >= s && start < e;
+}
+
+// How a new occurrence of `st` on `date` breaks the rest rule against the
+// shifts the person already holds, if it does (ADR 0011): two shifts where
+// neither is standby need REST_MINUTES either side; next to a standby shift
+// the only rule is that no shift starts during it.
+type RestBreak =
+  | { kind: 'too little rest' }
+  | { kind: 'starts during standby'; standby: ShiftType }
+  | { kind: 'standby contains a start'; held: ShiftType };
+function restBreak(heldAssignments: Iterable<Assignment>, shiftById: Record<string, ShiftType>, date: string, st: ShiftType): RestBreak | null {
+  const ours = occurrenceOf(date, st);
   for (const a of heldAssignments) {
     const held = shiftById[a.shiftTypeId];
     if (!held) continue;
-    if (tooLittleRest(occurrenceOf(date, st), occurrenceOf(a.date, held)))
-      return false;
+    const theirs = occurrenceOf(a.date, held);
+    if (held.standby && startsDuring(theirs, ours)) return { kind: 'starts during standby', standby: held };
+    if (st.standby && startsDuring(ours, theirs)) return { kind: 'standby contains a start', held };
+    if (st.standby || held.standby) continue;
+    if (tooLittleRest(ours, theirs)) return { kind: 'too little rest' };
   }
-  return true;
+  return null;
+}
+
+// True when a new occurrence of `st` on `date` keeps the rest rule against
+// every shift the person already holds.
+export function restOk(heldAssignments: Iterable<Assignment>, shiftById: Record<string, ShiftType>, date: string, st: ShiftType): boolean {
+  return !restBreak(heldAssignments, shiftById, date, st);
 }
 
 // True when `st` on `date` clashes with none of the person's outside shifts.
@@ -207,7 +231,12 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
   // An outside shift is worded like one of ours: coworkers and the agent pass
   // see this reason, and outside shifts are private (ADR 0002).
   if (held.on(date) || facts.outsideShift(date)) return blocked(`${name} already works a shift that day.`);
-  if (!restOk(held.all(), shiftTypes, date, shiftType) || !clearOfOutsideShifts(facts, date, shiftType))
+  const rest = restBreak(held.all(), shiftTypes, date, shiftType);
+  if (rest?.kind === 'starts during standby')
+    return blocked(`That shift would start while ${name} is on their ${rest.standby.name} standby shift.`);
+  if (rest?.kind === 'standby contains a start')
+    return blocked(`${name}'s ${rest.held.name} shift would start during that ${shiftType.name} standby shift.`);
+  if (rest || !clearOfOutsideShifts(facts, date, shiftType))
     return blocked(`${name} would have less than 8 hours of rest around that shift.`);
   if (!withinConsecutiveNightLimit(person, held, shiftTypes, date, shiftType, facts)) {
     const r = limit(policy.consecutiveNightLimit, 'consecutive-night limit',
