@@ -389,10 +389,11 @@ test('step 4 marks and names contractor shifts; going back drops them with a not
   await expect(chips.filter({ hasText: 'Contractor · Day' })).toHaveCount(1);
 });
 
-// The confirmation warns when the counting seats left to fill (standby and
-// contractor shifts excluded) are fewer than the included people's required
-// shifts (each lowered to their Max). A warning only: Run stays enabled.
-test('the confirmation warns when a block has fewer seats to fill than required shifts; Run stays enabled', async ({ page, request }) => {
+// The confirmation compares the counting seats left to fill (standby and
+// contractor shifts excluded) with the included people's required shifts.
+// Fewer seats: a ⚠ warning (Run stays enabled). More seats: a neutral status
+// line saying how many will be left open for people to pick up. Equal: neither.
+test('the confirmation warns when a block has fewer seats than required shifts and says how many will be left open when it has more', async ({ page, request }) => {
   const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
   // 14 days × (Day + Evening) = 28 counting seats; the On-call standby seats don't count.
   const onCall = { ...SEED.shiftTypes[0], id: 's-oncall', name: 'On-call', startTime: '22:00', endTime: '23:00', standby: true };
@@ -408,6 +409,7 @@ test('the confirmation warns when a block has fewer seats to fill than required 
   expect(res.ok()).toBeTruthy();
 
   const warning = () => modal(page).getByTestId('capacity-warning');
+  const openSeats = () => modal(page).getByTestId('capacity-open-seats');
   const summary = () => modal(page).locator('.build-summary');
   const next = async (n: number) => { for (let i = 0; i < n; i++) await button(page, 'Next').click(); };
   const back = async (n: number) => { for (let i = 0; i < n; i++) await button(page, 'Back').click(); };
@@ -417,22 +419,28 @@ test('the confirmation warns when a block has fewer seats to fill than required 
   await next(4);
   await expect(warning()).toContainText('28 seats to fill');
   await expect(warning()).toContainText('30 required shifts');
+  await expect(warning()).toContainText('⚠');
+  await expect(openSeats()).toHaveCount(0);
   await expect(button(page, 'Run')).toBeEnabled();
 
-  // Unchecked people don't count: without Admin, 24 required fits.
+  // Unchecked people don't count: without Admin, 24 required for 28 seats
+  // leaves 4 open. Information, not a warning.
   await back(3);
   await check(page, 'Admin').uncheck();
   await next(3);
   await expect(summary()).toBeVisible();
   await expect(warning()).toHaveCount(0);
+  await expect(openSeats()).toHaveText('28 seats, 24 required shifts: 4 will be left open for people to pick up.');
+  await expect(openSeats()).not.toContainText('⚠');
 
-  // Admin back in with Max 4: 28 required for 28 seats is not short.
+  // Admin back in with Required 4: 28 required for 28 seats, neither line.
   await back(3);
   await check(page, 'Admin').check();
-  await modal(page).getByRole('spinbutton', { name: 'Max for Admin' }).fill('4');
+  await modal(page).getByRole('spinbutton', { name: 'Required for Admin' }).fill('4');
   await next(3);
   await expect(summary()).toBeVisible();
   await expect(warning()).toHaveCount(0);
+  await expect(openSeats()).toHaveCount(0);
 
   // A contractor shift on Day takes a seat (27 < 28); one on the standby On-call changes nothing.
   await back(1);
@@ -442,6 +450,7 @@ test('the confirmation warns when a block has fewer seats to fill than required 
   await next(1);
   await expect(warning()).toContainText('27 seats to fill');
   await expect(warning()).toContainText('28 required shifts');
+  await expect(openSeats()).toHaveCount(0);
 
   // Run still builds the schedule.
   await button(page, 'Run').click();

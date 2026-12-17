@@ -10,7 +10,7 @@ import {
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
-import { scheduleCapacity } from '../../../shared/capacity.js';
+import { scheduleCapacity, seatsLeftOpen } from '../../../shared/capacity.js';
 import { shiftTypesInUse } from '../../../shared/shiftTypeLifecycle.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
@@ -275,7 +275,7 @@ function StepBody(props: StepProps) {
     case 'people': return <PeopleStep {...props} />;
     case 'outside': return <OutsideStep {...props} />;
     case 'contractors': return <ContractorStep {...props} />;
-    case 'confirm': return <><CapacityWarning {...props} /><ConfirmStep {...props} /><DiscardsAck {...props} /></>;
+    case 'confirm': return <><CapacityLine {...props} /><ConfirmStep {...props} /><DiscardsAck {...props} /></>;
   }
 }
 
@@ -599,19 +599,31 @@ function ContractorStep({ draft, setDraft, db, block }: StepProps) {
   );
 }
 
-// A warning (Run stays enabled) when there are fewer counting seats left to
-// fill than the included people's required shifts: someone will end up short.
-function CapacityWarning({ draft, db, block }: StepProps) {
+// How the counting seats left to fill compare with the included people's
+// required shifts. Fewer seats: a warning (Run stays enabled), someone will
+// end up short. More seats: information, the rest are left open for people to
+// pick up (the generator gives no one more than their required shifts, ADR
+// 0012). Equal: nothing.
+function CapacityLine({ draft, db, block }: StepProps) {
   if (!block) return null;
   const request = buildRequest(draft, db);
   // Held outside shifts make days unschedulable as saved ones do.
-  const { seatsToFill, required } = scheduleCapacity({ ...db, outsideShifts: outsideShiftsWithHeld(draft, db) }, {
+  const capacity = scheduleCapacity({ ...db, outsideShifts: outsideShiftsWithHeld(draft, db) }, {
     startDate: block.startDate,
     endDate: block.endDate,
     shiftTypeIds: request.shiftTypeIds,
     contractorShifts: request.contractorShifts,
-    personValues: Object.fromEntries(request.people.map(({ userId, ...values }) => [userId, values])),
+    personValues: Object.fromEntries(request.people.map(({ userId, requiredShifts }) => [userId, { requiredShifts }])),
   });
+  const { seatsToFill, required } = capacity;
+  const leftOpen = seatsLeftOpen(capacity);
+  if (leftOpen > 0) {
+    return (
+      <p className="build-open-seats muted" role="status" data-testid="capacity-open-seats">
+        {plural(seatsToFill, 'seat')}, {plural(required, 'required shift')}: {leftOpen} will be left open for people to pick up.
+      </p>
+    );
+  }
   if (seatsToFill >= required) return null;
   return (
     <p className="build-capacity" role="status" data-testid="capacity-warning">

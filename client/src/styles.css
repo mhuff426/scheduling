@@ -447,6 +447,7 @@ select, input, textarea {
 .build-modal.wide { max-width: 1100px; }
 .build-notice { margin: var(--form-gap) 0 0; padding: 6px 10px; border-radius: 6px; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-fg); font-size: var(--fs-small); }
 .build-capacity { margin: 0 0 var(--form-gap); padding: 8px 12px; border-radius: 6px; background: var(--warn-bg); border: 1px solid var(--warn-line); color: var(--warn-fg); font-size: var(--fs-body); }
+.build-open-seats { margin: 0 0 var(--form-gap); font-size: var(--fs-body); }
 .build-discards { margin: var(--form-gap) 0 0; padding: 8px 12px; border-radius: 6px; border: 1px solid var(--warn-line); }
 .build-discards p { margin: 0 0 6px; }
 .build-agent-pass { margin: var(--form-gap) 0 0; }
