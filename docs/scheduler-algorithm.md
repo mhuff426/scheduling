@@ -36,7 +36,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Recovery days** | Days off owed after a stretch of worked days, outside-shift days included (1 after 2–4 days, 2 after 5+); soft. |
 | **Workable holiday** | A holiday that still has shifts; shared fairly across the calendar year. |
 | **Open shift** | A seat no one was eligible for. |
-| **Hard rule** | A rule no assignment may break (role, started, not away, one shift a day, 8 h rest; outside shifts count as shifts for the last two). |
+| **Hard rule** | A rule no assignment may break (role, started, not away, one shift a day, 8 h rest; outside shifts count as shifts for the last two). Next to a standby shift the rest is waived: no shift may start during it. |
 | **Eligible** | Breaks no hard rule and nothing the caller's policy blocks on. |
 | **Consecutive-night limit** | The most overnight shifts in a row the generator will assign a person, outside shifts that cross midnight included. |
 | **Overnight shift** | A shift that crosses midnight. |
@@ -102,7 +102,7 @@ Eligibility comes from `checkEligibility` in `server/eligibility.ts`, called wit
 | Person has started | always blocks (hard rule) |
 | Person isn't on away time | always blocks (hard rule) |
 | No other shift that day, outside shifts included | always blocks (hard rule) |
-| 8 hours of rest either side of every held shift and every outside shift | always blocks (hard rule) |
+| 8 hours of rest either side of every held shift and every outside shift; next to a held standby shift (or when the new shift is standby), only that no shift starts during the standby shift (ADR 0011) | always blocks (hard rule) |
 | Affordable must-off day | **blocks** |
 | Unaffordable must-off day | **ignored** (it's handled by ranking instead, via a strong claim) |
 | Consecutive-night limit (all overnight types together, plus outside overnights before or straight after) | **blocks** |
@@ -308,7 +308,7 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 | Rescue depth / fan-out | 3 / 8 | `tryRescue` | How deep and wide a rescue chain may search. |
 | `rescueBudget` | 1,200 | `generateSchedule` | Total `tryRescue` calls across the whole rescue phase. |
 | Rescue rounds | `people + 1` | `generateSchedule` | Most rescue rounds. |
-| `REST_MINUTES` | 480 (8 h) | eligibility.ts | Minimum rest either side of a shift. |
+| `REST_MINUTES` | 480 (8 h) | eligibility.ts | Minimum rest either side of a shift; waived next to a standby shift. |
 
 ---
 

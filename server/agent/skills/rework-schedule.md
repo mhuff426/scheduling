@@ -67,7 +67,7 @@ The app checks these when you call `finish`. If your version breaks one, `finish
 - `read_metrics`: see how your version compares with the draft so far, and which limits it breaks.
 - `finish`: say you are done.
 
-Every move is checked by the app with the same hard rules the generator keeps (roles, must-off and away days, outside shifts, one shift a day, rest between shifts, consecutive nights, the shift maximum). A move that breaks one is refused with its blocking reason, and nothing changes; read the reason and try something else. Each move counts against your move limit whether or not it is refused, so check a doubtful move first.
+Every move is checked by the app with the same hard rules the generator keeps (roles, must-off and away days, outside shifts, one shift a day, rest between shifts, consecutive nights, the shift maximum). Two shifts need 8 hours of rest between them, except next to a standby shift: there the only rule is that no shift starts while the person is on standby. A move that breaks a hard rule is refused with its blocking reason, and nothing changes; read the reason and try something else. Each move counts against your move limit whether or not it is refused, so check a doubtful move first.
 
 Give every move a short reason that says which goal it serves and for whom, by opaque id, for example "P42 preferred 2050-01-16 off; P17 is short of required shifts". When a move serves a note or the run instructions, say which part, quoting a few words, for example "P42's note: 'evenings suit me'" or "run instructions: 'keep P17 on days'". The admin reads these reasons.
 
