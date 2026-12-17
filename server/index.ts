@@ -21,6 +21,7 @@ import { testHooksEnabled } from './testHooks.js';
 import { appSecret } from './config.js';
 import { updateSettings } from './cadence.js';
 import { createShiftType, editShiftType, deleteShiftType, retireShiftType } from './shiftTypes.js';
+import { createOutsideShiftType, editOutsideShiftType, deleteOutsideShiftType } from './outsideShiftTypes.js';
 import { createHoliday, editHoliday, deleteHoliday } from './holidays.js';
 import { createAwayTime, editAwayTime, deleteAwayTime } from './awayTime.js';
 import { buildIcs } from './ics.js';
@@ -414,6 +415,16 @@ app.delete('/api/shift-types/:id', handle((req, res) =>
 
 app.post('/api/shift-types/:id/retire', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => retireShiftType(db, ctx, { id: req.params.id }))));
+
+// ---- outside shift types (./outsideShiftTypes.ts, ADR 0010) ----
+app.post('/api/outside-shift-types', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => createOutsideShiftType(db, ctx, req.body))));
+
+app.put('/api/outside-shift-types/:id', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => editOutsideShiftType(db, ctx, { ...req.body, id: req.params.id }))));
+
+app.delete('/api/outside-shift-types/:id', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => deleteOutsideShiftType(db, ctx, { id: req.params.id }))));
 
 // ---- settings ----
 app.put('/api/settings', handle((req, res) =>

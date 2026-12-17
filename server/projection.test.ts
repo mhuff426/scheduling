@@ -542,4 +542,33 @@ function coworkerFixture(): Db {
   assert.deepStrictEqual(r.viewer.capabilities, []);
 }
 
+// ---- outside shift types (ADR 0010): admins read them all on the admin tab;
+// an employee reads, on the preferences tab, only the ones their roles allow ----
+function outsideFixture(): Db {
+  const db = fixture();
+  db.roles.push({ id: 'role-er', name: 'ER' });
+  db.users[1].roles = ['role-employee', 'role-er'];
+  db.outsideShiftTypes = [
+    { id: 'ost-er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: ['role-er'], version: 1 },
+    { id: 'ost-icu', name: 'ICU day', startTime: '07:00', endTime: '19:00', allowedRoles: ['role-icu'], version: 1 },
+    { id: 'ost-any', name: 'Float', startTime: '07:00', endTime: '15:00', allowedRoles: [], version: 1 },
+  ];
+  return db;
+}
+{
+  for (const request of [{ kind: 'state' } as const, { kind: 'tab', tab: 'admin' } as const, { kind: 'tab', tab: 'preferences' } as const]) {
+    const r = project(outsideFixture(), 'u-admin', request);
+    assert.ok('state' in r);
+    assert.deepStrictEqual(r.state.outsideShiftTypes, outsideFixture().outsideShiftTypes, JSON.stringify(request));
+  }
+  const r = project(outsideFixture(), 'u-emp', { kind: 'tab', tab: 'preferences' });
+  assert.ok('state' in r);
+  assert.deepStrictEqual(r.state.outsideShiftTypes!.map((o) => o.id), ['ost-er', 'ost-any'], 'their roles allow these');
+  for (const tab of ['schedule', 'trades']) {
+    const t = project(outsideFixture(), 'u-emp', { kind: 'tab', tab });
+    assert.ok('state' in t);
+    assert.deepStrictEqual(t.state.outsideShiftTypes ?? [], [], `${tab}: not on this tab`);
+  }
+}
+
 console.log('projection tests passed');

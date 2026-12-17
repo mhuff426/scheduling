@@ -93,6 +93,19 @@ export interface ShiftType {
   version?: number;
 }
 
+// An outside shift type (ADR 0010, GLOSSARY.md): a kind of outside shift an
+// admin defines, with its times and roles, that people pick from when they
+// record an outside shift. Not a shift type: no schedule is made of it, so it
+// has none of a shift type's scheduling fields.
+export interface OutsideShiftType {
+  id: string;
+  name: string;
+  startTime: string; // "HH:MM"
+  endTime: string;   // "HH:MM"; at or before startTime = ends the next day
+  allowedRoles: string[]; // role ids; empty = anyone
+  version?: number;
+}
+
 export interface TimeOff {
   id: string;
   userId: string;
@@ -340,6 +353,9 @@ export interface Db {
   awayTime: AwayTime[];
   holidays: Holiday[];
   meta: Meta;
+  // Outside shift types (ADR 0010), kept apart from shift types. Absent only
+  // on data predating them: loading fills it in.
+  outsideShiftTypes?: OutsideShiftType[];
   // Agent passes running or waiting for an admin's choice, at most one per
   // schedule block (#123). Never sent to employees. Absent only on data
   // predating the field: loading fills it in.

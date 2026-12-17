@@ -9,6 +9,7 @@
 // Admins see every collection whole. Which tabs employees may read at all,
 // and what each tab sends besides its collections, lives in TAB_RULES.
 import type { AppState, Db, Schedule, Trade, User } from '../shared/types.js';
+import { hasRequiredRole } from './eligibility.js';
 import type { CollectionKey } from './mysql.js';
 import { preferenceStandings } from './scheduler.js';
 import { DEFAULT_DATA } from './db.js';
@@ -16,10 +17,11 @@ import { can, capabilitiesOf, type Capability } from './capabilities.js';
 
 export const TAB_KEYS = {
   schedule: ['schedules', 'shiftTypes', 'holidays', 'trades', 'settings'],
-  preferences: ['timeOff', 'awayTime', 'holidays', 'settings', 'schedules'],
+  // outsideShiftTypes: what a person may pick when recording an outside shift.
+  preferences: ['timeOff', 'awayTime', 'holidays', 'settings', 'schedules', 'outsideShiftTypes'],
   trades: ['schedules', 'trades', 'shiftTypes'],
   // trades: Rebuild lists what it would discard, a schedule's trades among it.
-  admin: ['roles', 'shiftTypes', 'settings', 'timeOff', 'schedules', 'awayTime', 'holidays', 'trades'],
+  admin: ['roles', 'shiftTypes', 'settings', 'timeOff', 'schedules', 'awayTime', 'holidays', 'trades', 'outsideShiftTypes'],
 } satisfies Record<string, CollectionKey[]>;
 
 export type TabName = keyof typeof TAB_KEYS;
@@ -137,6 +139,8 @@ const EMPLOYEE_VIEWS: { [K in CollectionKey]: CollectionView<K> } = {
   agentRuns: () => [],
   // Run logs are for schedule builders only (GET /api/agent-run-logs, #128).
   agentRunLogs: () => [],
+  // Outside shift types the viewer's roles allow: the ones they may record.
+  outsideShiftTypes: (rows, { viewer }) => (rows ?? []).filter((o) => hasRequiredRole(viewer, o)),
 };
 
 // Admins see every collection whole: the "see everyone's records" capability.
@@ -152,7 +156,7 @@ function viewOf<K extends CollectionKey>(key: K, ctx: ViewContext): Db[K] {
 function emptyState(): AppState {
   return {
     users: [], roles: [], shiftTypes: [], timeOff: [], schedules: [],
-    trades: [], notifications: [], awayTime: [], holidays: [],
+    trades: [], notifications: [], awayTime: [], holidays: [], outsideShiftTypes: [],
     settings: structuredClone(DEFAULT_DATA.settings),
     meta: { rotationCursor: 0 },
   };

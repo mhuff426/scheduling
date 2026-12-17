@@ -216,7 +216,7 @@ export function renameRole(
   return ok(role);
 }
 
-/** Deletes a role, removing it from every person and every shift type. */
+/** Deletes a role, removing it from every person, shift type and outside shift type. */
 export function deleteRole(db: Db, { actor }: CommandContext, { id }: { id: string }): Outcome<{ ok: true }> {
   const no = requireCan(actor, 'managePeople');
   if (no) return no;
@@ -225,6 +225,7 @@ export function deleteRole(db: Db, { actor }: CommandContext, { id }: { id: stri
   if (role.system) return refuse('invalid', 'System roles cannot be deleted.');
   for (const u of db.users) u.roles = (u.roles || []).filter((r) => r !== id);
   for (const st of db.shiftTypes) st.allowedRoles = (st.allowedRoles || []).filter((r) => r !== id);
+  for (const o of db.outsideShiftTypes ?? []) o.allowedRoles = o.allowedRoles.filter((r) => r !== id);
   db.roles = db.roles.filter((r) => r.id !== id);
   return ok({ ok: true });
 }

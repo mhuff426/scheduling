@@ -118,14 +118,18 @@ export function isAway(db: Pick<Db, 'awayTime'>, userId: string, date: string): 
 
 const REST_MINUTES = 8 * 60;
 
+// What the time rules read of a shift type or an outside shift type.
+type Timed = Pick<ShiftType, 'startTime' | 'endTime'>;
+
 // A shift is "overnight" when it crosses midnight into sleeping hours. A shift
 // ending exactly at midnight (e.g. 16:00–00:00) is late, but not overnight.
-export function isOvernight(st: ShiftType) {
+// Shift types and outside shift types alike: anything with its times.
+export function isOvernight(st: Timed) {
   return st.endTime <= st.startTime && st.endTime !== '00:00';
 }
 
 // Concrete start/end of one occurrence, in epoch minutes (local clock).
-export function shiftBounds(date: string, st: ShiftType): number[] {
+export function shiftBounds(date: string, st: Timed): number[] {
   const start = new Date(`${date}T${st.startTime}:00`).getTime() / 60000;
   let end = new Date(`${date}T${st.endTime}:00`).getTime() / 60000;
   if (st.endTime <= st.startTime) end += 24 * 60;

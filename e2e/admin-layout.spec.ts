@@ -10,7 +10,7 @@ import { readFileSync } from 'node:fs';
 
 const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
 
-const SECTIONS = ['Shift Types', 'Roster', 'Roles', 'Settings', 'Generate Schedule', 'Away time', 'Holidays'];
+const SECTIONS = ['Shift Types', 'Outside shift types', 'Roster', 'Roles', 'Settings', 'Generate Schedule', 'Away time', 'Holidays'];
 
 test.beforeEach(async ({ request }) => {
   // A long holiday name and an away-time row so every table is present.

@@ -102,6 +102,23 @@ export const SCHEMA_STATEMENTS: string[] = [
     PRIMARY KEY (\`shift_type_id\`, \`role_id\`),
     FOREIGN KEY (\`shift_type_id\`) REFERENCES \`shift_types\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
+  // Outside shift types (ADR 0010): their own tables, sharing nothing with
+  // shift types. No allowed roles = open to everyone.
+  `CREATE TABLE IF NOT EXISTS \`outside_shift_types\` (
+    \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`name\` VARCHAR(255) NOT NULL,
+    \`start_time\` CHAR(5) NOT NULL,
+    \`end_time\` CHAR(5) NOT NULL,
+    \`version\` INT NOT NULL DEFAULT 1,
+    \`position\` INT NOT NULL
+  ) ${TABLE_SUFFIX}`,
+  `CREATE TABLE IF NOT EXISTS \`outside_shift_type_allowed_roles\` (
+    \`outside_shift_type_id\` VARCHAR(64) NOT NULL,
+    \`role_id\` VARCHAR(64) NOT NULL,
+    \`position\` INT NOT NULL,
+    PRIMARY KEY (\`outside_shift_type_id\`, \`role_id\`),
+    FOREIGN KEY (\`outside_shift_type_id\`) REFERENCES \`outside_shift_types\`(\`id\`) ON DELETE CASCADE
+  ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`settings\` (
     \`id\` TINYINT NOT NULL PRIMARY KEY CHECK (\`id\` = 1),
     \`max_vacation_per_day\` INT NOT NULL,
@@ -686,7 +703,7 @@ async function ensureIndex(pool: Pool, table: string, index: string, ddl: string
 
 // Tables whose rows carry a version (schedules since #86). Adding the column
 // to an existing table gives every row the initial version, 1.
-const VERSIONED_TABLES = ['users', 'roles', 'shift_types', 'settings', 'away_time', 'holidays', 'schedules'];
+const VERSIONED_TABLES = ['users', 'roles', 'shift_types', 'outside_shift_types', 'settings', 'away_time', 'holidays', 'schedules'];
 
 // A schedule's version from its row: a row from before the column (or with
 // its default) is at the initial version, 1. Pure, so it's testable without
