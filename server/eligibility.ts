@@ -81,9 +81,9 @@ export interface EligibilityInput {
   facts: DayFacts;
   shiftTypes: Record<string, ShiftType>;
   policy: EligibilityPolicy;
-  // The person's pace: the most counting shifts they may hold through `date`
+  // Pacing: the most counting shifts the person may hold through a date
   // (GeneratorFigures.pacing). Left out, nothing is paced.
-  pace?: (date: string) => number;
+  countingCeilingThrough?: (date: string) => number;
   // How blocking reasons and warnings name the person: their name, unless the
   // caller words them otherwise (the agent pass sees people only by opaque
   // id, ADR 0007).
@@ -260,7 +260,8 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
     return blocked(`${name}'s ${rest.held.name} shift would start during that ${shiftType.name} standby shift.`);
   if (rest || !clearOfOutsideShifts(facts, date, shiftType))
     return blocked(`${name} would have less than 8 hours of rest around that shift.`);
-  if (policy.pacing === 'block' && input.pace && isCountingShiftType(shiftType) && held.countingShifts() >= input.pace(date)
+  if (policy.pacing === 'block' && input.countingCeilingThrough && isCountingShiftType(shiftType)
+    && held.countingShifts() >= input.countingCeilingThrough(date)
     && !continuesShortRun(held, date, shiftType))
     return blocked(`${name} is ahead of their pace for this schedule.`);
   if (!withinConsecutiveNightLimit(person, held, shiftTypes, date, shiftType, facts)) {

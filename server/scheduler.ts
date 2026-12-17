@@ -42,6 +42,8 @@ const STANDING_MAX = 1.25;
 const STANDING_BLEND = 0.3; // weight of the newest block in the moving average
 const EARLIER_BLOCKS = 6; // how many earlier blocks feed a person's standing
 const MEDIAN_FLOOR = 2; // asks at or below this are neutral even on a quiet roster
+// How many donor shifts single-hop repair and each rescue-chain step try.
+const REPAIR_FAN_OUT = 8;
 
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
@@ -689,8 +691,8 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   const countingByDate = gmap<Slot[]>();
   const standbyByDate = gmap<Slot[]>();
   for (const slot of slots) {
-    const phase = isCountingShiftType(shiftById[slot.shiftTypeId]) ? countingByDate : standbyByDate;
-    for (const m of [slotsByDate, phase]) {
+    const seatsOfKindByDate = isCountingShiftType(shiftById[slot.shiftTypeId]) ? countingByDate : standbyByDate;
+    for (const m of [slotsByDate, seatsOfKindByDate]) {
       if (!m.has(slot.date)) m.set(slot.date, []);
       m.get(slot.date).push(slot);
     }
@@ -729,8 +731,9 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
     employees.map((u) => [u.id, indexedHeldShifts(u.id, { list: held, byDate: heldByDate, counts: countingShifts })])
   );
   const factsView = gmap<DayFacts>(employees.map((u) => [u.id, generatorDayFacts(db, u.id, unaffordable)]));
-  // Each person's pace (figures.pacing), when the block is paced.
-  const paceOf = gmap<((date: string) => number) | undefined>(employees.map((u) => {
+  // The most counting shifts each person may hold through a date
+  // (figures.pacing), when the block is paced.
+  const countingCeilingOf = gmap<((date: string) => number) | undefined>(employees.map((u) => {
     const mine = figures.pacing?.[u.id];
     return [u.id, mine && ((date: string) => mine[date] ?? Infinity)];
   }));
@@ -739,7 +742,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   const eligible = (u: User, date: string, st: ShiftType, policy = GENERATOR_POLICY) =>
     checkEligibility({
       person: u, date, shiftType: st, held: heldView.get(u.id), facts: factsView.get(u.id),
-      shiftTypes: shiftById, policy, pace: paceOf.get(u.id),
+      shiftTypes: shiftById, policy, countingCeilingThrough: countingCeilingOf.get(u.id),
     }).eligible;
 
   const give = (a: Assignment, u: User) => {
@@ -1059,7 +1062,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   //    order), THEN the remaining below-required users in their original order
   //    — so a transfer that can prevent a charge gets first crack at a shift.
   //  - When the single-hop transfer can't close the gap of a receiver with a
-  //    predicted charge, a bounded (depth <= 3, fan-out <= 8) rescue chain is
+  //    predicted charge, a bounded (depth <= 3, fan-out <= REPAIR_FAN_OUT) rescue chain is
   //    tried: pull
   //    from a donor whose day isn't a protected (modest-asker) preference,
   //    recursively finding THAT donor a replacement so nobody is left below
@@ -1067,7 +1070,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   // No one is given more than their required shifts (ADR 0012), so a donor
   // is at their required shifts, not above: they hand the shift over only
   // when they can take an open shift in its place, and so stay whole. Tried
-  // for the first few donatable shifts only, like a rescue chain's fan-out.
+  // for the first REPAIR_FAN_OUT donatable shifts only, like a rescue chain's fan-out.
   const trySingleHop = (u: User) => {
     const donatable = assignments
       .filter(
@@ -1089,7 +1092,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
         if (boundA !== boundB) return boundA - boundB;
         return countingShifts.get(b.userId) - countingShifts.get(a.userId);
       });
-    for (const a of donatable.slice(0, 8)) {
+    for (const a of donatable.slice(0, REPAIR_FAN_OUT)) {
       const donor = employeeById.get(a.userId);
       take(a);
       give(a, u);
@@ -1129,7 +1132,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   // Every move is applied immediately via take/give so nested checks see the
   // post-move state; a branch that dead-ends rolls its own moves back before
   // trying the next candidate.
-  // Depth (<=3) and fan-out (<=8) bound the cost of any ONE tryRescue call,
+  // Depth (<=3) and fan-out (REPAIR_FAN_OUT) bound the cost of any ONE tryRescue call,
   // but not the total across every employee with a predicted charge and every
   // rescue round — in a heavily oversubscribed block (many people simultaneously short),
   // that product can still be large. A shared work budget across the whole
@@ -1170,7 +1173,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
     for (const a of ranked) {
       if (eligible(p, a.date, shiftById[a.shiftTypeId])) {
         candidates.push(a);
-        if (candidates.length >= 8) break; // cap fan-out
+        if (candidates.length >= REPAIR_FAN_OUT) break;
       }
     }
 
