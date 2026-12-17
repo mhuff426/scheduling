@@ -175,6 +175,9 @@ const swapNth = (brief: Brief, p: string, i = 0) => {
   assert.ok(/outside shifts? and away days[^.]*hard rules?[^.]*no (?:preference )?note or run instruction/i.test(skill),
     'outside shifts and away days are hard rules no note or run instruction can loosen');
   assert.ok(/checked by the app[^.]*\([^)]*outside shifts[^)]*\)/.test(skill), 'outside shifts are among the rules checked on every move');
+  // Required shifts are the one limit on how many shifts someone holds (ADR 0012).
+  assert.ok(/no one goes above their required shifts/i.test(skill), 'goal 1: no one above their required shifts');
+  assert.ok(!/maximum/i.test(skill), 'no shift maximum anywhere in the skill');
   assert.deepStrictEqual(body.tools!.map((t: any) => t.name).sort(), ['check_move', 'finish', 'read_metrics', 'reassign_seat', 'swap_assignments']);
   assert.notStrictEqual((body as any).tool_choice?.type, 'any', 'no forced tool use');
 }

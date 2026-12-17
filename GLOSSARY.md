@@ -138,7 +138,7 @@ _Avoid_: Deleted vacation request
 ## Outside shifts
 
 **Outside shift**:
-A shift a person works somewhere other than these schedules, such as another unit or the ER, recorded so nothing here is ever scheduled over it. It is a hard rule for everyone, and counts toward the consecutive-night limit and recovery days, but never toward required shifts, the shift maximum, overnight shares or holidays worked, and never causes a vacation charge. Only the person and admins see it.
+A shift a person works somewhere other than these schedules, such as another unit or the ER, recorded so nothing here is ever scheduled over it. It is a hard rule for everyone, and counts toward the consecutive-night limit and recovery days, but never toward required shifts, overnight shares or holidays worked, and never causes a vacation charge. Only the person and admins see it.
 _Avoid_: External shift, outside cover, other-unit shift
 
 **Outside shift type**:

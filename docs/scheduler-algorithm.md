@@ -24,7 +24,6 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Rebuild** | Replacing a not-yet-started schedule with a newly built one. |
 | **Counting shift** / **Standby shift** | Counting shifts count toward required shifts; standby shifts don't. |
 | **Required shifts** | Counting shifts a person owes in this schedule: the requirement set on it. The generator gives no one more (ADR 0012). |
-| **Shift maximum** | No longer read by the generator (ADR 0012). Admin reassign still warns past it until it is removed. |
 | **Must-off day** | A day a person asked to be off; it may be covered by a vacation charge. |
 | **Unaffordable must-off day** | A must-off day in a vacation year where the person's must-off days outnumber their year balance; the generator may schedule over it. |
 | **Preferred-off day** | A day a person would like off; honoured when someone else can cover, never charged. |
@@ -175,7 +174,7 @@ The generator takes each person's year balance before this block for each vacati
 required shifts = the requirement set for the schedule      (requiredShifts in shared/settlement.ts)
 ```
 
-The generator works to give each person their **required shifts**, and gives no one more (ADR 0012): once someone holds them, eligibility blocks them from any further counting shift, and a seat no one else can take is left as an open shift. Neither a shift maximum nor must-off days lower them. So someone with 10 required shifts and 2 affordable must-off days still needs 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 10) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
+The generator works to give each person their **required shifts**, and gives no one more (ADR 0012): once someone holds them, eligibility blocks them from any further counting shift, and a seat no one else can take is left as an open shift. Must-off days don't lower them. So someone with 10 required shifts and 2 affordable must-off days still needs 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 10) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
 
 The greedy tiers, slack, single-hop repair, rescue chains and the charge-risk model all use this same number.
 
