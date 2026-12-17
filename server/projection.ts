@@ -100,10 +100,10 @@ export function tradeSeenBy(db: Db, viewerId: string, trade: Trade): Trade {
 // Schedule settlement is private to the person and the admins: an employee's
 // copy keeps the dates, people, assignments, unfilled slots and contractor
 // shifts with their labels (a contractor isn't a person in the system), plus
-// only their own vacation charges, extra-day election, and required shifts
-// and shift maximum. The schedule's warnings, counts, preference stats and
-// overnight shares (with each person's overnight target, which reflects their
-// private overnight preference) are admin-only and left out.
+// only their own vacation charges, extra-day election, and required shifts.
+// The schedule's warnings, counts, preference stats and overnight shares
+// (with each person's overnight target, which reflects their private
+// overnight preference) are admin-only and left out.
 const ownSettlement: CollectionView<'schedules'> = (rows, { viewer }) =>
   rows.map((s): Schedule => {
     const { warnings: _warnings, counts: _counts, preferenceStats: _stats, overnightShares: _shares, ...own } = s;

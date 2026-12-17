@@ -94,6 +94,8 @@ export function normalizeDb(loaded: Db): Db {
   const emailsSeen = new Set<string>();
   for (const u of loaded.users) {
     u.requiredShifts ??= null;
+    // The shift maximum is gone (#157): a usual maximum saved before then is dropped.
+    delete (u as { maxShiftsOverride?: unknown }).maxShiftsOverride;
     // Migrate the legacy single `role` field into role tags (then it's dead).
     u.roles ??= [];
     if ((u as any).role === 'admin' && !u.roles.includes('role-admin')) u.roles.push('role-admin');
@@ -150,13 +152,15 @@ export function normalizeDb(loaded: Db): Db {
     // Included shift types: a schedule from before they were chosen includes
     // every shift type (as the MySQL migration does).
     s.shiftTypeIds ??= loaded.shiftTypes.map((st) => st.id);
-    // Per-schedule required shifts and shift maximum (ADR 0006): a schedule
-    // from before them freezes each included person's values as they stand
-    // now (as the MySQL migration does). Only ever filled when absent, so a
-    // later roster change never reaches a schedule that has its own.
+    // Per-schedule required shifts (ADR 0006): a schedule from before them
+    // freezes each included person's as they stand now (as the MySQL
+    // migration does). Only ever filled when absent, so a later roster change
+    // never reaches a schedule that has its own. A per-person shift maximum
+    // saved before #157 is dropped, not folded into required shifts.
     s.personValues ??= Object.fromEntries(
       loaded.users.filter((u) => !s.userIds || s.userIds.includes(u.id)).map((u) => [u.id, usualValues(u)])
     );
+    for (const v of Object.values(s.personValues)) delete (v as { shiftMaximum?: unknown }).shiftMaximum;
     // Versions (#86): a schedule from before them is at the initial version.
     s.version ??= 1;
     // Contractor shifts: none before they existed; a blank label is none.

@@ -6,11 +6,11 @@ import {
   STEPS, buildRequest, changedFrom, draftBlock, includedUserIds, isBuilt, newDraft, outsideShiftSummary, outsideShiftsWithHeld, rebuildDraft, rebuildRequest,
   removedNotice, seatsByDate, stepProblem, usualText, withBlock, withContractor, withContractorLabel, withShiftTypeToggled, withoutContractor,
   withoutRetired,
-  type BuildDraft, type DateRange, type DraftChange, type PersonDraft, type StepId, type ValueField,
+  type BuildDraft, type DateRange, type DraftChange, type PersonDraft, type StepId,
 } from '../buildDraft';
 import { awayInBlock, type AwayInBlock } from '../awayInBlock';
 import type { Block } from '../../../shared/blocks.js';
-import { scheduleCapacity } from '../../../shared/capacity.js';
+import { scheduleCapacity, seatsLeftOpen } from '../../../shared/capacity.js';
 import { shiftTypesInUse } from '../../../shared/shiftTypeLifecycle.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
@@ -275,7 +275,7 @@ function StepBody(props: StepProps) {
     case 'people': return <PeopleStep {...props} />;
     case 'outside': return <OutsideStep {...props} />;
     case 'contractors': return <ContractorStep {...props} />;
-    case 'confirm': return <><CapacityWarning {...props} /><ConfirmStep {...props} /><DiscardsAck {...props} /></>;
+    case 'confirm': return <><CapacityLine {...props} /><ConfirmStep {...props} /><DiscardsAck {...props} /></>;
   }
 }
 
@@ -330,6 +330,10 @@ function PeopleStep({ draft, update, db, block }: StepProps) {
   return (
     <fieldset className="build-fieldset">
       <legend>Who can be scheduled in this block</legend>
+      <p className="muted small">
+        The generator gives each person no more than their Required shifts. A blank Required means none: the
+        generator gives that person no counting shifts (they can still pick up open shifts).
+      </p>
       <div className="build-people">
         {db.users.map((u) => (
           <div key={u.id} className={`build-person ${draft.people[u.id]?.included ? '' : 'excluded'}`}>
@@ -342,12 +346,7 @@ function PeopleStep({ draft, update, db, block }: StepProps) {
               <span className="dot" style={{ background: safeBg(u.color) }} /> {u.name}
             </label>
             <span className="build-values">
-              {(['required', 'max'] as const).map((field) => (
-                <ValueInput
-                  key={field} user={u} field={field} row={draft.people[u.id]}
-                  onChange={(text) => setRow(u.id, { [field]: text })}
-                />
-              ))}
+              <RequiredInput user={u} row={draft.people[u.id]} onChange={(text) => setRow(u.id, { required: text })} />
             </span>
             {block && <AwayChips away={awayInBlock(db, u.id, block, draft.shiftTypeIds)} />}
           </div>
@@ -357,32 +356,31 @@ function PeopleStep({ draft, update, db, block }: StepProps) {
   );
 }
 
-const FIELD_LABEL: Record<ValueField, string> = { required: 'Required', max: 'Max' };
-const usualLabel = (user: User, field: ValueField) => usualText(user, field) || 'none';
+const usualLabel = (user: User) => usualText(user) || 'none';
 
-// One of a person's Required/Max fields for this schedule (blank = none),
-// marked "changed" with a reset when it differs from their usual value.
-// Disabled while the person is unchecked.
-function ValueInput({ user, field, row, onChange }: {
-  user: User; field: ValueField; row: PersonDraft; onChange: (text: string) => void;
+// A person's Required for this schedule (blank = none: the generator gives
+// them no counting shifts), marked "changed" with a reset when it differs
+// from their usual value. Disabled while the person is unchecked.
+function RequiredInput({ user, row, onChange }: {
+  user: User; row: PersonDraft; onChange: (text: string) => void;
 }) {
-  const label = `${FIELD_LABEL[field]} for ${user.name}`;
-  const changed = changedFrom(user, row, field) !== undefined;
+  const label = `Required for ${user.name}`;
+  const changed = changedFrom(user, row) !== undefined;
   return (
     <span className="build-value">
-      <span className="muted small" aria-hidden="true">{FIELD_LABEL[field]}</span>
+      <span className="muted small" aria-hidden="true">Required</span>
       <input
         type="number" min={0} step={1} inputMode="numeric" className="inline-num" placeholder="–"
-        aria-label={label} value={row[field]} disabled={!row.included}
+        aria-label={label} value={row.required} disabled={!row.included}
         onChange={(e) => onChange(e.target.value)}
       />
       {changed && (
         <span className="build-value-changed small">
-          changed (usual: {usualLabel(user, field)})
+          changed (usual: {usualLabel(user)})
           {' '}
           <button
             type="button" className="link-btn" aria-label={`Reset ${label}`} disabled={!row.included}
-            onClick={() => onChange(usualText(user, field))}
+            onClick={() => onChange(usualText(user))}
           >reset</button>
         </span>
       )}
@@ -599,19 +597,31 @@ function ContractorStep({ draft, setDraft, db, block }: StepProps) {
   );
 }
 
-// A warning (Run stays enabled) when there are fewer counting seats left to
-// fill than the included people's required shifts: someone will end up short.
-function CapacityWarning({ draft, db, block }: StepProps) {
+// How the counting seats left to fill compare with the included people's
+// required shifts. Fewer seats: a warning (Run stays enabled), someone will
+// end up short. More seats: information, the rest are left open for people to
+// pick up (the generator gives no one more than their required shifts, ADR
+// 0012). Equal: nothing.
+function CapacityLine({ draft, db, block }: StepProps) {
   if (!block) return null;
   const request = buildRequest(draft, db);
   // Held outside shifts make days unschedulable as saved ones do.
-  const { seatsToFill, required } = scheduleCapacity({ ...db, outsideShifts: outsideShiftsWithHeld(draft, db) }, {
+  const capacity = scheduleCapacity({ ...db, outsideShifts: outsideShiftsWithHeld(draft, db) }, {
     startDate: block.startDate,
     endDate: block.endDate,
     shiftTypeIds: request.shiftTypeIds,
     contractorShifts: request.contractorShifts,
-    personValues: Object.fromEntries(request.people.map(({ userId, ...values }) => [userId, values])),
+    personValues: Object.fromEntries(request.people.map(({ userId, requiredShifts }) => [userId, { requiredShifts }])),
   });
+  const { seatsToFill, required } = capacity;
+  const leftOpen = seatsLeftOpen(capacity);
+  if (leftOpen > 0) {
+    return (
+      <p className="build-open-seats muted" role="status" data-testid="capacity-open-seats">
+        {plural(seatsToFill, 'seat')}, {plural(required, 'required shift')}: {leftOpen} will be left open for people to pick up.
+      </p>
+    );
+  }
   if (seatsToFill >= required) return null;
   return (
     <p className="build-capacity" role="status" data-testid="capacity-warning">
@@ -628,10 +638,10 @@ function ConfirmStep({ draft, db, block }: StepProps) {
   const people = db.users.filter((u) => ids.includes(u.id));
   const leftOutPeople = db.users.filter((u) => !ids.includes(u.id));
   const awayAll = block ? people.filter((u) => awayInBlock(db, u.id, block, draft.shiftTypeIds).entireBlock) : [];
-  // Each value changed from someone's usual one, highlighted below the names.
-  const changes = people.flatMap((u) => (['required', 'max'] as const)
-    .filter((field) => changedFrom(u, draft.people[u.id], field) !== undefined)
-    .map((field) => ({ user: u, field, value: draft.people[u.id][field].trim() || 'none' })));
+  // Each Required changed from someone's usual one, highlighted below the names.
+  const changes = people
+    .filter((u) => changedFrom(u, draft.people[u.id]) !== undefined)
+    .map((u) => ({ user: u, value: draft.people[u.id].required.trim() || 'none' }));
   const contractors = buildRequest(draft, db).contractorShifts!;
   return (
     <dl className="build-summary">
@@ -652,9 +662,9 @@ function ConfirmStep({ draft, db, block }: StepProps) {
         )}
         {changes.length > 0 && (
           <ul className="build-changes">
-            {changes.map(({ user, field, value }) => (
-              <li key={`${user.id}-${field}`} className="build-changed">
-                {user.name}: <mark>{FIELD_LABEL[field]} {value}</mark> (usual: {usualLabel(user, field)})
+            {changes.map(({ user, value }) => (
+              <li key={user.id} className="build-changed">
+                {user.name}: <mark>Required {value}</mark> (usual: {usualLabel(user)})
               </li>
             ))}
           </ul>

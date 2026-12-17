@@ -5,7 +5,8 @@
 // Trades check eligibility with the trade policy (./eligibility.ts): hard
 // rules block; the person taking a shift is warned about their own must-off
 // day and confirms (`confirmedWarnings`, the warning messages, read once by
-// the route); the consecutive-night limit and the shift maximum are ignored.
+// the route); the consecutive-night limit is ignored, and a trade may take
+// someone past their required shifts.
 // In a swap each person confirms only warnings about the shift they'd take, at
 // their own step.
 //

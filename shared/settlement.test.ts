@@ -1,7 +1,7 @@
 // Smoke test: tsx shared/settlement.test.ts
 import assert from 'assert';
 import {
-  countingShifts, shiftMaximum, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
+  countingShifts, requiredShifts, shortfall, extraDays, vacationCharged, vacationChargedInYear,
   vacationYearOf, vacationYearsOf, yearBalance, electedVacation, electedVacationInYear, electedYears, shortfallCharges, giveawayCost, applyElectionCut, migrateLegacySettlement,
   settleSchedule,
 } from './settlement.js';
@@ -48,22 +48,11 @@ const shiftTypes = [day, standby, evening];
   );
 }
 
-// ---- shift maximum: absent, invalid or non-positive override = no maximum
+// ---- required shifts: the requirement set, in full (ADR 0012)
 {
-  assert.strictEqual(shiftMaximum({ maxShiftsOverride: 4 }), 4);
-  assert.strictEqual(shiftMaximum({}), Infinity, 'absent = no maximum');
-  assert.strictEqual(shiftMaximum({ maxShiftsOverride: null }), Infinity, 'null = no maximum');
-  assert.strictEqual(shiftMaximum({ maxShiftsOverride: 0 }), Infinity, '0 = no maximum, not "no shifts"');
-  assert.strictEqual(shiftMaximum({ maxShiftsOverride: -2 }), Infinity, 'negative = no maximum');
-  assert.strictEqual(shiftMaximum({ maxShiftsOverride: 'x' as any }), Infinity, 'invalid = no maximum');
-}
-
-// ---- required shifts: personal requirement, lowered to the shift maximum when smaller
-{
-  assert.strictEqual(requiredShifts({ requiredShifts: 3 }), 3, 'no maximum');
-  assert.strictEqual(requiredShifts({ requiredShifts: 9, maxShiftsOverride: 4 }), 4, 'maximum below requirement lowers it');
-  assert.strictEqual(requiredShifts({ requiredShifts: 2, maxShiftsOverride: 4 }), 2, 'maximum above requirement leaves it');
-  assert.strictEqual(requiredShifts({ requiredShifts: 3, maxShiftsOverride: 0 }), 3, 'non-positive maximum ignored');
+  assert.strictEqual(requiredShifts({ requiredShifts: 3 }), 3);
+  const held = { assignments: [A('a', '2026-06-01', 'day'), A('a', '2026-06-02', 'day')] };
+  assert.strictEqual(shortfall({ shiftTypes }, held, { id: 'a', requiredShifts: 9 }), 7, 'the whole shortfall');
   assert.strictEqual(requiredShifts({ requiredShifts: null }), 0, 'no requirement = 0');
   assert.strictEqual(requiredShifts({}), 0, 'absent requirement = 0');
 }

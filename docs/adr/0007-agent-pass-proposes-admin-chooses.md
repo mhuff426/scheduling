@@ -16,3 +16,5 @@ Issue #40 adds an optional agent pass that reworks a generator draft to honour m
 - The agent sees people only by opaque id and only the data it needs to schedule. Names, away-time labels and away memos are never sent.
 - Rule checks and the limits above are enforced by the server, so neither run instructions nor a preference note can talk the agent past them.
 - A preference note reaches the agent only once screening passed it or an admin cleared its flag.
+
+> The shift maximum was later removed (ADR 0012). In its place the agent version may not give anyone more than their required shifts.

@@ -27,7 +27,9 @@ no passwords). Admins see the extra Admin tab.
 **Admin tab**
 - **Shift Types** — name, start/end time, frequency (every 24 hours or weekly on a chosen
   weekday), and headcount per occurrence. Overnight shifts (end ≤ start) roll to the next day.
-- **Roster** — add employees and set each person's vacation days per year (editable inline).
+- **Roster** — add employees and set each person's vacation days per year and usual Required
+  shifts per block (editable inline; a blank Required means none, so the generator gives them no
+  counting shifts).
 - **Settings** — the maximum number of people who may take vacation on the same day.
 - **Generate Schedule** — **Build schedule** opens a four-step modal (Back/Next keep what you
   entered; closing it discards everything; nothing is saved until Run):
@@ -36,9 +38,11 @@ no passwords). Admins see the extra Admin tab.
      shift types this schedule includes (all checked to start). A left-out type has no shifts in it.
   2. **People** — who is included (everyone to start; unchecked rows are muted). Each row shows the
      person's away time overlapping the block (memo as a tooltip; flagged "Away entire block") and
-     their **Required** and **Max** for this schedule, starting from their usual values in the
-     Roster. Blank Required = no requirement, blank (or 0) Max = no maximum. A changed value is
-     marked "changed (usual: N)" with a reset; it applies to this schedule only.
+     their **Required** shifts for this schedule, starting from their usual value in the Roster.
+     Blank = none: the generator gives that person no counting shifts (they can still pick up
+     open shifts). A changed value is marked "changed (usual: N)" with a reset; it applies to this
+     schedule only. The generator gives no one more than their required shifts (ADR 0012); any
+     seat beyond them is left open for people to pick up.
   3. **Contractor shifts** — a calendar of the block listing every seat; mark the seats contractors
      cover (each with an optional name, shown as "Contractor" when blank). The generator leaves
      them alone.
@@ -46,7 +50,7 @@ no passwords). Admins see the extra Admin tab.
      fill than everyone's required shifts (Run stays enabled), and **Run**.
 
   Below it, **Upcoming schedules** lists schedules whose block hasn't started, each with
-  **Rebuild**: the same modal, pre-filled from that schedule (its shift types, people, Required/Max
+  **Rebuild**: the same modal, pre-filled from that schedule (its shift types, people, Required
   and contractor shifts) on its fixed block. Shift types and people added since start unchecked;
   anything that no longer fits is dropped with a notice. The confirmation lists what the rebuild
   discards (trades, extra-day elections, giveaway vacation charges) and waits for "I understand".
@@ -73,8 +77,8 @@ The `.ics` file includes your own outside shifts in the schedule's dates, at the
 The generator never breaks the hard rules: allowed roles, start dates, away time, one shift per
 day and 8 hours of rest between shifts, outside shifts included (nor do admin reassign, trades or
 the agent pass: nobody can override an outside shift). It also never schedules anyone on an affordable must-off
-day, past their personal consecutive-overnight limit (set on My Requests) or past their shift
-maximum for the schedule (ADR 0006). It then aims to fill every slot, avoid preferred-off days,
+day, past their personal consecutive-overnight limit (set on My Requests) or past their required
+shifts for the schedule (ADR 0006, ADR 0012). It then aims to fill every slot, avoid preferred-off days,
 get each person to their required shifts, keep shift runs and recovery days, share workable
 holidays fairly, and balance overnight and counting shifts.
 
@@ -83,12 +87,12 @@ holidays fairly, and balance overnight and counting shifts.
 
 Where the admin controls it:
 
-- **Admin → Shift Types:** headcount, **Standby** (doesn't count toward required shifts or the
-  shift maximum; locked once scheduled, ADR 0005) and the **run range** (`minRun`–`maxRun`; leave
+- **Admin → Shift Types:** headcount, **Standby** (doesn't count toward required shifts; locked
+  once scheduled, ADR 0005) and the **run range** (`minRun`–`maxRun`; leave
   it blank for no grouping).
 - **Build modal:** who is scheduled (anyone unchecked gets no shifts and no warnings for that
-  block), included shift types, each person's required shifts and maximum for this schedule, and
-  contractor shifts.
+  block), included shift types, each person's required shifts for this schedule, and contractor
+  shifts.
 - **Calendar:** unfillable shifts appear as red OPEN chips and as warnings. Click any chip to
   reassign a shift or fill an open one (hard rules still apply). The picker also offers
   **Contractor…** (with an optional name), and **Release to open** or a person on a contractor
@@ -111,7 +115,8 @@ future:
   (admins see any employee's count via the person selector there).
 
 Every trade execution re-checks the safety rules for the receiving person — vacation conflicts,
-one shift per day, 8h rest, personal night caps — but deliberately not the max-shifts cap.
+one shift per day, 8h rest, the consecutive-night limit — but deliberately not required shifts: a trade may
+take someone past them.
 Trades that go stale (a shift changed hands via admin reassignment first) expire safely with a
 notification. Core logic lives in `server/trades.js`; tests in `server/trades.test.js`.
 

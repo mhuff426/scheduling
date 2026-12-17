@@ -99,6 +99,17 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
   assert.strictEqual(u.version, 2);
 }
 
+// ---- editing a person: required shifts are the one number set; a maximum
+// sent by a stale client (the route passes the body through) is not stored ----
+{
+  const db = mkDb();
+  const body: Record<string, unknown> = { requiredShifts: 8, maxShiftsOverride: 4 };
+  const u = value(editPerson(db, as(db, 'admin'), { ...body, id: 'bea' }));
+  assert.strictEqual(u.requiredShifts, 8);
+  assert.ok(!('maxShiftsOverride' in u), 'no maximum kept');
+  assert.strictEqual(value(editPerson(db, as(db, 'admin'), { id: 'bea', requiredShifts: '' })).requiredShifts, null, 'blank is none');
+}
+
 // ---- editing a person: a stale version is refused ----
 {
   const db = mkDb();

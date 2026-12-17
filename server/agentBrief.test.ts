@@ -27,7 +27,7 @@ function mkDb(): Db {
   return {
     users: [
       mkUser('admin', 'Ada', { roles: ['role-admin'] }),
-      mkUser('a', 'Ann', { roles: ['role-employee', 'role-nights'], maxShiftsOverride: 8, overnightPreference: 100, maxConsecutiveNights: 3 }),
+      mkUser('a', 'Ann', { roles: ['role-employee', 'role-nights'], requiredShifts: 8, overnightPreference: 100, maxConsecutiveNights: 3 }),
       mkUser('b', 'Ben', { vacationDays: 1 }),
       mkUser('c', 'Cy', { overnightPreference: 0 }),
     ],
@@ -69,9 +69,10 @@ function started() {
   assert.deepStrictEqual(f.people.map((p) => p.id), ['a', 'b', 'c'], 'only the people on the schedule');
 
   const [ann, ben, cy] = f.people;
-  assert.strictEqual(ann.requiredShifts, 6);
-  assert.strictEqual(ann.shiftMaximum, 8);
-  assert.strictEqual(ben.shiftMaximum, null, 'no maximum');
+  assert.strictEqual(ann.requiredShifts, 8);
+  assert.strictEqual(ben.requiredShifts, 6);
+  // Required shifts are the one limit: the brief carries no maximum.
+  assert.ok(!('shiftMaximum' in ann), 'no shift maximum');
   assert.strictEqual(ann.maxConsecutiveNights, 3);
   assert.deepStrictEqual(ann.shiftTypes, ['day', 'night']);
   assert.deepStrictEqual(ben.shiftTypes, ['day'], 'nights need the role');

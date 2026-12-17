@@ -30,15 +30,16 @@ function mkDb(extra: Partial<Db> = {}): Db {
 const D1 = '2050-01-01', D2 = '2050-01-02', D3 = '2050-01-03', D4 = '2050-01-04';
 const at = (date: string, shiftTypeId: string, userId: string): Assignment => ({ date, shiftTypeId, userId });
 
-// A generator draft over four days for Ann, Ben and Cal, with no limits
-// unless `extra` sets them.
+// A generator draft over four days for Ann, Ben and Cal, each owing every
+// day (so no move is held back by required shifts) unless `extra` says
+// otherwise.
 function mkDraft(assignments: Assignment[], extra: Partial<DraftVersion> = {}): DraftVersion {
   return {
     startDate: D1, endDate: D4, userIds: ['a', 'b', 'c'], shiftTypeIds: ['day', 'night'],
     personValues: {
-      a: { requiredShifts: null, shiftMaximum: null },
-      b: { requiredShifts: null, shiftMaximum: null },
-      c: { requiredShifts: null, shiftMaximum: null },
+      a: { requiredShifts: 4 },
+      b: { requiredShifts: 4 },
+      c: { requiredShifts: 4 },
     },
     assignments, unfilled: [], contractorShifts: [], vacationCharges: [], extraElections: {},
     ...extra,
@@ -96,7 +97,7 @@ const erNights = (db: Db, dates: string[]) => {
 // reasons name people by id.
 {
   const standby: ShiftType = { ...day, id: 'sb', name: 'Standby', standby: true };
-  type Case = { rule: string; seat?: string; db?: (db: Db) => void; cal?: Assignment[]; max?: number; reason: string };
+  type Case = { rule: string; seat?: string; db?: (db: Db) => void; cal?: Assignment[]; required?: number; reason: string };
   const cases: Case[] = [
     { rule: 'role', db: (db) => { db.shiftTypes[0].allowedRoles = ['role-nurse']; db.users[0].roles.push('role-nurse'); },
       reason: "person c doesn't have a role allowed for that shift." },
@@ -118,15 +119,17 @@ const erNights = (db: Db, dates: string[]) => {
     { rule: 'rest after an outside shift', db: (db) => erNights(db, [D1]), reason: 'person c would have less than 8 hours of rest around that shift.' },
     { rule: 'consecutive nights with an outside night', seat: 'night', db: (db) => { erNights(db, [D1]); db.users[2].maxConsecutiveNights = 1; },
       reason: 'person c would exceed their 1-night limit on consecutive overnight shifts.' },
-    { rule: 'shift maximum', cal: [at(D3, 'day', 'c')], max: 1,
-      reason: 'person c is already at their maximum of 1 shifts for this schedule.' },
+    // No one goes past their required shifts (ADR 0012); Cal's standby
+    // shift doesn't count toward them.
+    { rule: 'required shifts', cal: [at(D3, 'day', 'c')], required: 1,
+      reason: 'person c already has their 1 required shift for this schedule.' },
   ];
-  for (const { rule, seat = 'day', db: tweak, cal = [], max, reason } of cases) {
+  for (const { rule, seat = 'day', db: tweak, cal = [], required = 4, reason } of cases) {
     const db = mkDb({ shiftTypes: [{ ...day }, { ...night }, standby] }); // copies: cases change them
     tweak?.(db);
     const draft = mkDraft([at(D2, seat, 'a'), at(D4, 'sb', 'c'), ...cal], {
       shiftTypeIds: ['day', 'night', 'sb'],
-      personValues: { a: { requiredShifts: null, shiftMaximum: null }, b: { requiredShifts: null, shiftMaximum: null }, c: { requiredShifts: null, shiftMaximum: max ?? null } },
+      personValues: { a: { requiredShifts: 4 }, b: { requiredShifts: 4 }, c: { requiredShifts: required } },
     });
     const ctx = { db, generatorDraft: draft, name: byId };
     const moves: DraftMove[] = [

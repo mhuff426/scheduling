@@ -78,7 +78,7 @@ export interface PersonEdit {
   id: string; expectedVersion?: unknown;
   firstName?: unknown; lastName?: unknown; name?: unknown; email?: unknown; employeeId?: unknown;
   roles?: unknown; vacationDays?: unknown; requiredShifts?: unknown; maxConsecutiveNights?: unknown;
-  maxShiftsOverride?: unknown; startDate?: unknown; color?: unknown; theme?: unknown;
+  startDate?: unknown; color?: unknown; theme?: unknown;
   overnightPreference?: unknown; preferenceNote?: unknown;
 }
 
@@ -145,7 +145,6 @@ export function editPerson(db: Db, { actor }: CommandContext, input: PersonEdit)
   if (input.maxConsecutiveNights !== undefined) user.maxConsecutiveNights = countOrNull(input.maxConsecutiveNights, 1);
   if (overnight !== undefined) user.overnightPreference = overnight;
   if (note) setPreferenceNote(user, note.text);
-  if (input.maxShiftsOverride !== undefined) user.maxShiftsOverride = countOrNull(input.maxShiftsOverride, 1);
   if (input.startDate !== undefined) {
     const d = input.startDate;
     user.startDate = d === null || d === '' ? null : (isDate(d) ? d : user.startDate);

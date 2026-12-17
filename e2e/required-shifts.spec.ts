@@ -1,14 +1,15 @@
 import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 
-// These tests exercise the per-employee Required & Max shifts feature against
-// the ISOLATED, seeded database (reset to e2e/seed.json before each test).
+// These tests exercise the per-employee Required shifts against the ISOLATED,
+// seeded database (reset to e2e/seed.json before each test). Required shifts
+// are the one number an admin sets: there is no shift maximum (ADR 0012).
 //
 // App context (no auth): the first roster user is an admin (seed "Admin").
 // The top bar has a .user-switch select; tabs are .tab buttons; server errors
 // surface in .banner.error. The Admin tab renders a "👥 Roster" card whose
-// table has a "Required / block" column and a "Max / block" column of
-// .inline-num inputs and an "✨ Generate Schedule" card. The employee
+// table has a "Required / block" column of .inline-num inputs and an
+// "✨ Generate Schedule" card. The employee
 // "My Requests" tab is the Time-Off screen. Building a block is covered by
 // schedule-cadence.spec.ts and server/schedules.test.ts.
 
@@ -33,27 +34,28 @@ async function gotoAdmin(page) {
 }
 
 // First data row of the roster table. Columns (1-indexed):
-// 1 Employee | 2 Role | 3 Vacation/yr | 4 Used | 5 Required/block | 6 Max/block
-// 7 Pref standing | 8 delete
+// 1 Employee | 2 Role | 3 Vacation/yr | 4 Used | 5 Required/block
+// 6 Pref standing | 7 Start date | 8 delete
 function firstRosterRow(page) {
   return rosterCard(page).locator('tbody tr').first();
 }
 const requiredInput = (row) => row.locator('td:nth-child(5) input');
-const maxInput = (row) => row.locator('td:nth-child(6) input');
 
-test('admin sets Required and Max for an employee; values persist after reload', async ({ page }) => {
+test('admin sets Required for an employee, the only shift count on the roster; it persists after reload', async ({ page }) => {
   await gotoAdmin(page);
+  const headers = rosterCard(page).locator('thead th');
+  await expect(headers.filter({ hasText: 'Required / block' })).toHaveCount(1);
+  await expect(headers.filter({ hasText: /Max/ })).toHaveCount(0);
   const row = firstRosterRow(page);
   const req = requiredInput(row);
-  const max = maxInput(row);
   await expect(req).toBeVisible();
-  await expect(max).toBeVisible();
+  // Required is the row's only number of shifts: the next cell is the
+  // read-only preference standing.
+  await expect(row.locator('td:nth-child(6) input')).toHaveCount(0);
 
-  // Set distinct values and blur each (the inputs save on blur).
+  // Set a value and blur (the input saves on blur).
   await req.fill('3');
   await req.blur();
-  await max.fill('6');
-  await max.blur();
   // No server error on save.
   await expect(page.locator('.banner.error')).toHaveCount(0);
   // Saves are queued client-side; wait for them to land before navigating
@@ -64,9 +66,7 @@ test('admin sets Required and Max for an employee; values persist after reload',
   await page.reload();
   await page.locator('.tab', { hasText: 'Admin' }).click();
   await expect(page.getByRole('heading', { name: /Roster/ })).toBeVisible();
-  const row2 = firstRosterRow(page);
-  await expect(requiredInput(row2)).toHaveValue('3');
-  await expect(maxInput(row2)).toHaveValue('6');
+  await expect(requiredInput(firstRosterRow(page))).toHaveValue('3');
 });
 
 test('blank Required clears back to no floor (placeholder dash) after reload', async ({ page }) => {
@@ -100,7 +100,7 @@ test('blank Required clears back to no floor (placeholder dash) after reload', a
   await expect(requiredInput(firstRosterRow(page))).toHaveValue('');
 });
 
-test('Build-schedule modal has no global min/max shift inputs', async ({ page, request }) => {
+test('Build-schedule modal sets only each person\'s Required: no Max field, no global min/max', async ({ page, request }) => {
   const d = new Date();
   const today = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
   const cadence = { anchorDate: today, lengthUnit: 'weeks', lengthValue: 2 };
@@ -108,11 +108,13 @@ test('Build-schedule modal has no global min/max shift inputs', async ({ page, r
   await gotoAdmin(page);
   await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
   const modal = page.getByRole('dialog', { name: 'Build schedule' });
-  // The old global generation inputs are gone — they were replaced by the
-  // per-employee Required/Max columns in the roster.
+  // The old global generation inputs are gone, and so is the per-person Max:
+  // each person has only a Required field, on the People step.
   for (let step = 0; step < 5; step++) {
     await expect(modal.locator('label', { hasText: /Minimum shifts/ })).toHaveCount(0);
     await expect(modal.locator('label', { hasText: /Maximum shifts/ })).toHaveCount(0);
+    await expect(modal.getByLabel(/^Max for /)).toHaveCount(0);
+    if (step === 1) await expect(modal.getByLabel('Required for Admin')).toBeVisible();
     if (step < 4) await modal.getByRole('button', { name: 'Next' }).click();
   }
 });

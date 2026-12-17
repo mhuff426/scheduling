@@ -3,10 +3,12 @@ import { readFileSync } from 'node:fs';
 
 // The agent pass on Build (#123), driven by the test-only scripted agent: no
 // key is sent anywhere and no network is used (the Claude stub accepts any
-// well-shaped key). Seed: Admin, Bea, Cy (no required shifts); Day and
-// Evening, one seat each. Two-week cadence anchored today.
+// well-shaped key). Seed: Admin, Bea, Cy; Day and Evening, one seat each.
+// Two-week cadence anchored today. Each owes 10 shifts, so between them they
+// cover the block's 28 seats (the generator gives no one more, ADR 0012).
 
 const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
+SEED.users = SEED.users.map((u) => ({ ...u, requiredShifts: 10 }));
 const pad = (n: number) => String(n).padStart(2, '0');
 const d = new Date();
 const TODAY = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -47,26 +49,41 @@ async function runWithAgent(page, instructions = '') {
 
 const state = async (request) => (await request.get('/api/state')).json();
 
+type Seat = { date: string; shiftTypeId: string; userId: string };
+
+// A swap of one of Bea's shifts (a Day one if there is one) for one of Cy's,
+// each on a day the other is free. A swap, as no one holds more than their
+// required shifts (ADR 0012): handing a shift over outright would leave Bea
+// short, which the never-worse limits refuse.
+function swapPair(assignments: Seat[]): { bea: Seat; cy: Seat } {
+  const free = (userId: string, date: string) => !assignments.some((a) => a.userId === userId && a.date === date);
+  const beas = assignments.filter((a) => a.userId === 'u-bea' && free('u-cy', a.date))
+    .sort((a, b) => Number(b.shiftTypeId === 's-day') - Number(a.shiftTypeId === 's-day'));
+  const cys = assignments.filter((a) => a.userId === 'u-cy' && free('u-bea', a.date));
+  expect(beas.length && cys.length, 'Bea and Cy each hold a shift on a day the other is free').toBeTruthy();
+  return { bea: beas[0], cy: cys[0] };
+}
+
 // The generator draft the UI's Build makes (the generator is deterministic):
 // a run with no moves, read and then discarded. Then the move the script
-// plays: one of Bea's Day shifts handed to Cy on a day Cy is free.
+// plays: one of Bea's shifts swapped for one of Cy's.
 async function scriptedMove(page, request, extra: Record<string, unknown> = {}, reason = 'Cy prefers days') {
   await runWithAgent(page);
   const [run] = (await state(request)).agentRuns;
   expect((await request.delete(`/api/agent-runs/${run.id}`)).ok()).toBeTruthy();
-  const assignments = run.draft.schedule.assignments as { date: string; shiftTypeId: string; userId: string }[];
-  const mine = assignments.find((a) => a.userId === 'u-bea' && a.shiftTypeId === 's-day'
-    && !assignments.some((b) => b.userId === 'u-cy' && b.date === a.date))!;
-  expect(mine).toBeTruthy();
+  const { bea, cy } = swapPair(run.draft.schedule.assignments);
   const calls = [
-    { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-bea' }, to: { kind: 'person', userId: 'u-cy' }, reason },
-    // Blocked: Bea already holds it.
-    { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-cy' }, to: { kind: 'person', userId: 'u-cy' }, reason: 'again' },
+    { tool: 'swap', first: bea, second: cy, reason },
+    // Blocked: Cy already holds it after the swap.
+    { tool: 'reassign', date: bea.date, shiftTypeId: bea.shiftTypeId, from: { kind: 'person', userId: 'u-cy' }, to: { kind: 'person', userId: 'u-cy' }, reason: 'again' },
     { tool: 'finish' },
   ];
   expect((await request.post('/api/test/agent', { data: { calls, ...extra } })).ok()).toBeTruthy();
-  return { draft: run.draft.schedule, moved: { ...mine, userId: 'u-cy' } };
+  return { draft: run.draft.schedule, moved: { ...bea, userId: 'u-cy' } };
 }
+
+// How the preview words the scripted swap, with its reason (no regex characters).
+const SWAPPED = (reason = 'Cy prefers days') => new RegExp(`Bea's .+ ⇄ Cy's .+ — ${reason}`);
 
 test('with no key, Run agent pass is greyed out and Build behaves as today', async ({ page, request }) => {
   await toConfirm(page);
@@ -126,7 +143,7 @@ test.describe('with a key', () => {
     await page.reload();
     await runWithAgent(page);
     await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
-    await expect(preview(page).getByTestId('agent-pass-moves')).toContainText('Bea → Cy — Cy prefers days');
+    await expect(preview(page).getByTestId('agent-pass-moves')).toContainText(SWAPPED());
     await expect(preview(page).getByTestId('agent-pass-rejected')).toContainText('1 proposed move was blocked');
     await expect(preview(page).locator('[data-metric="openShifts"] td')).toHaveText(['0', '0']);
 
@@ -166,7 +183,7 @@ test.describe('with a key', () => {
     await expect(saved).toContainText('Started by Admin');
     await expect(saved).toContainText('Model: claude-opus-5-5');
     await expect(saved).toContainText('Limits: 300 moves, 40 turns, 15 minutes');
-    await expect(saved.getByTestId('agent-run-log-moves')).toContainText('Bea → Cy — Cy prefers days');
+    await expect(saved.getByTestId('agent-run-log-moves')).toContainText(SWAPPED());
     await expect(saved.getByTestId('agent-run-log-rejected')).toContainText('Blocked:');
     await expect(saved.locator('[data-metric="openShifts"] td')).toHaveText(['0', '0']);
 
@@ -203,7 +220,7 @@ test.describe('with a key', () => {
     for (const id of ['u-bea', 'u-cy']) {
       const person = preview(page).locator(`[data-person="${id}"]`);
       await expect(person).toContainText('1 move');
-      await expect(person).toContainText('Bea → Cy — Cy prefers days');
+      await expect(person).toContainText(SWAPPED());
     }
     await expect(preview(page).locator('[data-person="u-bea"] h4')).toContainText('Bea');
   });
@@ -296,7 +313,7 @@ test.describe('with a key', () => {
     await page.reload();
     await runWithAgent(page);
     await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
-    await expect(preview(page).getByTestId('agent-pass-moves')).toContainText("Bea → Cy — Cy's note: 'Days suit me best'");
+    await expect(preview(page).getByTestId('agent-pass-moves')).toContainText(SWAPPED("Cy's note: 'Days suit me best'"));
   });
 
   test('run instructions: names it can\'t match are warned about; kept on the run, never for the next', async ({ page, request }) => {

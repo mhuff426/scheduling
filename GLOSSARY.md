@@ -49,7 +49,7 @@ A shift that counts toward a person's required shifts. Every shift counts except
 _Avoid_: Weighted shift
 
 **Standby shift**:
-A shift a person holds that doesn't count toward their required shifts or their shift maximum, but is otherwise scheduled like any other shift. Whether a shift is standby is set on its shift type, and can't change once that type has been scheduled.
+A shift a person holds that doesn't count toward their required shifts. It is filled only after every counting shift in the schedule, and needs no rest around it, only that no shift starts during it. Whether a shift is standby is set on its shift type, and can't change once that type has been scheduled.
 _Avoid_: Weight 0, zero-weight shift
 
 **Overnight shift**:
@@ -60,8 +60,8 @@ _Avoid_: Night shift
 In one block, the overnight counting shifts as a share of all the counting shifts the generator fills. Contractor shifts don't count.
 
 **Required shifts**:
-How many counting shifts a person owes in one schedule: the requirement set for them on that schedule, lowered to their shift maximum when that is smaller. A new schedule starts from the person's usual requirement, and the admin may change it for that schedule only while building it.
-_Avoid_: Minimum, required floor, quota
+How many counting shifts a person owes in one schedule: the requirement set for them on that schedule. The generator gives no one more than this; any shift beyond it is one a person picks up themselves. A new schedule starts from the person's usual requirement, and the admin may change it for that schedule only while building it.
+_Avoid_: Minimum, required floor, quota, shift maximum
 
 **Must-off day**:
 A day a person has asked to be off. The generator and admins must honour it unless it is unaffordable, and the person may still choose to work it through a trade. It can be covered by a vacation charge.
@@ -106,11 +106,11 @@ The year a vacation charge or election counts toward. Currently the calendar yea
 ## Eligibility
 
 **Eligible**:
-A person is eligible for a shift when taking it breaks no hard rule and nothing the caller's policy blocks on (a must-off day, the consecutive-night limit or the shift maximum).
+A person is eligible for a shift when taking it breaks no hard rule and nothing the caller's policy blocks on (a must-off day, the consecutive-night limit or, for the generator, already having their required shifts).
 _Avoid_: Available, can take
 
 **Hard rule**:
-A rule no assignment may break: the person has a role the shift allows, has started, isn't on away time, works no other shift that day (an outside shift included) and gets 8 hours of rest around it (outside shifts included).
+A rule no assignment may break: the person has a role the shift allows, has started, isn't on away time, works no other shift that day (an outside shift included) and gets 8 hours of rest around it (outside shifts included). Next to a standby shift the rest is waived: the only rule there is that no shift starts while the person is on standby.
 _Avoid_: Safety rule
 
 **Blocking reason**:
@@ -123,10 +123,6 @@ _Avoid_: Soft block
 **Consecutive-night limit**:
 The most overnight shifts in a row the generator will assign a person, counting outside shifts that cross midnight. An admin may go past it after an eligibility warning; a person may go past it by trading.
 _Avoid_: Night cap
-
-**Shift maximum**:
-The most counting shifts the generator will assign a person in one schedule, set for them on that schedule (starting from their usual maximum, which may be none). A person may go over it by choosing to pick up or trade for more shifts.
-_Avoid_: Max cap, ceiling
 
 **Unaffordable must-off day**:
 A must-off day in a vacation year where the person's must-off days in the schedule outnumber their year balance without that schedule's own vacation charges. The generator may schedule the person on it, while honouring it where coverage allows; an admin may reassign the person onto it after an eligibility warning.
@@ -142,7 +138,7 @@ _Avoid_: Deleted vacation request
 ## Outside shifts
 
 **Outside shift**:
-A shift a person works somewhere other than these schedules, such as another unit or the ER, recorded so nothing here is ever scheduled over it. It is a hard rule for everyone, and counts toward the consecutive-night limit and recovery days, but never toward required shifts, the shift maximum, overnight shares or holidays worked, and never causes a vacation charge. Only the person and admins see it.
+A shift a person works somewhere other than these schedules, such as another unit or the ER, recorded so nothing here is ever scheduled over it. It is a hard rule for everyone, and counts toward the consecutive-night limit and recovery days, but never toward required shifts, overnight shares or holidays worked, and never causes a vacation charge. Only the person and admins see it.
 _Avoid_: External shift, outside cover, other-unit shift
 
 **Outside shift type**:
@@ -182,7 +178,7 @@ A person's wishes for their schedule, in their own words. Everything in it is a 
 _Avoid_: Comment, free-text request
 
 **Flagged note**:
-A preference note that screening found to do more than state wishes about the writer's own schedule: ruling out a whole kind of shift or day, mentioning other people, instructing the agent, or reaching for required shifts, the shift maximum, vacation or pay. It isn't used unless an admin clears the flag. The writer and admins both see why it was flagged.
+A preference note that screening found to do more than state wishes about the writer's own schedule: ruling out a whole kind of shift or day, mentioning other people, instructing the agent, or reaching for required shifts, vacation or pay. It isn't used unless an admin clears the flag. The writer and admins both see why it was flagged.
 _Avoid_: Rejected note
 
 ## Generation
@@ -197,7 +193,10 @@ Days off a person ideally gets after a stretch of worked days, outside shifts in
 A holiday that still has shifts. They are shared fairly across the calendar year against how many holidays each person must work.
 
 **Open shift**:
-A seat the generator couldn't fill because no one was eligible for it.
+A seat the generator left unfilled, because no one was eligible for it or everyone who could take it already had their required shifts. It is left for people to pick up.
+
+**Pacing**:
+Keeping each person's counting shifts in step with their schedulable days as a schedule fills, in a block with more counting seats than required shifts, so its open shifts are spread across the block instead of left at its end.
 
 ## Access
 

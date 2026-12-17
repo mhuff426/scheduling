@@ -4,7 +4,8 @@ import { readFileSync } from 'node:fs';
 // The agent pass on Rebuild (#127), driven by the test-only scripted agent
 // (see agent-pass.spec.ts). Seed: Admin, Bea, Cy; Day and Evening, one seat
 // each. Two-week cadence anchored today; block 1 (starts in two weeks) has a
-// schedule with a trade on it, so Rebuild needs "I understand".
+// schedule with a trade on it, so Rebuild needs "I understand". Each owes 10
+// shifts on it, so between them they cover its 28 seats (ADR 0012).
 
 const SEED = JSON.parse(readFileSync(new URL('./seed.json', import.meta.url), 'utf8'));
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -18,7 +19,7 @@ const STALE = 'This changed since the agent ran — run again';
 const OLD = {
   id: 'sch-up', version: 1, startDate: plus(14), endDate: plus(27), createdAt: '2020-01-01T00:00:00Z',
   userIds: ['u-admin', 'u-bea', 'u-cy'], shiftTypeIds: ['s-day', 's-eve'], contractorShifts: [],
-  personValues: Object.fromEntries(['u-admin', 'u-bea', 'u-cy'].map((id) => [id, { requiredShifts: null, shiftMaximum: null }])),
+  personValues: Object.fromEntries(['u-admin', 'u-bea', 'u-cy'].map((id) => [id, { requiredShifts: 10 }])),
   assignments: [{ userId: 'u-admin', date: plus(20), shiftTypeId: 's-day' }], unfilled: [],
 };
 const TRADE = {
@@ -61,24 +62,26 @@ async function rebuildWithAgent(page) {
   await expect(preview(page)).toBeVisible();
 }
 
+type Seat = { date: string; shiftTypeId: string; userId: string };
+
 // The rebuild's generator draft (the generator is deterministic): a run with
-// no moves, read and discarded. Then the script hands one of Bea's Day shifts
-// to Cy on a day Cy is free.
+// no moves, read and discarded. Then the script swaps one of Bea's shifts (a
+// Day one if there is one) for one of Cy's, each on a day the other is free:
+// a swap, as handing a shift over outright would leave Bea short (ADR 0012).
 async function scriptedMove(page, request) {
   await rebuildWithAgent(page);
   const [run] = (await state(request)).agentRuns;
   expect(run.draft.replaces).toEqual({ id: 'sch-up', version: 1 });
   expect((await request.delete(`/api/agent-runs/${run.id}`)).ok()).toBeTruthy();
-  const assignments = run.draft.schedule.assignments as { date: string; shiftTypeId: string; userId: string }[];
-  const mine = assignments.find((a) => a.userId === 'u-bea' && a.shiftTypeId === 's-day'
-    && !assignments.some((b) => b.userId === 'u-cy' && b.date === a.date))!;
-  expect(mine).toBeTruthy();
-  const calls = [
-    { tool: 'reassign', date: mine.date, shiftTypeId: 's-day', from: { kind: 'person', userId: 'u-bea' }, to: { kind: 'person', userId: 'u-cy' }, reason: 'Cy prefers days' },
-    { tool: 'finish' },
-  ];
+  const assignments = run.draft.schedule.assignments as Seat[];
+  const free = (userId: string, date: string) => !assignments.some((a) => a.userId === userId && a.date === date);
+  const [bea] = assignments.filter((a) => a.userId === 'u-bea' && free('u-cy', a.date))
+    .sort((a, b) => Number(b.shiftTypeId === 's-day') - Number(a.shiftTypeId === 's-day'));
+  const [cy] = assignments.filter((a) => a.userId === 'u-cy' && free('u-bea', a.date));
+  expect(bea && cy, 'Bea and Cy each hold a shift on a day the other is free').toBeTruthy();
+  const calls = [{ tool: 'swap', first: bea, second: cy, reason: 'Cy prefers days' }, { tool: 'finish' }];
   expect((await request.post('/api/test/agent', { data: { calls } })).ok()).toBeTruthy();
-  return { draft: run.draft.schedule, moved: { ...mine, userId: 'u-cy' } };
+  return { draft: run.draft.schedule, moved: { ...bea, userId: 'u-cy' } };
 }
 
 test('rebuild, preview, save agent version: the old schedule is replaced, its trade discarded', async ({ page, request }) => {
@@ -86,7 +89,7 @@ test('rebuild, preview, save agent version: the old schedule is replaced, its tr
   await page.reload();
   await rebuildWithAgent(page);
   await expect(preview(page).getByTestId('agent-pass-status')).toContainText('finished');
-  await expect(preview(page).getByTestId('agent-pass-moves')).toContainText('Bea → Cy — Cy prefers days');
+  await expect(preview(page).getByTestId('agent-pass-moves')).toContainText(/Bea's .+ ⇄ Cy's .+ — Cy prefers days/);
 
   // Nothing replaced or discarded yet; the block is held.
   let s = await state(request);

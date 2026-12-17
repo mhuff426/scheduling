@@ -1,8 +1,8 @@
 # How the schedule generator works
 
-`generateSchedule` (`server/scheduler.ts`) builds a schedule for one schedule block. It turns the included shift types into seats, fills them one day at a time with a greedy ranking, repairs the result so fewer people end up short, retries the shifts still open, and then charges vacation for whatever shortfall remains.
+`generateSchedule` (`server/scheduler.ts`) builds a schedule for one schedule block. It turns the included shift types into seats and fills them in two phases. Phase 1 fills the counting seats one day at a time with a greedy ranking, keeping each person to their pace when there are more seats than required shifts, repairs the result so fewer people end up short and retries the counting shifts still open. Phase 2 then fills the standby seats in the gaps left. Last, it charges vacation for whatever shortfall remains.
 
-The figures it steers by, worked out before any seat is filled (included people, seats, required shifts, must-off days and year balances, unaffordable must-off days, preference standing, outlier caps, claim strength, overnight targets, the holiday tally from earlier blocks), come from `generatorFigures`. The agent-pass preview's side-by-side comparison (`versionMetrics`, `server/neverWorse.ts`) reads the same figures.
+The figures it steers by, worked out before any seat is filled (included people, seats, required shifts, must-off days and year balances, unaffordable must-off days, preference standing, outlier caps, claim strength, overnight targets, the holiday tally from earlier blocks, each person's pace), come from `generatorFigures`. The agent-pass preview's side-by-side comparison (`versionMetrics`, `server/neverWorse.ts`) reads the same figures.
 
 This document describes what the generator does **today**, the rules it follows, where it surprises people, and where it falls short. It is the first deliverable of #39. Changing the behaviour is out of scope here: each gap at the end is a candidate for its own issue.
 
@@ -22,9 +22,8 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Included shift types** | The shift types chosen for this schedule; others get no shifts. |
 | **Contractor shift** | A seat held by an outside contractor; the generator leaves it alone. |
 | **Rebuild** | Replacing a not-yet-started schedule with a newly built one. |
-| **Counting shift** / **Standby shift** | Counting shifts count toward required shifts and the shift maximum; standby shifts don't. |
-| **Required shifts** | Counting shifts a person owes in this schedule (capped at their shift maximum). |
-| **Shift maximum** | The most counting shifts the generator will give a person in this schedule. |
+| **Counting shift** / **Standby shift** | Counting shifts count toward required shifts; standby shifts don't. |
+| **Required shifts** | Counting shifts a person owes in this schedule: the requirement set on it. The generator gives no one more (ADR 0012). |
 | **Must-off day** | A day a person asked to be off; it may be covered by a vacation charge. |
 | **Unaffordable must-off day** | A must-off day in a vacation year where the person's must-off days outnumber their year balance; the generator may schedule over it. |
 | **Preferred-off day** | A day a person would like off; honoured when someone else can cover, never charged. |
@@ -35,8 +34,9 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Run** | Consecutive days one person works the same shift type, kept between its shortest and longest run. |
 | **Recovery days** | Days off owed after a stretch of worked days, outside-shift days included (1 after 2–4 days, 2 after 5+); soft. |
 | **Workable holiday** | A holiday that still has shifts; shared fairly across the calendar year. |
-| **Open shift** | A seat no one was eligible for. |
-| **Hard rule** | A rule no assignment may break (role, started, not away, one shift a day, 8 h rest; outside shifts count as shifts for the last two). |
+| **Open shift** | A seat no one was eligible for, often because everyone who could take it already had their required shifts. Left for people to pick up. |
+| **Pacing** | In a block with more counting seats than required shifts, keeping each person's counting shifts in step with their schedulable days, so the open shifts are spread across the block instead of left at its end. |
+| **Hard rule** | A rule no assignment may break (role, started, not away, one shift a day, 8 h rest; outside shifts count as shifts for the last two). Next to a standby shift the rest is waived: no shift may start during it. |
 | **Eligible** | Breaks no hard rule and nothing the caller's policy blocks on. |
 | **Consecutive-night limit** | The most overnight shifts in a row the generator will assign a person, outside shifts that cross midnight included. |
 | **Overnight shift** | A shift that crosses midnight. |
@@ -60,7 +60,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Charge-risk model** | A running prediction of each person's vacation charge as the schedule fills in. It covers their shortfall with the must-off days they haven't worked, through the shared settlement's per-person step (`settlePerson` in `shared/settlement.ts`), the same step the settle step (step 10) runs for everyone, so the prediction and the settled charges can't disagree. Code: `chargeModel` in `server/scheduler.ts`: `predictedCharge`, and `couldBeCharged`, which asks the same step whether one shift of shortfall would be charged. |
 | **Slack** | How many schedulable days a person has left, from this date to the end of the block, beyond what they still need to reach their required shifts. Lower slack means more urgent. |
 | **Run urgency** | How a day's slots are ordered before they are filled: runs below their minimum first, ungrouped shift types last. |
-| **Single-hop repair** | Moving one counting shift directly from someone above their required shifts to someone below theirs. Code: `trySingleHop`. |
+| **Single-hop repair** | Moving one counting shift to someone below their required shifts from a donor who takes an open shift in its place. Code: `trySingleHop`. |
 | **Rescue chain** | A bounded, recursive move: take a shift from a donor, then find that donor a replacement, and so on. Used only to prevent vacation charges. Code: `tryRescue`. |
 | **Roster figures** | For one person in a block: the mean and standard deviation of everyone else's preferred-off asks, with the SD floored at 1 day. The outlier cap and heavy askers both read them. Code: `rosterFigures`. |
 | **Protected day** | A donor's full-strength preferred-off day, from someone who isn't a heavy asker. Rescue chains never take a shift on it. |
@@ -72,10 +72,10 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 
 **In** (from `db` plus the admin's build choices):
 
-- **People:** the included people (`userIds`), each with this schedule's required shifts and shift maximum (`personValues`, ADR 0006), roles, start date, consecutive-night limit and overnight preference.
+- **People:** the included people (`userIds`), each with this schedule's required shifts (`personValues`, ADR 0006), roles, start date, consecutive-night limit and overnight preference.
 - **Shifts:** the included shift types (`shiftTypeIds`), with their days, headcount, times, standby flag and run range (`minRun`/`maxRun`), plus contractor shifts, whose seats are removed before filling.
 - **Time off:** must-off days (`timeOff` type `vacation`), preferred-off days (`timeOff` type `preferred`) and away time.
-- **Outside shifts:** each person's outside shifts (`outsideShifts`, at their outside shift type's times), on any date, so ones just outside the block still need their rest. They are hard rules and count toward the consecutive-night limit and recovery days, but never fill a seat or count toward required shifts, the shift maximum, overnight shares or targets, or holidays worked.
+- **Outside shifts:** each person's outside shifts (`outsideShifts`, at their outside shift type's times), on any date, so ones just outside the block still need their rest. They are hard rules and count toward the consecutive-night limit and recovery days, but never fill a seat or count toward required shifts, overnight shares or targets, or holidays worked.
 - **Holidays:** non-workable ones remove the day's slots; workable ones drive holiday fairness, with `settings.holidaysRequiredPerYear`.
 - **Overnight targets:** worked out once per build, before the greedy pass, from each included person's overnight preference and required shifts and the seats being filled: overnight counting seats and all counting seats, after contractor shifts are taken out (standby seats count for neither). See [How overnight preferences become targets](#how-overnight-preferences-become-targets). Code: `overnightSeats`, `overnightTargets` (`server/overnightTargets.ts`).
 - **Other schedules:** year balances count every other saved schedule, later blocks built first included, because a balance belongs to the vacation year. Holiday counts and preference standing count only **earlier blocks**: schedules that end before this block starts. The rotation cursor.
@@ -94,7 +94,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 
 ### Hard limits (the generator never breaks these)
 
-Eligibility comes from `checkEligibility` in `server/eligibility.ts`, called with `GENERATOR_POLICY` (ADR 0001):
+Eligibility comes from `checkEligibility` in `server/eligibility.ts`, called with `GENERATOR_POLICY` (ADR 0001), or in the greedy pass `GREEDY_PASS_POLICY`, which also blocks on pacing:
 
 | Check | Generator policy |
 |---|---|
@@ -102,13 +102,16 @@ Eligibility comes from `checkEligibility` in `server/eligibility.ts`, called wit
 | Person has started | always blocks (hard rule) |
 | Person isn't on away time | always blocks (hard rule) |
 | No other shift that day, outside shifts included | always blocks (hard rule) |
-| 8 hours of rest either side of every held shift and every outside shift | always blocks (hard rule) |
+| 8 hours of rest either side of every held shift and every outside shift; next to a held standby shift (or when the new shift is standby), only that no shift starts during the standby shift (ADR 0011) | always blocks (hard rule) |
 | Affordable must-off day | **blocks** |
 | Unaffordable must-off day | **ignored** (it's handled by ranking instead, via a strong claim) |
 | Consecutive-night limit (all overnight types together, plus outside overnights before or straight after) | **blocks** |
-| Shift maximum (counting shifts only) | **blocks** |
+| Already holds their required shifts (counting shifts only, ADR 0012) | **blocks** |
+| Ahead of their pace (counting shifts only, [pacing](#pacing)) | **blocks** in the greedy pass only; repair, rescue chains and the open-shift retry ignore it |
 
-Other callers use other policies: admin reassign *warns* on the limits, and a trade *ignores* the night limit and the shift maximum. So a schedule can legitimately end up outside these limits after the build. Those callers also check the change for an **overdrawn year** (a dry-run settle, step 10): admin reassign warns the admin, who confirms; a swap or giveaway claim is refused, and the Trades screen leaves such swaps and claims out of what it offers.
+The agent pass checks each move with the same policy, so it can't give anyone more than their required shifts either.
+
+Other callers use other policies: admin reassign *warns* on the night limit, and a trade *ignores* it. Neither has a required-shifts limit: an admin or a trade may take someone past their required shifts, which makes the shift an extra day. So a schedule can legitimately end up outside these limits after the build. Those callers also check the change for an **overdrawn year** (a dry-run settle, step 10): admin reassign warns the admin, who confirms; a swap or giveaway claim is refused, and the Trades screen leaves such swaps and claims out of what it offers.
 
 ### Soft goals, in the order the greedy pass actually applies them
 
@@ -135,24 +138,25 @@ After the greedy pass, the repair passes push hardest on required shifts and vac
 
 ```mermaid
 flowchart TD
-  A[1. Build slots<br/>drop closed holidays + contractor seats] --> B[2. Affordability<br/>unaffordable must-offs become strong claims]
+  A[1. Build slots<br/>drop closed holidays + contractor seats<br/>split counting from standby] --> B[2. Affordability<br/>unaffordable must-offs become strong claims]
   B --> C[3. Preference claims<br/>outlier cap x standing]
-  C --> D[4. Required shifts, capped at shift maximums]
+  C --> D[4. Required shifts]
   D --> E[5. Seed holiday counts from earlier blocks]
-  E --> F[6. Greedy fill, day by day<br/>slots ordered by run urgency, candidates by tie-break list]
+  E --> F[6. Phase 1: greedy fill of counting seats, day by day<br/>slots ordered by run urgency, candidates by tie-break list<br/>each person kept to their pace]
   F --> G[7. Single-hop repair to a fixpoint]
   G --> H{8. Anyone still predicted<br/>to be charged?}
   H -- yes --> I[Rescue chains<br/>depth 3, fan-out 8, budget 1200]
   I -- progress --> G
   I -- no progress --> R
-  H -- no --> R[9. Retry open shifts<br/>greedy comparator, up to shift maximums]
-  R --> J[10. Settle vacation<br/>shortfall charges on unworked must-off days]
+  H -- no --> R[9. Retry open counting shifts<br/>greedy comparator, only to people below required]
+  R --> S[9b. Phase 2: greedy fill of standby seats, day by day<br/>then one retry of open standby seats]
+  S --> J[10. Settle vacation<br/>shortfall charges on unworked must-off days]
   J --> K[11. summarizeSchedule<br/>counts, overnight shares + warnings]
 ```
 
 ### 1. Slots
 
-`scheduleSlots` (`shared/slots.ts`) creates one slot per seat for every included shift type on every day it is due. A daily shift is due every day; a weekly one on its day of the week. A shift needs `staffRequired` seats, at least 1. Days that are non-workable holidays get no slots. `withoutContractorShifts` then removes one seat for each contractor shift. Slots are grouped by date; the order within a day is decided later, in step 6.
+`scheduleSlots` (`shared/slots.ts`) creates one slot per seat for every included shift type on every day it is due. A daily shift is due every day; a weekly one on its day of the week. A shift needs `staffRequired` seats, at least 1. Days that are non-workable holidays get no slots. `withoutContractorShifts` then removes one seat for each contractor shift. Slots are split into counting seats and standby seats, each grouped by date; the order within a day is decided later, in step 6 for counting seats and step 9b for standby seats.
 
 ### 2. Affordability
 
@@ -166,13 +170,13 @@ The generator takes each person's year balance before this block for each vacati
 - **Claim** of a full-strength preferred-off day = the person's standing. Demoted days = 0.25, unaffordable must-off days = 2.0, and every other day = 0.
 - **Heavy askers** (`heavyAskers`) use the same roster figures, with a threshold of `mean + 2 × max(sd, 1)`.
 
-### 4. Required shifts and maximums
+### 4. Required shifts
 
 ```
-required shifts = min( requirement set for the schedule, shift maximum )      (requiredShifts in shared/settlement.ts)
+required shifts = the requirement set for the schedule      (requiredShifts in shared/settlement.ts)
 ```
 
-The generator works to give each person their **required shifts**, already capped at their shift maximum. Must-off days never lower them. So someone with 10 required shifts and 2 affordable must-off days still needs 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 10) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
+The generator works to give each person their **required shifts**, and gives no one more (ADR 0012): once someone holds them, eligibility blocks them from any further counting shift, and a seat no one else can take is left as an open shift. Must-off days don't lower them. So someone with 10 required shifts and 2 affordable must-off days still needs 10: if the block has the work, they get 10 shifts and no vacation charge. A shortfall only appears at the end, when someone couldn't be given enough shifts, and settlement (step 10) covers it from their unworked must-off days. At the end, counting shifts + vacation charges = required shifts, unless part of the shortfall is uncovered.
 
 The greedy tiers, slack, single-hop repair, rescue chains and the charge-risk model all use this same number.
 
@@ -182,14 +186,14 @@ Workable holidays are found from 1 January of the block's start year to the end 
 
 ### 6. Greedy fill, day by day
 
-The generator goes through the dates in order. **Before** filling each day, it sorts that day's slots by run urgency:
+Phase 1 fills **counting seats only**; standby seats wait for phase 2 (step 9b), so a standby shift never takes a day someone could have worked a counting shift. The generator goes through the dates in order. **Before** filling each day, it sorts that day's counting slots by run urgency, among the counting shift types:
 
 1. A run-grouped shift type with an eligible holder who is **below** its minimum run
 2. … with an eligible holder **inside** its run range
 3. Run-grouped, but no run can continue (a new run starts today)
 4. Not run-grouped
 
-Ties rotate by day number, so position in the shift-type list doesn't always win. As a result, a run that is continuing claims its holder before another shift type can take them.
+Ties rotate by day number, so position in the shift-type list doesn't always win. As a result, a run that is continuing claims its holder before another shift type can take them. A standby run never competes here: its seats aren't filled until phase 2.
 
 For each slot, `fillSlot` takes every eligible person and sorts them. The first difference decides:
 
@@ -212,7 +216,7 @@ For each slot, `fillSlot` takes every eligible person and sorts them. The first 
 | 15 | Counting shifts held (counting slots) | fewest |
 | 16 | Rotation: `(index in db.users + cursor) mod n` | lowest |
 
-The winner gets the slot and the rotation cursor moves on one. If no one is eligible, the slot goes to `unfilled` as an open shift, to be tried again in step 9.
+The winner gets the slot and the rotation cursor moves on one. If no one is eligible, the slot goes to `unfilled` as an open shift, to be tried again in step 9 (counting) or at the end of step 9b (standby). The standby-only parts of the table (tiers 5, 6 and 13 on standby slots) apply in step 9b.
 
 **Effective claim:** a person's claim counts as 0 only when `atRiskNow`: they have **no slack left** (raw slack ≤ 0, so the schedulable days left from this date are no more than the counting shifts they still need to reach required) **and** they **could be charged** (`couldBeCharged`, the same test as tier 7: a must-off day they haven't worked, in a vacation year with balance left). Until then a missed day can still be made up later in the block, so their preferred-off days keep their full claim. Their own risk of a charge overrides their own preference, but never anyone else's. This test is for the greedy pass only; the repair passes use the real `predictedCharge` from actual counts.
 
@@ -236,16 +240,33 @@ For example, at a 50% roster share with three people of equal required shifts, a
 
 **Recovery penalty** is 1 when the person's last stretch of worked days (outside-shift days count as worked) would get fewer rest days than `recoveryNeed` asks for. Continuing the same shift type the very next day is a run, not a return from rest, so it is never penalised.
 
+#### Pacing
+
+Filled day by day with no brake, a block with more counting seats than required shifts would have everyone reach their required shifts well before its end, and every open shift would land after that date. Pacing spreads them instead. It applies only when the counting seats (after contractor shifts) outnumber the included people's required shifts added up, each lowered to the person's schedulable days: the same figures as the build confirmation's capacity check (`scheduleCapacity`), so pacing is on exactly when that check says seats will be left open. Otherwise every seat may be needed and nothing is paced.
+
+Each person's pace is worked out once per build, in `generatorFigures().pacing`: for each date *d* of the block, the most counting shifts they may hold through *d*:
+
+```
+pace(d) = ceil(required shifts × share(d)) + buffer
+share(d) = their schedulable days up to and including d ÷ their schedulable days in the whole block
+buffer   = the longest finite maximum run among the included counting shift types;
+           if none has one, the longest minimum run; at least 1
+```
+
+The share is measured against the person's own schedulable days, so someone with must-off days late in the block isn't held back early in it: they are paced over the days they can work. Someone with no schedulable days isn't paced.
+
+During the greedy pass, eligibility blocks a counting shift that would put the person above their pace on that date (`GREEDY_PASS_POLICY`), except one that continues a run of the same shift type still shorter than its minimum: pacing never cuts a run short. Repair, rescue chains and the open-shift retry (steps 7–9) ignore pacing, so it never leaves anyone short of their required shifts. Standby seats aren't paced.
+
 ### 7. Single-hop repair
 
-`runSingleHopFixpoint` keeps looping until a full loop moves nothing. Receivers are everyone below their required shifts. Those with a predicted charge go first, largest charge first, then higher standing; everyone else follows in roster order. For each receiver, `trySingleHop` considers every counting shift held by someone strictly **above their required shifts** that the receiver is eligible for. So repair never leaves a donor below required: that would only move the shortfall, and maybe a vacation charge, to someone else. It prefers:
+`runSingleHopFixpoint` keeps looping until a full loop moves nothing. Receivers are everyone below their required shifts. Those with a predicted charge go first, largest charge first, then higher standing; everyone else follows in roster order. For each receiver, `trySingleHop` considers every counting shift held by someone else that the receiver is eligible for. No one holds more than their required shifts, so the donor must take an open shift they're eligible for in its place; repair never leaves a donor below required, as that would only move the shortfall, and maybe a vacation charge, to someone else. It ranks the shifts by:
 
 1. dates where the receiver has a lower claim
 2. no recovery penalty for the receiver
 3. the donor's shift at a run boundary, rather than mid-run
 4. the donor with the most counting shifts
 
-and moves the best one.
+and moves the first of the best 8 whose donor can take an open shift. Repair ignores pacing, as do the rescue chains and the retry.
 
 ### 8. Rescue chains
 
@@ -262,7 +283,13 @@ A round that lowers the total predicted charge triggers single-hop repair again 
 
 Repair moves shifts around, so someone who wasn't eligible for an open shift during the greedy pass may be eligible now. After the rescue chains, each open shift, in date order, goes through `fillSlot` again: it goes to the best eligible person, ranked by the same comparator as the greedy pass, less the overnight target tier (tier 14), and the rotation cursor moves on one. A shift that still has no one eligible stays open.
 
-Filling every slot is the first goal, so an open shift may go to someone already at or above their required shifts, up to their shift maximum (eligibility blocks beyond it). Claims only rank people here too: if the only eligible person prefers that day off, they still get the shift. Repair doesn't run again afterwards, because giving out an open shift never leaves anyone further below their required shifts.
+An open shift goes only to someone still below their required shifts: eligibility blocks anyone who already has them, so the retry never makes an extra day (ADR 0012). Claims only rank people here too: if the only eligible person prefers that day off, they still get the shift. Repair doesn't run again afterwards, because giving out an open shift never leaves anyone further below their required shifts.
+
+### 9b. Phase 2: standby seats
+
+Once every counting seat has been filled, repaired and retried, the standby seats are filled day by day, in date order, the same way as step 6: each day's standby slots are sorted by run urgency among the standby shift types, and each slot goes to the best eligible person by the same comparator. Someone already holding a counting shift that day is ruled out by one shift a day, so standby only fills the gaps phase 1 left. Then each standby seat still open goes through `fillSlot` once more, less the overnight target tier; one still with no one eligible stays open.
+
+Repair never moves standby shifts, so it doesn't run again: a standby shift can't raise anyone's counting shifts.
 
 ### 10. Settle vacation
 
@@ -301,7 +328,8 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 | Rescue depth / fan-out | 3 / 8 | `tryRescue` | How deep and wide a rescue chain may search. |
 | `rescueBudget` | 1,200 | `generateSchedule` | Total `tryRescue` calls across the whole rescue phase. |
 | Rescue rounds | `people + 1` | `generateSchedule` | Most rescue rounds. |
-| `REST_MINUTES` | 480 (8 h) | eligibility.ts | Minimum rest either side of a shift. |
+| `REST_MINUTES` | 480 (8 h) | eligibility.ts | Minimum rest either side of a shift; waived next to a standby shift. |
+| Pacing buffer | longest finite max run of the counting types, else longest min run, at least 1 | `pacingBuffer` | How far ahead of their pace someone may get. A bigger buffer lets people get further ahead, so more open shifts are left near the end. |
 
 ---
 
@@ -311,8 +339,10 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 - **Preferences outrank required shifts in the greedy pass.** Claim is tier 1 and required shifts is tier 5. A person with no preference on a date beats someone below their required shifts who prefers that date off. The repair passes may later move shifts the other way.
 - **Your own risk of a charge overrides your own preferred-off day, never anyone else's.** Once someone has no slack left and could be charged, they can be scheduled on their own preferred-off day to save the charge. Before that, a must-off day doesn't weaken their preferred-off days at all: someone with no claim on the date works it instead.
 - **When seats run short, a shortfall that would be charged is filled before one that wouldn't.** Between two people below their required shifts with the same slack, the one whose shortfall would cost vacation gets the seat, and the other is left with an uncovered shortfall (fewer shifts, no charge). Repair doesn't undo this: it never takes a shift from someone below their required shifts.
+- **Standby is filled last.** Every counting seat in the block, repair and the open-shift retry included, is filled before any standby seat (step 9b). So a standby run, whatever its minimum, never holds someone on a day a counting seat needed them, and a standby seat is left open rather than a counting seat. When people are scarce, this can leave more standby seats open than filling both kinds day by day did.
 - **Standby slots go to people who don't need counting shifts.** On a standby slot, people at or above their required shifts go first, so people who still need counting shifts don't lose a day to standby. Among people on the same side of their required shifts, whoever has the most slack goes first, since they can best afford to lose the day. Standby duty rotates by who has held that standby type least.
-- **A shift maximum below required shifts lowers the required shifts.** The maximum always wins.
+- **More seats than required shifts leaves open shifts.** The generator gives no one more than their required shifts (ADR 0012), so when a block's counting seats outnumber everyone's required shifts added up, the rest are left as open shifts for people to pick up, even if someone could have worked them. [Pacing](#pacing) spreads them across the block.
+- **Pacing still leaves more open shifts near the end.** Seats being plentiful, everyone tends to run a buffer ahead of their pace, so they reach their required shifts about buffer ÷ required shifts of the way before the block ends, and the open shifts thicken towards it. In the Jan–Mar 2027 block (buffer 4), the 47 open counting shifts went from all on or after Mar 9 to 10 in February, 8 in early March and 29 from Mar 16 on.
 - **Rescue chains may take a heavy asker's preferred-off day, or a demoted one,** to save someone else a charge. They never take a protected day.
 - **Holiday fairness is counted by calendar year of the block's start.** A block that crosses New Year counts its January holidays toward the start year.
 - **Asking for fewer overnight shifts is met only as far as others take them.** When overnight seats are scarce, asks above the roster share are kept and everyone else comes down; when they are plentiful, everyone goes up by the same points, low askers included. So a low ask lowers someone's target only when others ask for more, and even then the generator only steers toward the target (tier 14, below claims, required shifts, runs and recovery days): overnight shifts nobody else can take still go to the low asker.
@@ -322,8 +352,8 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 
 ## Limitations: what the algorithm can't do
 
-- **It's greedy and day by day.** No day is revisited except by the repair passes and the retry of open shifts. Earlier dates get first pick of people, and the only look-ahead is a count of each person's remaining schedulable days. It finds a good schedule, not the best one. (A constraint solver is already listed under *Parked / future work* in the README.)
-- **Repair is narrow.** Single-hop moves only counting shifts, only from people above their required shifts, one shift at a time. Rescue chains are capped (depth 3, fan-out 8, budget 1,200, `people + 1` rounds), so in a heavily oversubscribed block they can stop with charges that could have been avoided.
+- **It's greedy and day by day.** No day is revisited except by the repair passes, the retry of open shifts and phase 2's standby fill. Earlier dates get first pick of people, and the only look-ahead is a count of each person's remaining schedulable days. It finds a good schedule, not the best one. (A constraint solver is already listed under *Parked / future work* in the README.)
+- **Repair is narrow.** Single-hop moves only counting shifts, one shift at a time, and only when the donor can take an open shift in its place. Rescue chains are capped (depth 3, fan-out 8, budget 1,200, `people + 1` rounds), so in a heavily oversubscribed block they can stop with charges that could have been avoided.
 - **Runs and recovery days are soft in repair.** Single-hop prefers run boundaries and rested receivers, but can still split a run or cut into recovery days. Rescue chains ignore recovery days completely.
 - **No record of why.** Warnings are rebuilt afterwards from the outcome. "Unresolvable without overriding protected preferred days" is an inference, not something the generator saw happen.
 - **Performance.** Every single-hop and rescue step filters and sorts the whole assignment list. That's fine for one team's block, but it will grow faster than linearly with team size and block length.

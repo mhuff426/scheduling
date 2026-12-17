@@ -22,7 +22,9 @@ const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User
 
 function mkDb(): Db {
   return {
-    users: [mkUser('admin', 'Ada', { roles: ['role-admin'] }), mkUser('a', 'Ann'), mkUser('b', 'Ben')],
+    // Ben owes more shifts than the block has left for him (9 of 10), so he
+    // may take more (ADR 0012).
+    users: [mkUser('admin', 'Ada', { roles: ['role-admin'] }), mkUser('a', 'Ann'), mkUser('b', 'Ben', { requiredShifts: 10 })],
     roles: [], shiftTypes: [day], settings: { maxVacationPerDay: 2, cadence },
     timeOff: [], schedules: [], trades: [], notifications: [], awayTime: [], holidays: [],
     meta: { rotationCursor: 0 }, agentRuns: [],
@@ -44,6 +46,9 @@ function started() {
 const runOf = (db: Db): AgentRun => db.agentRuns![0];
 const handTo = (a: Assignment, userId: string, reason = 'Ben asked for more'): AgentToolCall =>
   ({ tool: 'reassign', date: a.date, shiftTypeId: a.shiftTypeId, from: { kind: 'person', userId: a.userId }, to: { kind: 'person', userId }, reason });
+// A swap leaves everyone's count as it was, so it keeps the never-worse limits.
+const swap = (first: Assignment, second: Assignment, reason = 'Ben asked for more'): AgentToolCall =>
+  ({ tool: 'swap', first, second, reason });
 const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments.filter((a) => a.userId === userId);
 
 // ---- moves are applied, a blocked one goes back with its reason, nothing is saved ----
@@ -52,7 +57,7 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
   const [mine] = heldBy(run, 'a');
   const [bens] = heldBy(run, 'b');
   // Handing Ben a shift he already holds is refused.
-  const agent = scriptedAgent({ calls: [handTo(mine, 'b'), handTo(bens, 'b'), { tool: 'compare' }, { tool: 'finish' }] });
+  const agent = scriptedAgent({ calls: [swap(mine, bens), handTo(bens, 'b'), { tool: 'compare' }, { tool: 'finish' }] });
   await runAgentPass(memory(db), run.id, agent);
 
   assert.deepStrictEqual(agent.results[0], { ok: true });
@@ -126,7 +131,8 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
 {
   const { db, run } = started();
   const [mine] = heldBy(run, 'a');
-  await runAgentPass(memory(db), run.id, scriptedAgent({ calls: [handTo(mine, 'b')], fail: 'The agent pass timed out after 15 minutes.' }));
+  const [bens] = heldBy(run, 'b');
+  await runAgentPass(memory(db), run.id, scriptedAgent({ calls: [swap(mine, bens)], fail: 'The agent pass timed out after 15 minutes.' }));
   const preview = agentRunPreview(db, runOf(db));
   assert.strictEqual(preview.status, 'failed');
   assert.strictEqual(preview.error, 'The agent pass timed out after 15 minutes.');

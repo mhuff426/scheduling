@@ -111,7 +111,7 @@ test("a reassign that changes Bea's settlement notifies her, and she can dismiss
       schedules: [{
         ...schedule,
         id: 'sch-2099', startDate: '2099-01-01', endDate: '2099-01-31',
-        personValues: { 'u-bea': { requiredShifts: 1, shiftMaximum: null } },
+        personValues: { 'u-bea': { requiredShifts: 1 } },
         assignments: [{ userId: 'u-bea', date: '2099-01-05', shiftTypeId: 's-day' }],
       }],
     },

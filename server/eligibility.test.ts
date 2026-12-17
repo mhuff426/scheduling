@@ -1,7 +1,7 @@
 // Smoke test: tsx server/eligibility.test.ts
 import assert from 'assert';
 import {
-  checkEligibility, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY, scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings,
+  checkEligibility, restOk, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY, scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings,
 } from './eligibility.js';
 import { outsideShiftFacts } from '../shared/dayFacts.js';
 import type { EligibilityPolicy, HeldShifts } from './eligibility.js';
@@ -12,8 +12,10 @@ const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '1
 const mgr: ShiftType = { ...day, id: 'mgr', name: 'Manager', allowedRoles: ['role-mgr'] };
 const shiftTypes: Record<string, ShiftType> = { day, mgr };
 
+// Ben owes enough shifts that the generator's required-shifts limit only
+// comes into play where a case sets it.
 const mkUser = (extra: Partial<User> = {}): User => ({
-  id: 'b', name: 'Ben', roles: ['role-employee'], vacationDays: 10, color: '#888', ...extra,
+  id: 'b', name: 'Ben', roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 20, ...extra,
 });
 const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ userId, date, shiftTypeId });
 const noFacts: DayFacts = { mustOff: () => null, isAway: () => false, ...outsideShiftFacts([]) };
@@ -25,10 +27,11 @@ const POLICIES: [string, EligibilityPolicy][] = [
 function check({
   person = mkUser(), date = '2099-01-10', shiftType = day, assignments = [] as Assignment[],
   facts = noFacts, policy = TRADE_POLICY as EligibilityPolicy, held = undefined as HeldShifts | undefined,
+  types = shiftTypes,
 } = {}) {
   return checkEligibility({
-    person, date, shiftType, shiftTypes, facts, policy,
-    held: held ?? scheduleHeldShifts(assignments, person.id, shiftTypes),
+    person, date, shiftType, shiftTypes: types, facts, policy,
+    held: held ?? scheduleHeldShifts(assignments, person.id, types),
   });
 }
 
@@ -108,6 +111,95 @@ for (const [name, policy] of POLICIES) {
   );
   // Someone else's shifts don't count.
   assert.strictEqual(check({ policy, assignments: [A('a', '2099-01-10', 'day'), A('a', '2099-01-09', 'night')] }).eligible, true, name);
+}
+
+// ---- standby shifts waive rest (ADR 0011): next to a standby shift the only
+// rule is that no shift starts while the person is on standby. One shift a
+// day still applies, and two counting shifts still need 8 hours of rest ----
+{
+  const backup: ShiftType = { ...day, id: 'backup', name: 'Backup', startTime: '00:00', endTime: '23:59', standby: true };
+  const accNight: ShiftType = { ...day, id: 'accNight', name: 'Acc Night', startTime: '19:00', endTime: '07:00' };
+  const accDay: ShiftType = { ...day, id: 'accDay', name: 'Acc Day', startTime: '07:00', endTime: '19:00' };
+  const accShort: ShiftType = { ...day, id: 'accShort', name: 'ACC Short', startTime: '10:00', endTime: '22:00' };
+  // A standby shift that runs overnight, so a shift the next date can start during it.
+  const onCall: ShiftType = { ...day, id: 'onCall', name: 'On Call', startTime: '18:00', endTime: '08:00', standby: true };
+  // Kept to this block: later cases see only the shared shift types.
+  const types: Record<string, ShiftType> = { ...shiftTypes, backup, accNight, accDay, accShort, onCall };
+  for (const [name, policy] of POLICIES) {
+    // On Call on the 1st runs to 08:00 on the 2nd: an Acc Day at 07:00 starts during it.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-02', shiftType: accDay, assignments: [A('b', '2099-03-01', 'onCall')] }),
+      { eligible: false, reason: 'That shift would start while Ben is on their On Call standby shift.' }, `${name}: starts during standby`
+    );
+    // The other way round: On Call on the 1st would contain the start of a held Acc Day.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-01', shiftType: onCall, assignments: [A('b', '2099-03-02', 'accDay')] }),
+      { eligible: false, reason: "Ben's Acc Day shift would start during that On Call standby shift." }, `${name}: standby contains a held start`
+    );
+    // The night started before standby, so it may run into it, whichever is held.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-01', 'accNight')] }),
+      { eligible: true, warnings: [] }, `${name}: Backup after an Acc Night`
+    );
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-01', shiftType: accNight, assignments: [A('b', '2099-03-02', 'backup')] }),
+      { eligible: true, warnings: [] }, `${name}: Acc Night before a Backup`
+    );
+    // A day shift may start the morning after standby, with no rest between.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-03', shiftType: accDay, assignments: [A('b', '2099-03-02', 'backup')] }),
+      { eligible: true, warnings: [] }, `${name}: Acc Day after a Backup`
+    );
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-03', 'accDay')] }),
+      { eligible: true, warnings: [] }, `${name}: Backup before an Acc Day`
+    );
+    // ACC Short ends 22:00 the day before, two hours before Backup starts.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-01', shiftType: accShort, assignments: [A('b', '2099-03-02', 'backup')] }),
+      { eligible: true, warnings: [] }, `${name}: ACC Short before a Backup`
+    );
+    // One shift a day still applies to standby.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-02', shiftType: accNight, assignments: [A('b', '2099-03-02', 'backup')] }),
+      { eligible: false, reason: 'Ben already works a shift that day.' }, `${name}: Acc Night the same day as a Backup`
+    );
+    // On Call on the 1st ends at 08:00 on the 2nd: a Day starting then is allowed,
+    // whichever is held.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-02', assignments: [A('b', '2099-03-01', 'onCall')] }),
+      { eligible: true, warnings: [] }, `${name}: starts exactly when standby ends`
+    );
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-01', shiftType: onCall, assignments: [A('b', '2099-03-02', 'day')] }),
+      { eligible: true, warnings: [] }, `${name}: standby ends exactly when a held shift starts`
+    );
+    // A shift starting exactly when standby begins falls on the standby's own
+    // date, so one shift a day blocks it before the standby rule is reached:
+    // a shift on another date can't start at that instant. (The rule's own
+    // boundary is checked directly below.)
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-01', shiftType: { ...accDay, startTime: '18:00', endTime: '23:00' }, assignments: [A('b', '2099-03-01', 'onCall')] }),
+      { eligible: false, reason: 'Ben already works a shift that day.' }, `${name}: starts exactly when standby begins`
+    );
+    // Two standby shifts: Backup on the 2nd would start during On Call on the 1st.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-01', 'onCall')] }),
+      { eligible: false, reason: 'That shift would start while Ben is on their On Call standby shift.' }, `${name}: standby during standby`
+    );
+    // Two counting shifts still need 8 hours: Acc Night on the 1st ends 07:00
+    // on the 2nd, just as an Acc Day would start.
+    assert.deepStrictEqual(
+      check({ types, policy, date: '2099-03-02', shiftType: accDay, assignments: [A('b', '2099-03-01', 'accNight')] }),
+      { eligible: false, reason: 'Ben would have less than 8 hours of rest around that shift.' }, `${name}: counting shifts still need rest`
+    );
+  }
+  // The standby rule's own boundary, past one shift a day: standby's start
+  // counts as during it. A shift starting at 18:00, as On Call does, starts
+  // during it; one starting a minute earlier only runs into it.
+  const held = [A('b', '2099-03-01', 'onCall')];
+  assert.strictEqual(restOk(held, types, '2099-03-01', { ...accDay, startTime: '18:00', endTime: '23:00' }), false, 'starts exactly when standby begins');
+  assert.strictEqual(restOk(held, types, '2099-03-01', { ...accDay, startTime: '17:59', endTime: '23:00' }), true, 'starts a minute before standby');
 }
 
 // ---- outside shifts are hard rules under every policy: no other shift that
@@ -212,33 +304,49 @@ for (const [name, policy] of POLICIES) {
   assert.strictEqual(check({ policy: GENERATOR_POLICY, person, date: '2099-01-10', shiftType: { ...day, startTime: '10:00', endTime: '11:00' }, facts: outsideOn(['2099-01-08']) }).eligible, true, 'not an overnight');
 }
 
-// ---- shift maximum: the generator blocks, admin is warned, trades ignore it ----
+// ---- required shifts: the generator blocks a counting shift once someone
+// holds their required shifts (ADR 0012); admin reassign and trades don't ----
 {
-  const person = mkUser({ maxShiftsOverride: 2 });
+  const person = mkUser({ requiredShifts: 2 });
   const standby: ShiftType = { ...day, id: 'standby', name: 'Standby', standby: true };
   shiftTypes.standby = standby;
   const two = [A('b', '2099-01-05', 'day'), A('b', '2099-01-06', 'day'), A('b', '2099-01-07', 'standby')];
-  const atMax = { eligible: false, reason: 'Ben is already at their maximum of 2 shifts for this schedule.' };
-  assert.deepStrictEqual(check({ policy: GENERATOR_POLICY, person, assignments: two }), atMax, 'generator');
   assert.deepStrictEqual(
-    check({ policy: ADMIN_REASSIGN_POLICY, person, assignments: two }),
-    { eligible: true, warnings: [{ kind: 'shift maximum', message: atMax.reason }] }, 'admin'
+    check({ policy: GENERATOR_POLICY, person, assignments: two }),
+    { eligible: false, reason: 'Ben already has their 2 required shifts for this schedule.' }, 'generator'
   );
+  assert.deepStrictEqual(check({ policy: ADMIN_REASSIGN_POLICY, person, assignments: two }), { eligible: true, warnings: [] }, 'admin');
   assert.deepStrictEqual(check({ policy: TRADE_POLICY, person, assignments: two }), { eligible: true, warnings: [] }, 'trade');
+  // No required shifts: the generator gives them no counting shift at all.
+  assert.deepStrictEqual(
+    check({ policy: GENERATOR_POLICY, person: mkUser({ requiredShifts: null }) }),
+    { eligible: false, reason: 'Ben already has their 0 required shifts for this schedule.' }, 'generator: none required'
+  );
   for (const [name, policy] of POLICIES) {
     assert.strictEqual(check({ policy, person, assignments: two, shiftType: standby }).eligible, true, `${name}: standby never counts`);
-    assert.strictEqual(check({ policy, person, assignments: two.slice(1) }).eligible, true, `${name}: under the maximum`);
+    assert.strictEqual(check({ policy, person, assignments: two.slice(1) }).eligible, true, `${name}: below required shifts`);
     const held = scheduleHeldShifts(two, 'b', shiftTypes, [two[0]]);
     assert.strictEqual(check({ policy, person, held }).eligible, true, `${name}: the shift given up doesn't count`);
   }
 }
 
+// ---- no policy warns about how many shifts someone holds: far above their
+// required shifts, admin reassign and trades let them take another with no
+// warning (only the generator stops at required shifts, ADR 0012) ----
+{
+  const person = mkUser({ requiredShifts: 1 });
+  const many = ['05', '06', '07', '08'].map((d) => A('b', `2099-01-${d}`, 'day'));
+  for (const policy of [ADMIN_REASSIGN_POLICY, TRADE_POLICY])
+    assert.deepStrictEqual(check({ policy, person, assignments: many }), { eligible: true, warnings: [] });
+}
+
 // ---- when several rules break, the blocking reason is the first, in a fixed
-// order: role, must-off, started, away, one shift a day, rest, nights, maximum ----
+// order: role, must-off, started, away, one shift a day, rest, nights,
+// required shifts ----
 {
   const facts: DayFacts = { ...noFacts, mustOff: () => ({ affordable: true }), isAway: () => true };
   const everything = {
-    person: mkUser({ roles: [], startDate: '2099-02-01', maxConsecutiveNights: 1, maxShiftsOverride: 1 }),
+    person: mkUser({ roles: [], startDate: '2099-02-01', maxConsecutiveNights: 1, requiredShifts: 1 }),
     shiftType: { ...night, allowedRoles: ['role-mgr'] }, facts,
     assignments: [A('b', '2099-01-09', 'night'), A('b', '2099-01-10', 'eve')],
   };
@@ -257,7 +365,7 @@ for (const [name, policy] of POLICIES) {
     const r = check({ ...everything, policy: GENERATOR_POLICY });
     reasons.push(r.eligible ? 'eligible' : r.reason);
     // Admin reassign blocks on the same hard rules and must-off day; it only
-    // warns on the last two (nights, maximum).
+    // warns on nights and has no required-shifts limit.
     if (i < 6) assert.deepStrictEqual(check({ ...everything, policy: ADMIN_REASSIGN_POLICY }), r, 'admin and generator agree on hard rules');
   }
   assert.deepStrictEqual(reasons, [
@@ -268,17 +376,17 @@ for (const [name, policy] of POLICIES) {
     'Ben already works a shift that day.',
     'Ben would have less than 8 hours of rest around that shift.',
     'Ben would exceed their 1-night limit on consecutive overnight shifts.',
-    'Ben is already at their maximum of 1 shifts for this schedule.',
+    'Ben already has their 1 required shift for this schedule.',
   ]);
 }
 
 // ---- a limit set to warn makes the person eligible, listing every warning ----
 {
   const warnAll: EligibilityPolicy = {
-    affordableMustOff: 'warn', unaffordableMustOff: 'warn', consecutiveNightLimit: 'warn', shiftMaximum: 'warn',
+    affordableMustOff: 'warn', unaffordableMustOff: 'warn', consecutiveNightLimit: 'warn', requiredShifts: 'ignore',
   };
   const r = check({
-    policy: warnAll, person: mkUser({ maxConsecutiveNights: 1, maxShiftsOverride: 1 }), shiftType: night,
+    policy: warnAll, person: mkUser({ maxConsecutiveNights: 1, requiredShifts: 1 }), shiftType: night,
     facts: mustOffOn(true), assignments: [A('b', '2099-01-09', 'night')],
   });
   assert.deepStrictEqual(r, {
@@ -286,22 +394,21 @@ for (const [name, policy] of POLICIES) {
     warnings: [
       { kind: 'must-off day', message: "2099-01-10 is one of Ben's must-off days." },
       { kind: 'consecutive-night limit', message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' },
-      { kind: 'shift maximum', message: 'Ben is already at their maximum of 1 shifts for this schedule.' },
     ],
   });
 }
 
-// ---- admin reassign past both limits gets both warnings in one answer ----
+// ---- admin reassign past the night limit, at their required shifts, gets
+// only the night-limit warning ----
 {
   const r = check({
-    policy: ADMIN_REASSIGN_POLICY, person: mkUser({ maxConsecutiveNights: 1, maxShiftsOverride: 1 }),
+    policy: ADMIN_REASSIGN_POLICY, person: mkUser({ maxConsecutiveNights: 1, requiredShifts: 1 }),
     shiftType: night, assignments: [A('b', '2099-01-09', 'night')],
   });
   assert.deepStrictEqual(r, {
     eligible: true,
     warnings: [
       { kind: 'consecutive-night limit', message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' },
-      { kind: 'shift maximum', message: 'Ben is already at their maximum of 1 shifts for this schedule.' },
     ],
   });
 }
@@ -309,18 +416,18 @@ for (const [name, policy] of POLICIES) {
 // ---- confirmation contract: a request needs confirming unless it confirmed
 // every warning it now triggers, identified by its message ----
 {
-  const max = { kind: 'shift maximum' as const, message: 'Ben is already at their maximum of 2 shifts for this schedule.' };
-  const nights = { kind: 'consecutive-night limit' as const, message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' };
+  const nights = { kind: 'consecutive-night limit' as const, message: 'Ben would exceed their 2-night limit on consecutive overnight shifts.' };
+  const mustOff = { kind: 'must-off day' as const, message: "2099-01-10 is one of Ben's must-off days." };
   assert.strictEqual(needsConfirmation([], []), false, 'no warnings, no step');
-  assert.strictEqual(needsConfirmation([max], []), true, 'confirmed nothing');
-  assert.strictEqual(needsConfirmation([max], [max.message]), false, 'confirmed');
-  assert.strictEqual(needsConfirmation([max, nights], [max.message]), true, 'a new warning appeared');
-  assert.strictEqual(needsConfirmation([max], [max.message, nights.message]), false, 'a confirmed warning went away');
-  // A new warning of a kind already confirmed (the maximum changed since) is
+  assert.strictEqual(needsConfirmation([nights], []), true, 'confirmed nothing');
+  assert.strictEqual(needsConfirmation([nights], [nights.message]), false, 'confirmed');
+  assert.strictEqual(needsConfirmation([nights, mustOff], [nights.message]), true, 'a new warning appeared');
+  assert.strictEqual(needsConfirmation([nights], [nights.message, mustOff.message]), false, 'a confirmed warning went away');
+  // A new warning of a kind already confirmed (the limit changed since) is
   // a different warning: refused again.
-  const newMax = { kind: 'shift maximum' as const, message: 'Ben is already at their maximum of 1 shifts for this schedule.' };
-  assert.strictEqual(needsConfirmation([newMax], [max.message]), true, 'a new warning of a confirmed kind');
-  assert.strictEqual(needsConfirmation([max], ['shift maximum']), true, 'a kind alone confirms nothing');
+  const newNights = { kind: 'consecutive-night limit' as const, message: 'Ben would exceed their 1-night limit on consecutive overnight shifts.' };
+  assert.strictEqual(needsConfirmation([newNights], [nights.message]), true, 'a new warning of a confirmed kind');
+  assert.strictEqual(needsConfirmation([nights], ['consecutive-night limit']), true, 'a kind alone confirms nothing');
 }
 
 // ---- the request's `confirmedWarnings` is read once into a list of messages ----
@@ -346,7 +453,7 @@ assert.deepStrictEqual(parseConfirmedWarnings(['a', 2, null, 'b']), ['a', 'b'], 
   }
   const indexed = indexedHeldShifts('b', { list, byDate, counts });
   const plain = scheduleHeldShifts(assignments, 'b', shiftTypes);
-  const person = mkUser({ maxConsecutiveNights: 2, maxShiftsOverride: 4 });
+  const person = mkUser({ maxConsecutiveNights: 2, requiredShifts: 4 });
   let compared = 0;
   for (let d = 1; d <= 12; d++) {
     const date = `2099-01-${String(d).padStart(2, '0')}`;

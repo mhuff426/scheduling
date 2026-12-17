@@ -370,9 +370,9 @@ function settledFixture(): Db {
       'u-co': { overnight: 0, counting: 1, share: 0, target: 0.9 },
     },
     personValues: {
-      'u-admin': { requiredShifts: null, shiftMaximum: null },
-      'u-emp': { requiredShifts: 2, shiftMaximum: null },
-      'u-co': { requiredShifts: 3, shiftMaximum: 4 },
+      'u-admin': { requiredShifts: null },
+      'u-emp': { requiredShifts: 2 },
+      'u-co': { requiredShifts: 3 },
     },
   }];
   return db;
@@ -400,7 +400,7 @@ function settledFixture(): Db {
   const [s] = r.state.schedules;
   assert.deepStrictEqual(s.vacationCharges, [{ userId: 'u-emp', date: '2027-01-01', cause: 'shortfall' }]);
   assert.deepStrictEqual(s.extraElections, { 'u-emp': { vacationByYear: { '2027': 1 }, incentive: 1 } });
-  assert.deepStrictEqual(s.personValues, { 'u-emp': { requiredShifts: 2, shiftMaximum: null } }, 'only their own required shifts and maximum');
+  assert.deepStrictEqual(s.personValues, { 'u-emp': { requiredShifts: 2 } }, 'only their own required shifts');
 }
 
 // ---- an employee's schedules carry no warnings, counts, preference stats or overnight shares ----
@@ -522,7 +522,7 @@ function coworkerFixture(): Db {
   db.users.push({
     id: 'u-co', name: 'Cal Coworker', firstName: 'Cal', lastName: 'Coworker', email: 'cal@x.test',
     employeeId: 'E-77', roles: ['role-employee'], vacationDays: 12, color: '#333333',
-    requiredShifts: 4, maxShiftsOverride: 9, maxConsecutiveNights: 2, startDate: '2024-01-01',
+    requiredShifts: 4, maxConsecutiveNights: 2, startDate: '2024-01-01',
     theme: 'dark', version: 3, overnightPreference: 90,
   });
   return db;

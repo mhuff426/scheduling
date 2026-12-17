@@ -36,14 +36,12 @@ async function gotoAdmin(page) {
   await expect(page.getByRole('heading', { name: /Roster/ })).toBeVisible();
 }
 
-// First data row of the roster table. Columns (1-indexed):
-// 1 Employee | 2 Role | 3 Vacation/yr | 4 Used | 5 Required/block | 6 Max/block
-// 7 Pref standing | 8 Start date | 9 delete
+// First data row of the roster table.
 function firstRosterRow(page) {
   return rosterCard(page).locator('tbody tr').first();
 }
-// The Start date column is the date input in the row (column 8).
-const startDateInput = (row) => row.locator('td:nth-child(8) input[type=date]');
+// The Start date column holds the row's only date input.
+const startDateInput = (row) => row.locator('input[type=date]');
 
 test('admin sets a Start date for an employee; it persists after reload', async ({ page }) => {
   await gotoAdmin(page);

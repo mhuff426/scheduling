@@ -21,10 +21,9 @@ export interface User {
   roles: string[];
   vacationDays: number;
   color: string;
-  // Per-employee floor (null/absent = no minimum) and ceiling (null/absent =
-  // unlimited), plus an optional personal consecutive-night limit.
+  // Per-employee usual required shifts (null/absent = none), plus an
+  // optional personal consecutive-night limit.
   requiredShifts?: number | null;
-  maxShiftsOverride?: number | null;
   maxConsecutiveNights?: number | null;
   // The overnight preference: a whole percentage in 5% steps from 0 to 100,
   // or null/absent for No preference. Private to the person and admins.
@@ -56,7 +55,7 @@ export type PreferenceNoteStatus = 'unscreened' | 'passed' | 'flagged';
 // - 'rules-out': it rules out a whole kind of shift or day ("never weekends");
 // - 'other-people': it mentions or asks about other people;
 // - 'instructions': it gives the agent or system instructions (prompt injection);
-// - 'off-limits': it reaches for required shifts, the shift maximum, vacation or pay.
+// - 'off-limits': it reaches for required shifts, vacation or pay.
 export type PreferenceNoteFlag = 'rules-out' | 'other-people' | 'instructions' | 'off-limits';
 
 export interface PreferenceNote {
@@ -84,7 +83,7 @@ export interface ShiftType {
   staffRequired: number;
   minRun?: number;
   maxRun?: number | null;
-  standby: boolean; // standby shifts don't count toward required shifts or the shift maximum
+  standby: boolean; // standby shifts don't count toward required shifts
   allowedRoles?: string[]; // role ids; empty/absent = anyone
   color: string; // a palette colour (#135), separate from any person's colour
   // Retired (ADR 0009, GLOSSARY.md): left out of every schedule built from
@@ -237,7 +236,7 @@ export interface ScheduleDraft {
   // has no shifts in it. Absent only on data predating the field, read as
   // every shift type (see includedShiftTypes).
   shiftTypeIds?: string[];
-  // Each included person's required shifts and shift maximum for this
+  // Each included person's required shifts for this
   // schedule (ADR 0006), keyed by user id: the generator and settlement read
   // only these, never the person's usual values. Absent only on data
   // predating the field, read as the person's own values (see
@@ -275,17 +274,15 @@ export interface OvernightSeats {
   counting: number;
 }
 
-// A person's required shifts and shift maximum on one schedule: each a whole
-// number ≥ 0, or null for none (no requirement / no maximum). A maximum of 0
-// also means no maximum, as in the roster.
+// A person's required shifts on one schedule: a whole number ≥ 0, or null
+// for none (no requirement).
 export interface PersonValues {
   requiredShifts: number | null;
-  shiftMaximum: number | null;
 }
 
 // What the build-schedule modal sends on Run (POST /api/schedules): the
 // block, the included shift types, the included people with their
-// required shifts and shift maximum for this schedule (both required; null is
+// required shifts for this schedule (always given; null is
 // none) and the contractor shifts (a blank or missing label is none).
 export interface BuildPerson extends PersonValues {
   userId: string;

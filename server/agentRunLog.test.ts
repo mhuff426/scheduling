@@ -20,7 +20,7 @@ const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
 const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User => ({
-  id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 3, ...extra,
+  id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 5, ...extra,
 });
 
 function mkDb(): Db {
@@ -42,8 +42,8 @@ const scheduled = (db: Db) => db.users.filter((u) => u.id !== 'boss').map((u) =>
 const memory = (db: Db): AgentRunnerDeps => ({ read: async () => structuredClone(db), mutate: async (fn) => fn(db) });
 const tokens = { input: 1200, output: 340, cacheRead: 5000, cacheWrite: 800 };
 
-// A stubbed agent: hands one of Ann's shifts to Ben, tries one Ben already
-// holds (rejected), reports its tokens and finishes.
+// A stubbed agent: swaps one of Ann's shifts for one of Ben's, tries handing
+// Ben one he already holds (rejected), reports its tokens and finishes.
 const stubAgent: SchedulingAgent = {
   async run(session) {
     const { assignments } = session.brief.draft;
@@ -52,7 +52,7 @@ const stubAgent: SchedulingAgent = {
     const handToBen = (a: typeof anns, reason: string) => session.call({
       tool: 'reassign', date: a.date, shiftTypeId: a.shiftTypeId, from: { kind: 'person', userId: a.userId }, to: { kind: 'person', userId: 'b' }, reason,
     });
-    handToBen(anns, 'Ben asked for more');
+    session.call({ tool: 'swap', first: anns, second: bens, reason: 'Ben asked for more' });
     handToBen(bens, 'Ben again');
     session.addTokens(tokens);
     await session.endTurn();

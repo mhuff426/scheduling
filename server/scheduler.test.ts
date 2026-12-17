@@ -1,5 +1,6 @@
 // Smoke test: tsx server/scheduler.test.ts
 import assert from 'assert';
+import { addDaysLocal } from '../shared/blocks.js';
 import { buildSlots } from '../shared/slots.js';
 import {
   generateSchedule, chargeModel,
@@ -13,6 +14,7 @@ import { isOvernight, restOk, withinConsecutiveNightLimit } from './eligibility.
 import { hasRequiredRole } from '../shared/roles.js';
 import { isAway, isBeforeStart } from '../shared/dayFacts.js';
 import { settleSchedule, yearBalance } from '../shared/settlement.js';
+import { scheduleCapacity, seatsLeftOpen } from '../shared/capacity.js';
 import type { Assignment, Db, ScheduleDraft, ShiftType, TimeOff, User, VacationCharge } from '../shared/types.js';
 
 // Vacation days charged per person, from a schedule's dated charges.
@@ -93,7 +95,7 @@ assert.ok(
 
 // ---- rest rule end-to-end: night worker can't take next morning's day shift
 {
-  const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [night, day]);
+  const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [night, day]), 2);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-02' });
   for (const a of r.assignments.filter((x) => x.shiftTypeId === 'day')) {
     const prevNight = r.assignments.find(
@@ -139,7 +141,7 @@ assert.ok(
 
 // ---- overnight shifts distributed evenly
 {
-  const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [night]);
+  const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [night]), 4);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
   assert.strictEqual(r.counts['a'], 2, 'overnights uneven');
   assert.strictEqual(r.counts['b'], 2, 'overnights uneven');
@@ -147,7 +149,7 @@ assert.ok(
 
 // ---- rotation cursor advances and is returned
 {
-  const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day]);
+  const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day]), 2);
   db.meta.rotationCursor = 1;
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
   assert.strictEqual(typeof r.nextRotationCursor, 'number');
@@ -164,6 +166,7 @@ assert.ok(
       { id: 't2', userId: 'b', date: '2026-06-01', type: 'preferred' },
     ]
   );
+  allMin(db, 1);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-02' });
   assert.ok(r.assignments.some((x) => x.userId === 'b' && x.date === '2026-06-01'), 'preferred-off worker should cover when alone');
   assert.ok(r.warnings.some((w) => w.includes('despite preferring')), 'missing override warning');
@@ -253,7 +256,7 @@ const JULY = { startDate: '2026-07-01', endDate: '2026-07-14', userIds: null };
   const timeOff: TimeOff[] = [];
   for (let n = 1; n <= 8; n++) timeOff.push(pref('a', n));
   timeOff.push(pref('b', 7), pref('b', 8));
-  const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day], timeOff);
+  const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day], timeOff), 10);
   const r = generateSchedule(db, { startDate: '2026-07-01', endDate: '2026-07-10' });
   for (const d of [D(7), D(8)]) {
     const a = r.assignments.find((x) => x.date === d);
@@ -306,6 +309,7 @@ const JULY = { startDate: '2026-07-01', endDate: '2026-07-14', userIds: null };
     [pref('a', 1), pref('b', 1)]
   );
   db.schedules = history as unknown as typeof db.schedules;
+  allMin(db, 1); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-07-01', endDate: '2026-07-01' });
   assert.strictEqual(r.assignments[0].userId, 'a', 'lower standing must be overridden first');
 }
@@ -326,6 +330,7 @@ const JULY = { startDate: '2026-07-01', endDate: '2026-07-14', userIds: null };
     stats('s-oct', '2026-10-01', '2026-10-14', { a: 6, b: 2 }),
     stats('s-jun', '2026-06-01', '2026-06-14', { a: 2, b: 4 }),
   ] as unknown as typeof db.schedules;
+  allMin(db, 1); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-07-01', endDate: '2026-07-01' });
   assert.strictEqual(r.assignments[0].userId, 'b', "later blocks' asks must not count toward this block's standing");
 }
@@ -410,6 +415,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   const chemo: ShiftType = { id: 'chemo', name: 'Chemo', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 3, maxRun: 4 };
   const users = [mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')];
   const db = mkDb(users, [chemo]);
+  allMin(db, 8); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-08' });
   const runs = runLengths(r.assignments, 'chemo');
   assert.ok(Math.max(...runs) <= 4, `no run may exceed maxRun 4; got ${runs}`);
@@ -426,6 +432,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   const chemo: ShiftType = { id: 'chemo', name: 'Chemo', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 5, maxRun: 7 };
   const users = [...'abcdef'].map((c) => mkUser(c, c.toUpperCase()));
   const db = mkDb(users, [chemo]);
+  allMin(db, 21); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-21' });
   const distinct = new Set(r.assignments.map((a) => a.userId)).size;
   assert.ok(distinct >= 3, `21 days of runs ≤7 should touch ≥3 people, not monopolize; got ${distinct}`);
@@ -461,51 +468,60 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   assert.strictEqual(r.unfilled.filter((s) => s.date === '2026-08-03').length, 1, 'night 3 should be open');
 }
 
-// ===== maximum shifts =====
+// ===== no one gets more than their required shifts (ADR 0012) =====
 
-// ---- a per-user max is a hard cap; uncoverable slots go open
+// ---- more counting seats than required shifts: everyone ends at exactly
+// their required shifts and the rest of the seats are open shifts
 {
-  // Old "block max is a hard cap" test: the global maxShifts: 3 is now a
-  // per-user maxShiftsOverride: 3 on everyone.
-  const db = mkDb([mkUser('a', 'A', { maxShiftsOverride: 3 }), mkUser('b', 'B', { maxShiftsOverride: 3 })], [day]);
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 3 }), mkUser('b', 'B', { requiredShifts: 3 })], [day]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.ok(Object.values(r.counts).every((c) => c <= 3), `nobody may exceed 3: ${JSON.stringify(r.counts)}`);
-  assert.strictEqual(r.assignments.length, 6, 'two people × max 3 = 6 assignments');
-  assert.strictEqual(r.unfilled.length, 4, 'remaining 4 slots must go open');
+  assert.deepStrictEqual(r.counts, { a: 3, b: 3 }, 'each at exactly their required shifts');
+  assert.strictEqual(r.unfilled.length, 4, 'the other 4 seats are open shifts');
+  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), `no one is short: ${JSON.stringify(r.warnings)}`);
 }
 
-// ---- a lower per-user override caps that person independently of others
+// ---- the same with nights, runs, must-off days and a late starter: repair
+// and the open-shift retry never take anyone past their required shifts
 {
-  // Old "per-employee override wins over the block max": A override 1, the
-  // former block max 3 is now B's own override 3.
-  const db = mkDb([mkUser('a', 'A', { maxShiftsOverride: 1 }), mkUser('b', 'B', { maxShiftsOverride: 3 })], [day]);
-  const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.strictEqual(r.counts['a'], 1, `A capped at override 1, got ${r.counts['a']}`);
-  assert.strictEqual(r.counts['b'], 3, `B capped at override 3, got ${r.counts['b']}`);
-}
-
-// ---- a ceiling below the floor lowers the floor (no impossible-minimum warnings)
-{
-  // Old global minShifts: 5, maxShifts: 2 -> per-user required 5, max 2.
+  const D: ShiftType = { ...day, minRun: 2, maxRun: 3 };
+  const N: ShiftType = { ...night, minRun: 2, maxRun: 3 };
   const db = mkDb(
-    [mkUser('a', 'A', { requiredShifts: 5, maxShiftsOverride: 2 }),
-     mkUser('b', 'B', { requiredShifts: 5, maxShiftsOverride: 2 })],
+    [mkUser('a', 'A', { requiredShifts: 6 }), mkUser('b', 'B', { requiredShifts: 5, vacationDays: 1 }),
+     mkUser('c', 'C', { requiredShifts: 7, startDate: '2026-08-04' }), mkUser('d', 'D', { requiredShifts: 4 })],
+    [D, N],
+    [{ id: 'm1', userId: 'b', date: '2026-08-02', type: 'vacation' },
+     { id: 'm2', userId: 'b', date: '2026-08-03', type: 'vacation' },
+     { id: 'p1', userId: 'a', date: '2026-08-05', type: 'preferred' }]
+  );
+  const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-14' });
+  const required: Record<string, number> = { a: 6, b: 5, c: 7, d: 4 };
+  for (const [id, n] of Object.entries(required))
+    assert.ok((r.counts[id] ?? 0) <= n, `${id} holds ${r.counts[id]} of ${n} required: ${JSON.stringify(r.counts)}`);
+  const held = Object.values(r.counts).reduce((t, n) => t + n, 0);
+  assert.strictEqual(r.unfilled.length, 28 - held, 'every seat no one holds is an open shift');
+  assert.ok(r.unfilled.length >= 28 - 22, 'at least the seats beyond everyone\'s required shifts are open');
+}
+
+// ---- required shifts are the whole requirement: the generator gives all of
+// it and nothing is charged
+{
+  const db = mkDb(
+    [mkUser('a', 'A', { requiredShifts: 5 }), mkUser('b', 'B', { requiredShifts: 5 })],
     [day]
   );
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.ok(Object.values(r.counts).every((c) => c === 2), `everyone hits exactly the cap: ${JSON.stringify(r.counts)}`);
-  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), `no min warnings when capped below the floor: ${JSON.stringify(r.warnings)}`);
+  assert.deepStrictEqual(r.counts, { a: 5, b: 5 }, 'each gets all 5');
+  assert.strictEqual(r.unfilled.length, 0);
+  assert.deepStrictEqual(chargedBy(r), {});
 }
 
-// ---- a high required floor beyond the cap doesn't warn (clamped to the cap)
+// ---- no required shifts: the generator gives that person no counting shift
 {
-  // Old "desired shifts beyond the cap don't warn": desiredShifts: 6 is merged
-  // into requiredShifts: 6, capped by maxShiftsOverride: 2. A reaches the cap
-  // and no shortfall warning fires (the floor is clamped to the ceiling).
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: 6, maxShiftsOverride: 2 }), mkUser('b', 'B')], [day]);
-  const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.strictEqual(r.counts['a'], 2);
-  assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'no shortfall warning past the cap');
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: null }), mkUser('b', 'B', { requiredShifts: 2 })], [day]);
+  const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
+  assert.ok(!r.assignments.some((x) => x.userId === 'a'), 'A owes nothing, so gets nothing');
+  assert.strictEqual(r.counts['b'], 2);
+  assert.strictEqual(r.unfilled.length, 2);
 }
 
 // ===== standby shift types =====
@@ -523,16 +539,17 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'required shifts met by counting shifts only');
 }
 
-// ---- standby shifts don't count toward the shift maximum
+// ---- standby shifts don't count toward required shifts: someone at their
+// required shifts still takes standby
 {
   const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
   const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
-  const db = mkDb([mkUser('a', 'A', { maxShiftsOverride: 1 }), mkUser('b', 'B', { maxShiftsOverride: 1 })], [work, standby]);
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 1 }), mkUser('b', 'B', { requiredShifts: 1 })], [work, standby]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
   const standbyAssigned = r.assignments.filter((a) => a.shiftTypeId === 'sb').length;
-  assert.strictEqual(standbyAssigned, 4, 'all standby slots fill despite a shift maximum of 1');
+  assert.strictEqual(standbyAssigned, 4, 'all standby slots fill though each person owes 1 shift');
   const workAssigned = r.assignments.filter((a) => a.shiftTypeId === 'wk').length;
-  assert.strictEqual(workAssigned, 2, 'counting shifts stop at the shift maximum of 1 each: 2 of 4 work slots fill');
+  assert.strictEqual(workAssigned, 2, 'counting shifts stop at 1 required shift each: 2 of 4 work slots fill');
   assert.strictEqual(r.unfilled.length, 2, 'the other 2 work slots go open');
 }
 
@@ -544,6 +561,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   const daily: ShiftType = { id: 'dl', name: 'Daily', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   // 2026-06-01 is a Monday: 1 weekly + 7 daily = 8 counting shifts over a week.
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [weekly, daily]);
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
   assert.deepStrictEqual(r.counts, { a: 4, b: 4 }, 'counting shifts split evenly');
 }
@@ -557,6 +575,68 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-08' });
   const standbyOf = (uid: string) => r.assignments.filter((a) => a.shiftTypeId === 'sb' && a.userId === uid).length;
   assert.deepStrictEqual(ids.map(standbyOf), [2, 2, 2, 2], '8 standby days shared evenly across 4 people');
+}
+
+// ---- standby is filled last: one person takes every counting seat
+{
+  // One counting seat and one standby seat a day, one person. One shift a day
+  // means the person can hold only one of the two, so it must always be the
+  // counting seat, whichever order the types are listed in.
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
+  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+  for (const types of [[standby, work], [work, standby]]) {
+    const db = mkDb([mkUser('a', 'A', { requiredShifts: 6 })], types);
+    const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-06' });
+    const mine = r.assignments.filter((a) => a.userId === 'a').map((a) => `${a.date} ${a.shiftTypeId}`).sort();
+    assert.deepStrictEqual(
+      mine,
+      ['01', '02', '03', '04', '05', '06'].map((d) => `2026-08-${d} wk`),
+      `A works every counting seat: ${JSON.stringify(mine)}`
+    );
+    assert.deepStrictEqual(
+      r.unfilled.map((s) => s.shiftTypeId),
+      ['sb', 'sb', 'sb', 'sb', 'sb', 'sb'],
+      'only the standby seats are left open'
+    );
+  }
+}
+
+// ---- a standby run never takes a person a counting seat needed
+{
+  // Two people, one counting seat a day plus a second one every Wednesday, and
+  // a standby type that runs in blocks of 3. On a Wednesday both people are
+  // needed for counting seats, so no standby run may hold either of them.
+  // Between them they owe the block's 24 counting seats.
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888', minRun: 3, maxRun: 3 };
+  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+  const wed: ShiftType = { id: 'wed', name: 'Wednesday', startTime: '17:00', endTime: '21:00', frequency: 'weekly', dayOfWeek: 3, staffRequired: 1, standby: false, color: '#888888' };
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 12 }), mkUser('b', 'B', { requiredShifts: 12 })], [standby, work, wed]);
+  const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-21' });
+  const openCounting = r.unfilled.filter((s) => s.shiftTypeId !== 'sb');
+  assert.deepStrictEqual(openCounting, [], `every counting seat is filled: ${JSON.stringify(openCounting)}`);
+  for (const date of ['2026-08-05', '2026-08-12', '2026-08-19']) {
+    assert.ok(
+      !r.assignments.some((a) => a.date === date && a.shiftTypeId === 'sb'),
+      `no one is on standby on Wednesday ${date}`
+    );
+  }
+}
+
+// ---- standby filled last still respects preferred-off days
+{
+  // Three people, one counting seat and one standby seat a day. C prefers the
+  // 2nd off, and A and B can cover both seats that day, so C works neither.
+  const standby: ShiftType = { id: 'sb', name: 'Standby', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: true, color: '#888888' };
+  const work: ShiftType = { id: 'wk', name: 'Work', startTime: '17:00', endTime: '21:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+  const db = mkDb(
+    ['a', 'b', 'c'].map((id) => mkUser(id, id.toUpperCase(), { requiredShifts: 1 })),
+    [work, standby],
+    [{ id: 'p1', userId: 'c', date: '2026-08-02', type: 'preferred' }]
+  );
+  const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-04' });
+  const onSecond = r.assignments.filter((a) => a.date === '2026-08-02');
+  assert.strictEqual(onSecond.length, 2, `both seats on the 2nd are filled: ${JSON.stringify(onSecond)}`);
+  assert.ok(!onSecond.some((a) => a.userId === 'c'), `C gets the 2nd off: ${JSON.stringify(onSecond)}`);
 }
 
 // ===== run fairness across shift-type list positions =====
@@ -579,6 +659,7 @@ assert.deepStrictEqual(runBounds({ minRun: 5, maxRun: null }), { min: 5, max: In
 
   for (const order of [[t1, t2, filler], [t2, t1, filler]]) {
     const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')], order);
+    allMin(db, 18); // owes every day: the required-shifts limit doesn't bind
     const r = generateSchedule(db, { startDate: '2026-08-02', endDate: '2026-08-19' });
     for (const typeId of ['t1', 't2']) {
       const { runs } = runStats(r.assignments, typeId);
@@ -615,12 +696,12 @@ assert.strictEqual(recoveryNeed(9), 2);
   const W: ShiftType = { id: 'w', name: 'W', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   // B is away days 1-5 so A works a 5-day stretch; A is away day 6 so B covers.
   // Day 7: A has the higher load (5 vs 1) AND owes a recovery day, so rested B
-  // wins. (desiredShifts was removed; with no required floor on either, the
-  // recovery penalty and load balance decide — recovery still beats A here.)
+  // wins. (Both owe every day, so neither the required-shifts limit nor
+  // need separates them: the recovery penalty decides.)
   const timeOff: TimeOff[] = [];
   for (let n = 1; n <= 5; n++) timeOff.push({ id: `v${n}`, userId: 'b', date: `2026-09-0${n}`, type: 'vacation' });
   timeOff.push({ id: 'va', userId: 'a', date: '2026-09-06', type: 'vacation' });
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: null }), mkUser('b', 'B')], [W], timeOff);
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 7 }), mkUser('b', 'B', { requiredShifts: 7 })], [W], timeOff);
   const r = generateSchedule(db, { startDate: '2026-09-01', endDate: '2026-09-07' });
   const day7 = r.assignments.find((x) => x.date === '2026-09-07');
   assert.strictEqual(day7!.userId, 'b', 'rested B must beat early-returning A on day 7');
@@ -633,6 +714,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   for (let n = 1; n <= 7; n++) timeOff.push({ id: `v${n}`, userId: 'b', date: `2026-09-0${n}`, type: 'vacation' });
   timeOff.push({ id: 'va', userId: 'a', date: '2026-09-06', type: 'vacation' });
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [W], timeOff);
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-09-01', endDate: '2026-09-07' });
   const day7 = r.assignments.find((x) => x.date === '2026-09-07');
   assert.strictEqual(day7?.userId, 'a', 'coverage beats recovery when nobody else can work');
@@ -647,10 +729,11 @@ assert.strictEqual(recoveryNeed(9), 2);
 // days 6 and 7 although A has worked nothing here and B has worked 5 ----
 {
   const W: ShiftType = { id: 'w', name: 'W', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: null }), mkUser('b', 'B', { requiredShifts: null })], [W]);
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 8 }), mkUser('b', 'B', { requiredShifts: 8 })], [W]);
   // An early ER shift, 05:00-07:00, leaves rest for the next day's W.
   db.outsideShiftTypes = [{ id: 'ost-er', name: 'ER', startTime: '05:00', endTime: '07:00', allowedRoles: [] }];
   db.outsideShifts = [1, 2, 3, 4, 5].map((n) => ({ id: `os${n}`, userId: 'a', date: `2026-09-0${n}`, outsideShiftTypeId: 'ost-er' }));
+  allMin(db, 8); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-09-01', endDate: '2026-09-08' });
   const who = (date: string) => r.assignments.find((x) => x.date === date)?.userId;
   assert.deepStrictEqual([1, 2, 3, 4, 5].map((n) => who(`2026-09-0${n}`)), ['b', 'b', 'b', 'b', 'b'], 'A is never on an outside-shift day');
@@ -662,6 +745,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   const G: ShiftType = { id: 'g', name: 'G', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 3, maxRun: 3 };
   const X: ShiftType = { id: 'x', name: 'X', startTime: '18:00', endTime: '22:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')], [G, X]);
+  allMin(db, 4); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-09-01', endDate: '2026-09-04' });
   // A's G run is days 1-3; A must not be handed the X shift on day 4 with zero
   // days off after a 3-day stretch — a rested teammate takes it instead.
@@ -708,7 +792,8 @@ assert.strictEqual(recoveryNeed(9), 2);
     { id: 'm3', userId: 'a', date: '2026-06-04', type: 'vacation' },
     { id: 'mb', userId: 'b', date: '2026-06-03', type: 'vacation' }, // b is hard-off the 3rd
   ];
-  const db = mkDb([mkUser('a', 'A', { vacationDays: 1 }), mkUser('b', 'B')], [day], timeOff);
+  // b owes the four days b can work; a owes the one b can't.
+  const db = mkDb([mkUser('a', 'A', { vacationDays: 1, requiredShifts: 1 }), mkUser('b', 'B', { requiredShifts: 4 })], [day], timeOff);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
   // a asked for 3 must-offs with only 1 vacation day available -> all soft.
   // b covers the 2nd and 4th, but on the 3rd b is hard-off, so coverage
@@ -809,36 +894,36 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.strictEqual(charges.predictedCharge('a'), 0, 'nothing predicted at required shifts');
 }
 
-// ===== per-employee required & max shifts (new feature) =====
+// ===== per-employee required shifts =====
 
 // ---- (1) per-user requiredShifts drives each person's floor independently
 {
   // 7 day-slots over a week; A required 2, B required 4. Each reaches their own
-  // floor, and the spare slot doesn't push anyone past their target.
+  // required shifts, and the spare slot is left open rather than pushing
+  // anyone past them.
   const db = mkDb(
     [mkUser('a', 'A', { requiredShifts: 2 }), mkUser('b', 'B', { requiredShifts: 4 })],
     [day]
   );
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
-  assert.ok(r.counts['a'] >= 2, `A should reach its own floor of 2, got ${r.counts['a']}`);
-  assert.ok(r.counts['b'] >= 4, `B should reach its own floor of 4, got ${r.counts['b']}`);
+  assert.deepStrictEqual(r.counts, { a: 2, b: 4 }, 'each at their own required shifts');
+  assert.strictEqual(r.unfilled.length, 1, 'the spare seat is an open shift');
   assert.ok(
     !r.warnings.some((w) => /required shifts/.test(w)),
     `both floors are satisfiable: ${JSON.stringify(r.warnings)}`
   );
 }
 
-// ---- (2) per-user maxShiftsOverride caps each person independently
+// ---- (2) uneven required shifts are each met exactly (ADR 0012)
 {
-  // 10 day-slots. A is capped at 2; B has no cap and soaks up the rest.
+  // 10 day-slots. A owes 6; B owes 4.
   const db = mkDb(
-    [mkUser('a', 'A', { maxShiftsOverride: 2 }), mkUser('b', 'B')],
+    [mkUser('a', 'A', { requiredShifts: 6 }), mkUser('b', 'B', { requiredShifts: 4 })],
     [day]
   );
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.strictEqual(r.counts['a'], 2, `A must never exceed its max of 2, got ${r.counts['a']}`);
-  assert.ok(r.counts['b'] > 2, `uncapped B should go higher than A's cap, got ${r.counts['b']}`);
-  assert.strictEqual(r.counts['a'] + r.counts['b'], 10, 'all 10 slots fill (B covers the remainder)');
+  assert.deepStrictEqual(r.counts, { a: 6, b: 4 }, 'A gets all 6 required shifts, B all 4');
+  assert.strictEqual(r.unfilled.length, 0, 'all 10 slots fill');
 }
 
 // ---- (3) blank required (null) = 0: no shortfall warning, no vacation charged
@@ -858,14 +943,15 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.strictEqual(chargedBy(r)['b'], undefined, 'no vacation charged to a user with no required floor');
 }
 
-// ---- (4) requiredShifts > maxShiftsOverride is clamped to the max (no warning)
+// ---- (4) required shifts above the block's seats: a shortfall against them
+// warns in full
 {
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: 8, maxShiftsOverride: 3 }), mkUser('b', 'B')], [day]);
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 12 })], [day]);
   const r = generateSchedule(db, { startDate: '2026-08-01', endDate: '2026-08-10' });
-  assert.strictEqual(r.counts['a'], 3, `effective floor clamps to the max of 3, got ${r.counts['a']}`);
+  assert.strictEqual(r.counts['a'], 10, `A works every day, got ${r.counts['a']}`);
   assert.ok(
-    !r.warnings.some((w) => w.startsWith('A has')),
-    `no warning for failing to reach the impossible required: ${JSON.stringify(r.warnings)}`
+    r.warnings.includes('A has 10 of 12 required shifts — 2 short.'),
+    `the shortfall is against all 12: ${JSON.stringify(r.warnings)}`
   );
 }
 
@@ -883,21 +969,18 @@ assert.strictEqual(recoveryNeed(9), 2);
   assert.ok(!r.warnings.some((w) => w.includes('required shifts')), 'charged shortfall does not also warn');
 }
 
-// ---- (5b) vacation charge is capped by the per-user max
+// ---- (5b) a vacation charge follows the full required shifts
 {
-  // A requires 5 but is capped at 3 (effective floor 3); files 4 must-offs over
-  // a 7-day block. Works 3, shortfall against the clamped floor of 3 is 0 -> no
-  // charge. (Charge follows the clamped required, not the raw 5.)
-  const db = mkDb([mkUser('a', 'A', { requiredShifts: 5, maxShiftsOverride: 3, vacationDays: 10 })], [day], [
+  // A requires 5 and files 3 must-offs over a 7-day block. Works the 4 other
+  // days; the 1 shift short of 5 is charged.
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: 5, vacationDays: 10 })], [day], [
     { id: 'm1', userId: 'a', date: '2026-06-02', type: 'vacation' },
     { id: 'm2', userId: 'a', date: '2026-06-03', type: 'vacation' },
     { id: 'm3', userId: 'a', date: '2026-06-05', type: 'vacation' },
   ]);
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
-  // 7 days minus 3 must-off = 4 workable, capped at 3 -> A works 3, meets the
-  // clamped floor of 3, so nothing is charged.
-  assert.strictEqual(r.counts['a'], 3, `A capped at 3, got ${r.counts['a']}`);
-  assert.deepStrictEqual(chargedBy(r), {}, 'no charge once the clamped floor is met');
+  assert.strictEqual(r.counts['a'], 4, `A works every day not off, got ${r.counts['a']}`);
+  assert.deepStrictEqual(chargedBy(r), { a: 1 }, 'the shortfall against all 5 is charged');
 }
 
 // ---- (8) regression: desiredShifts is no longer consulted
@@ -905,7 +988,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   // The removed soft target must not raise a floor or produce a warning. A has
   // a stale desiredShifts: 9 and a blank required; B is a normal teammate.
   const db = mkDb(
-    [mkUser('a', 'A', { desiredShifts: 9, requiredShifts: null }), mkUser('b', 'B')],
+    [mkUser('a', 'A', { desiredShifts: 9, requiredShifts: null }), mkUser('b', 'B', { requiredShifts: 7 })],
     [day]
   );
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
@@ -1079,6 +1162,7 @@ assert.strictEqual(recoveryNeed(9), 2);
 {
   // 7 day-slots; A starts mid-block on the 4th, B covers the rest.
   const db = mkDb([mkUser('a', 'A', { startDate: '2026-06-04' }), mkUser('b', 'B')], [day]);
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
   const aDates = r.assignments.filter((x) => x.userId === 'a').map((x) => x.date);
   assert.ok(aDates.every((d) => d >= '2026-06-04'), `A must never be scheduled before their start date: ${aDates}`);
@@ -1093,6 +1177,7 @@ assert.strictEqual(recoveryNeed(9), 2);
   // A is away days 2-4 of a 7-day daily block; B covers those days.
   const db = mkDb([mkUser('a', 'A', { vacationDays: 10 }), mkUser('b', 'B')], [day]);
   db.awayTime.push({ id: 'aw1', userId: 'a', start: '2026-06-02', end: '2026-06-04' });
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
   const aDates = r.assignments.filter((x) => x.userId === 'a').map((x) => x.date);
   for (const d of ['2026-06-02', '2026-06-03', '2026-06-04']) {
@@ -1152,6 +1237,7 @@ assert.strictEqual(recoveryNeed(9), 2);
     [day]
   );
   db.awayTime.push({ id: 'aw1', userId: 'a', start: '2026-06-01', end: '2026-06-07' });
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
   assert.strictEqual(r.counts['a'] || 0, 0, 'fully-away A works nothing');
   const bDates = r.assignments.filter((x) => x.userId === 'b').map((x) => x.date);
@@ -1184,6 +1270,7 @@ const mgrShift: ShiftType = { id: 'mgr', name: 'Manager', startTime: '08:00', en
     [mkUser('m', 'M', { roles: ['role-employee', 'role-mgr'] }), mkUser('e', 'E')],
     [mgrShift]
   );
+  allMin(db, 3); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
   assert.ok(r.assignments.length > 0, 'manager shifts are filled');
   assert.ok(r.assignments.every((a) => a.userId === 'm'), `only the role-holder fills it: ${JSON.stringify(r.counts)}`);
@@ -1195,6 +1282,7 @@ const mgrShift: ShiftType = { id: 'mgr', name: 'Manager', startTime: '08:00', en
 {
   const open: ShiftType = { ...mgrShift, id: 'open', allowedRoles: [] };
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [open]);
+  allMin(db, 4); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
   assert.strictEqual(r.unfilled.length, 0, 'an unrestricted shift fills');
   assert.ok(r.assignments.every((a) => a.userId === 'a' || a.userId === 'b'), 'anyone may fill an unrestricted shift');
@@ -1233,6 +1321,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
   // neither an assignment nor an unfilled slot — the slot must not exist.
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day]);
   db.holidays = [oneOff('h1', 'Closed Day', '2026-06-03', false)];
+  allMin(db, 5); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
   assert.ok(
     !r.assignments.some((x) => x.date === '2026-06-03'),
@@ -1254,6 +1343,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
   // Same setup as (1) but the holiday is workable -> the date is assigned.
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day]);
   db.holidays = [oneOff('h1', 'Open Day', '2026-06-03', true)];
+  allMin(db, 5); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
   assert.ok(
     r.assignments.some((x) => x.date === '2026-06-03'),
@@ -1272,6 +1362,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
     oneOff('h1', 'Holiday One', '2026-06-05', true),
     oneOff('h2', 'Holiday Two', '2026-06-12', true),
   ];
+  allMin(db, 14); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-14' });
   const h1 = r.assignments.find((x) => x.date === '2026-06-05');
   const h2 = r.assignments.find((x) => x.date === '2026-06-12');
@@ -1299,6 +1390,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
     assignments: [{ date: '2026-05-04', shiftTypeId: 'day', userId: 'a' }],
     unfilled: [], counts: { a: 1, b: 0 }, warnings: [],
   }] as unknown as typeof db.schedules;
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
   const hol = r.assignments.find((x) => x.date === '2026-06-04');
   assert.ok(hol, 'the new workable holiday is staffed');
@@ -1326,6 +1418,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
     assignments: [{ date: '2026-05-04', shiftTypeId: 'day', userId: 'a' }],
     unfilled: [], counts: { a: 1, b: 0 }, warnings: [],
   }] as unknown as typeof db.schedules;
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
   const hol = r.assignments.find((x) => x.date === '2026-06-04');
   assert.ok(hol, 'the workable holiday is still staffed');
@@ -1356,6 +1449,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
         unfilled: [], counts: { a: 1, b: 0 }, warnings: [],
       }] as unknown as typeof db.schedules;
     }
+    allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
     return generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-07' });
   };
   const base = mkRun(false);
@@ -1387,6 +1481,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
     oneOff('h2', 'H2', '2026-06-09', true),
     oneOff('h3', 'H3', '2026-06-15', true),
   ];
+  allMin(db, 18); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-18' });
   const holUsers = ['2026-06-03', '2026-06-09', '2026-06-15'].map(
     (d) => r.assignments.find((x) => x.date === d)!.userId
@@ -1409,6 +1504,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
   // block spans it: non-workable -> the date has no slot.
   const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day]);
   db.holidays = [{ id: 'hy', name: 'Founders Day', workable: false, recurrence: { type: 'yearly', month: 6, day: 3 } }];
+  allMin(db, 5); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
   assert.ok(!r.assignments.some((x) => x.date === '2026-06-03'), 'a recurring closed holiday suppresses that date');
   assert.ok(!r.unfilled.some((x) => x.date === '2026-06-03'), 'a recurring closed holiday produces no slot');
@@ -1439,6 +1535,7 @@ const oneOff = (id: string, name: string, date: string, workable: boolean) =>
     ]),
     block('s-jan1', '2026-01-01', '2026-01-07', [{ date: '2026-01-02', shiftTypeId: 'day', userId: 'a' }]),
   ] as unknown as typeof db.schedules;
+  allMin(db, 7); // owes every day: the required-shifts limit doesn't bind
   const r = generateSchedule(db, { startDate: '2026-01-15', endDate: '2026-01-21' });
   const hol = r.assignments.find((x) => x.date === '2026-01-19');
   assert.strictEqual(hol!.userId, 'b', "February's holidays must not count toward January's seeding");
@@ -2032,13 +2129,13 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
   // ---- a slot no one could take in the greedy pass is filled once repair frees someone
   {
     // B prefers Mon and Tue off, so A (who has no preference) takes both in
-    // the greedy pass and reaches the shift maximum of 2. Only A may work
+    // the greedy pass and reaches A's 2 required shifts. Only A may work
     // Wednesday's special shift, so it is open after the greedy pass. Repair
-    // then moves one shift to B, who is below required, and that frees A for
-    // Wednesday.
+    // then moves one shift to B, who is below required, and A takes
+    // Wednesday in its place.
     const db = mkDb(
       [
-        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 0, maxShiftsOverride: 2 }),
+        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 2 }),
         mkUser('b', 'B', { roles: ['r1'], requiredShifts: 1 }),
       ],
       [weekly('mon', 1, ['r1']), weekly('tue', 2, ['r1']), weekly('spec', 3, ['r2'])],
@@ -2103,15 +2200,15 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
     }
   }
 
-  // ---- the retry gives open shifts to people above required, never beyond their shift maximum
+  // ---- repair and the retry never take anyone past their required shifts
   {
     // As in the first case, but only A may work Wednesday's and Thursday's
     // special shifts, and both are open after the greedy pass. Repair moves
-    // one shift to B, so A (above required) is back to 1 of a maximum of 2:
-    // the retry gives A Wednesday, and Thursday stays open.
+    // one shift to B and A takes Wednesday in its place: A is back at 2 of 2
+    // required, so the retry leaves Thursday open.
     const db = mkDb(
       [
-        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 0, maxShiftsOverride: 2 }),
+        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 2 }),
         mkUser('b', 'B', { roles: ['r1'], requiredShifts: 1 }),
       ],
       [weekly('mon', 1, ['r1']), weekly('tue', 2, ['r1']), weekly('wed', 3, ['r2']), weekly('thu', 4, ['r2'])],
@@ -2122,7 +2219,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
     );
     const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
     assert.strictEqual(holder(r, 'wed'), 'a');
-    assert.deepStrictEqual(r.unfilled, [{ date: '2026-06-04', shiftTypeId: 'thu' }], 'A is at the shift maximum');
+    assert.deepStrictEqual(r.unfilled, [{ date: '2026-06-04', shiftTypeId: 'thu' }], 'A already has their required shifts');
     assert.deepStrictEqual(r.counts, { a: 2, b: 1 });
     noDoubleBooking(r);
   }
@@ -2151,6 +2248,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
       const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], shiftTypes);
       for (const cursor of [0, 1]) {
         db.meta.rotationCursor = cursor;
+        allMin(db, 3); // owes every day: the required-shifts limit doesn't bind
         const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
         assert.strictEqual(holder(r, 'wedD'), holder(r, 'monN'),
           `${shiftTypes[0].id} first, cursor ${cursor}: the night holder takes the day shift`);
@@ -2169,6 +2267,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
       [weekly('monD', 1, DAY, { allowedRoles: ['rD'] }), weekly('tueD', 2, DAY, { allowedRoles: ['rD'] }),
         weekly('thuN', 4, NIGHT, { allowedRoles: ['rN'] })]
     );
+    allMin(db, 4); // owes every day: the required-shifts limit doesn't bind
     for (const cursor of [0, 1]) {
       db.meta.rotationCursor = cursor;
       const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-04' });
@@ -2181,7 +2280,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
     // Each day has 7 night seats and 3 day seats; 15 people over two weeks.
     const night7: ShiftType = { ...night, staffRequired: 7 };
     const day3: ShiftType = { ...day, staffRequired: 3 };
-    const people = Array.from({ length: 15 }, (_, i) => mkUser(`p${i}`, `P${i}`));
+    const people = Array.from({ length: 15 }, (_, i) => mkUser(`p${i}`, `P${i}`, { requiredShifts: 14 }));
     const r = generateSchedule(mkDb(people, [night7, day3]), { startDate: '2026-06-01', endDate: '2026-06-14' });
     assert.deepStrictEqual(r.unfilled, []);
     for (const u of people) {
@@ -2200,7 +2299,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
     const wedS = weekly('wedS', 3, DAY, { standby: true });
     const nightHolderGotIt = new Set<boolean>();
     for (const shiftTypes of [[monN, monD, wedS], [monD, monN, wedS]]) {
-      const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], shiftTypes);
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], shiftTypes), 3);
       for (const cursor of [0, 1]) {
         db.meta.rotationCursor = cursor;
         const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
@@ -2217,7 +2316,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
     // keeps the nights until the run reaches its minimum.
     const nightRun: ShiftType = { ...night, minRun: 3, maxRun: 3 };
     for (const cursor of [0, 1]) {
-      const db = mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [nightRun, day]);
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [nightRun, day]), 3);
       db.meta.rotationCursor = cursor;
       const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-03' });
       const nightHolders = new Set(r.assignments.filter((x) => x.shiftTypeId === 'night').map((x) => x.userId));
@@ -2234,6 +2333,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
       [weekly('monD', 1, DAY, { allowedRoles: ['rD'] }), weekly('tueD', 2, DAY, { allowedRoles: ['rD'] }),
         weekly('thuN', 4, NIGHT, { allowedRoles: ['rN'] }), weekly('friN', 5, NIGHT, { allowedRoles: ['rN'] })]
     );
+    allMin(db, 5); // owes every day: the required-shifts limit doesn't bind
     const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-05' });
     assert.strictEqual(holder(r, 'thuN'), 'a');
     assert.strictEqual(holder(r, 'friN'), 'b', 'the limit blocks A');
@@ -2296,6 +2396,7 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
     for (const cursor of [0, 1, 2, 3]) {
       const db = mkDb(people, [night2, day3]);
       db.meta.rotationCursor = cursor;
+      allMin(db, 14); // owes every day: the required-shifts limit doesn't bind
       const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-14' });
       assert.deepStrictEqual(r.unfilled, []);
       const noneMax = Math.max(...none.map((u) => nightsOf(r, u)));
@@ -2305,6 +2406,132 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
       assert.ok(r.overnightShares.hi.target > r.overnightShares.n1.target, 'the summary reports the targets');
       assert.ok(r.overnightShares.lo.target < r.overnightShares.n1.target);
     }
+  }
+}
+
+// ---- pacing: open shifts are spread across the block (#159)
+{
+  const block = { startDate: '2026-06-01', endDate: '2026-06-30' };
+  const openDates = (r: { unfilled: { date: string }[] }) => r.unfilled.map((s) => s.date).sort();
+  // The block's dates in thirds, for checking open shifts aren't all in one.
+  const thirds = [['2026-06-01', '2026-06-10'], ['2026-06-11', '2026-06-20'], ['2026-06-21', '2026-06-30']];
+  const inEachThird = (dates: string[]) => thirds.every(([from, to]) => dates.some((d) => d >= from && d <= to));
+
+  // ---- more seats than required shifts: the open shifts aren't all left at the end
+  {
+    // 30 day seats, 3 people owing 6 each: 12 seats will be open. Filled day
+    // by day without pacing, everyone would have their 6 by June 18 and every
+    // seat from June 19 on would be open.
+    for (const cursor of [0, 1, 2]) {
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')], [day]), 6);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, block);
+      const open = openDates(r);
+      assert.strictEqual(open.length, 12, `cursor ${cursor}: ${open}`);
+      assert.ok(inEachThird(open), `cursor ${cursor}: open shifts spread across the block: ${open}`);
+      assert.deepStrictEqual(r.counts, { a: 6, b: 6, c: 6 }, `cursor ${cursor}: everyone still has their required shifts`);
+    }
+  }
+
+  // ---- pacing reads required shifts as the capacity check does: lowered to schedulable days
+  {
+    // 30 day seats. A, B and C owe 6 each; D owes 12 but is away until June
+    // 25, so D can work only 5 (June 26-30). Required shifts add up to 30,
+    // but the capacity check counts 23: 7 seats are left open, so the block
+    // is paced. Unpaced, A, B and C would have their 6 by June 18 and every
+    // open shift would fall in June 19-25.
+    for (const cursor of [0, 1, 2]) {
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C'), mkUser('d', 'D', { requiredShifts: 12 })], [day]), 6);
+      db.awayTime = [{ id: 'aw', userId: 'd', start: '2026-06-01', end: '2026-06-25' }];
+      db.meta.rotationCursor = cursor;
+      const capacity = scheduleCapacity(db, { ...block, shiftTypeIds: ['day'], personValues: Object.fromEntries(db.users.map((u) => [u.id, { requiredShifts: u.requiredShifts ?? null }])) });
+      assert.strictEqual(seatsLeftOpen(capacity), 7);
+      const r = generateSchedule(db, block);
+      const open = openDates(r);
+      assert.strictEqual(open.length, 7, `cursor ${cursor}: ${open}`);
+      assert.ok(open.some((d) => d <= '2026-06-10'), `cursor ${cursor}: paced, some open shifts fall early in the block: ${open}`);
+      assert.deepStrictEqual(r.counts, { a: 6, b: 6, c: 6, d: 5 }, `cursor ${cursor}`);
+    }
+  }
+
+  // ---- pacing never cuts a run below its minimum
+  {
+    // Day shifts run in 3s. 30 seats, 2 people owing 10 each. Every run
+    // someone works is at least 3 days long, except where their required
+    // shifts run out.
+    const day3: ShiftType = { ...day, minRun: 3, maxRun: 3 };
+    for (const cursor of [0, 1]) {
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day3]), 10);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, block);
+      for (const uid of ['a', 'b']) {
+        const dates = r.assignments.filter((x) => x.userId === uid).map((x) => x.date).sort();
+        const runs: number[] = [];
+        dates.forEach((d, i) => {
+          if (i > 0 && addDaysLocal(dates[i - 1], 1) === d) runs[runs.length - 1]++;
+          else runs.push(1);
+        });
+        assert.ok(runs.slice(0, -1).every((n) => n >= 3), `cursor ${cursor}: ${uid}'s runs ${runs} (${dates})`);
+      }
+      assert.deepStrictEqual(r.counts, { a: 10, b: 10 }, `cursor ${cursor}`);
+    }
+  }
+
+  // ---- no more seats than required shifts: nothing is paced
+  {
+    // 8 day seats and 8 required shifts. B prefers June 1-4 off, so A works
+    // all four; paced, A would have to leave one of them to B.
+    const db = mkDb(
+      [mkUser('a', 'A', { requiredShifts: 4 }), mkUser('b', 'B', { requiredShifts: 4 })], [day],
+      ['2026-06-01', '2026-06-02', '2026-06-03', '2026-06-04'].map((date, i): TimeOff =>
+        ({ id: `p${i}`, userId: 'b', date, type: 'preferred' }))
+    );
+    const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-08' });
+    const holders = r.assignments.slice().sort((x, y) => x.date.localeCompare(y.date)).map((x) => x.userId).join('');
+    assert.strictEqual(holders, 'aaaabbbb');
+    assert.deepStrictEqual(r.unfilled, []);
+  }
+
+  // ---- repair and the retry ignore pacing: people still reach their required shifts
+  {
+    // Two weeks. Only A may work the daily General shift; A and B may both
+    // work the special shifts on Mondays, Tuesdays and Wednesdays. B owes 5
+    // of those 6 seats, and the greedy pass leaves B short. Repair moves a
+    // special shift to B and gives A an open General shift in its place, early
+    // in the block, where A's pace would have held A back.
+    const mkType = (id: string, extra: Partial<ShiftType>): ShiftType => ({
+      id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', ...extra,
+    });
+    const types = [
+      mkType('gen', { allowedRoles: ['r1'] }),
+      ...[1, 2, 3].map((dayOfWeek) => mkType(`x${dayOfWeek}`, { frequency: 'weekly', dayOfWeek, allowedRoles: ['r2'] })),
+    ];
+    for (const cursor of [0, 1, 2]) {
+      const db = mkDb([
+        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 10 }),
+        mkUser('b', 'B', { roles: ['r2'], requiredShifts: 5 }),
+      ], types);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-14' });
+      assert.deepStrictEqual(r.counts, { a: 10, b: 5 }, `cursor ${cursor}`);
+      assert.deepStrictEqual(r.vacationCharges, []);
+    }
+  }
+
+  // ---- must-off days late in the block don't hold someone back early in it
+  {
+    // A owes 10 shifts and has must-off days for the second half of June, so
+    // A has 15 days to work them in. A is paced over those 15 days: A works
+    // the first half of June exactly as in a block that ends on June 15.
+    const mustOff = Array.from({ length: 15 }, (_, i): TimeOff =>
+      ({ id: `v${i}`, userId: 'a', date: `2026-06-${16 + i}`, type: 'vacation' }));
+    const a = () => mkUser('a', 'A', { requiredShifts: 10, vacationDays: 20 });
+    const whole = generateSchedule(mkDb([a()], [day], mustOff), block);
+    const half = generateSchedule(mkDb([a()], [day]), { startDate: '2026-06-01', endDate: '2026-06-15' });
+    const worked = (r: { assignments: Assignment[] }) => r.assignments.map((x) => x.date).sort();
+    assert.deepStrictEqual(worked(whole), worked(half));
+    assert.strictEqual(whole.counts.a, 10);
+    assert.deepStrictEqual(whole.vacationCharges, []);
   }
 }
 

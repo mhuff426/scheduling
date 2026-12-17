@@ -26,12 +26,14 @@ const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User
 // Names, away labels and memos that must never reach Anthropic.
 const SECRETS = ['Annabel', 'Benedikt', 'Adelaide', 'Jury duty', 'Court summons', 'u-annabel', 'u-benedikt', 'u-admin'];
 
+// Annabel and Benedikt each owe 10 shifts, more than the 14 seats leave
+// them, so either may take a seat from the other (ADR 0012).
 function mkDb(): Db {
   return {
     users: [
       mkUser('u-admin', 'Adelaide', { roles: ['role-admin'] }),
-      mkUser('u-annabel', 'Annabel', { overnightPreference: 0, preferenceNote: { text: 'Mornings please', status: 'passed' } }),
-      mkUser('u-benedikt', 'Benedikt'),
+      mkUser('u-annabel', 'Annabel', { requiredShifts: 10, overnightPreference: 0, preferenceNote: { text: 'Mornings please', status: 'passed' } }),
+      mkUser('u-benedikt', 'Benedikt', { requiredShifts: 10 }),
     ],
     roles: [], shiftTypes: [day], settings: { maxVacationPerDay: 2, cadence },
     timeOff: [{ id: 't', userId: 'u-annabel', date: '2050-01-16', type: 'preferred' }],
@@ -115,6 +117,14 @@ const firstOf = (brief: Brief, person: string) => brief.draft.assignments.find((
 const others = (brief: Brief, person: string) => brief.people.map((p) => p.id).filter((id) => id !== person);
 const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: string, reason = 'evens out shifts') =>
   use('reassign_seat', { date: a.date, shiftTypeId: a.shiftTypeId, from: a.person, to, reason });
+// A swap keeps everyone's count, so it keeps the never-worse limits.
+const swapWith = (first: Brief['draft']['assignments'][number], second: Brief['draft']['assignments'][number], reason = 'evens out runs') =>
+  use('swap_assignments', { first, second, reason });
+// p's `i`th shift swapped for the other person's `i`th.
+const swapNth = (brief: Brief, p: string, i = 0) => {
+  const theirs = (who: string) => brief.draft.assignments.filter((a) => a.person === who)[i];
+  return swapWith(theirs(p), theirs(others(brief, p)[0]));
+};
 
 // ---- moves are applied, a refused move is fed back with its reason, finish ends the run ----
 {
@@ -122,7 +132,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   const { client, bodies } = stub((body, n, brief) => {
     const p = brief.people[0].id;
     const mine = firstOf(brief, p);
-    if (n === 0) return turn(handOver(mine, others(brief, p)[0]), handOver({ ...mine, person: others(brief, p)[0] }, others(brief, p)[0], 'again'));
+    if (n === 0) return turn(swapNth(brief, p), handOver({ ...mine, person: others(brief, p)[0] }, others(brief, p)[0], 'again'));
     if (n === 1) return turn(use('read_metrics', {}), use('finish', {}));
     return turn();
   });
@@ -165,6 +175,9 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   assert.ok(/outside shifts? and away days[^.]*hard rules?[^.]*no (?:preference )?note or run instruction/i.test(skill),
     'outside shifts and away days are hard rules no note or run instruction can loosen');
   assert.ok(/checked by the app[^.]*\([^)]*outside shifts[^)]*\)/.test(skill), 'outside shifts are among the rules checked on every move');
+  // Required shifts are the one limit on how many shifts someone holds (ADR 0012).
+  assert.ok(/no one goes above their required shifts/i.test(skill), 'goal 1: no one above their required shifts');
+  assert.ok(!/maximum/i.test(skill), 'no shift maximum anywhere in the skill');
   assert.deepStrictEqual(body.tools!.map((t: any) => t.name).sort(), ['check_move', 'finish', 'read_metrics', 'reassign_seat', 'swap_assignments']);
   assert.notStrictEqual((body as any).tool_choice?.type, 'any', 'no forced tool use');
 }
@@ -233,8 +246,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   const { db, run } = started({ moves: 1 });
   const { client, bodies } = stub((_b, _n, brief) => {
     const p = brief.people[0].id;
-    const [one, two] = brief.draft.assignments.filter((a) => a.person === p);
-    return turn(handOver(one, others(brief, p)[0]), handOver(two, others(brief, p)[0]));
+    return turn(swapNth(brief, p, 0), swapNth(brief, p, 1));
   });
   await runAgentPass(memory(db), run.id, claudeAgent(client));
   const after = runOf(db);
@@ -262,7 +274,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   const { client, bodies } = stub((_b, n, brief) => {
     clock += 45_000; // each request takes 45 seconds
     const p = brief.people[0].id;
-    return n === 0 ? turn(handOver(firstOf(brief, p), others(brief, p)[0])) : turn(use('read_metrics', {}));
+    return n === 0 ? turn(swapNth(brief, p)) : turn(use('read_metrics', {}));
   });
   await runAgentPass(memory(db), run.id, claudeAgent(client, { now: () => clock }));
   assert.strictEqual(bodies.length, 2, 'no request starts after the time is up');
@@ -278,7 +290,7 @@ const handOver = (a: { date: string; shiftTypeId: string; person: string }, to: 
   const { db, run } = started();
   const { client } = stub((_b, n, brief) => {
     const p = brief.people[0].id;
-    if (n === 0) return turn(handOver(firstOf(brief, p), others(brief, p)[0]));
+    if (n === 0) return turn(swapNth(brief, p));
     return { status: 529, error: { type: 'overloaded_error', message: 'Overloaded' } };
   });
   await runAgentPass(memory(db), run.id, claudeAgent(client));

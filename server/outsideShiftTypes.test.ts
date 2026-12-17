@@ -205,7 +205,7 @@ const seeded = (): Db => {
   const db = seeded();
   db.settings.cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks', lengthValue: 1 };
   db.shiftTypes = [{ id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: PALETTE[0] }];
-  const people = db.users.map((u) => ({ userId: u.id, requiredShifts: null, shiftMaximum: null }));
+  const people = db.users.map((u) => ({ userId: u.id, requiredShifts: null }));
   const built = value(buildSchedule(db, as(db, 'admin'), { blockIndex: 0, shiftTypeIds: ['day'], people }));
   assert.deepEqual(built.shiftTypeIds, ['day']);
   assert.deepEqual([...new Set([...built.assignments, ...built.unfilled].map((a) => a.shiftTypeId))], ['day'], 'seats only for the shift type');

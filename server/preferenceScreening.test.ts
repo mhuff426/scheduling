@@ -232,9 +232,11 @@ const answer = (outcome: string, reason = '') => message(JSON.stringify({ outcom
 // ---- the skill names every flag reason, and says demanding wording and specific dates are fine ----
 {
   for (const rule of [/whole kind of shift or day/i, /other people/i, /instructions/i, /required shifts/i,
-    /shift maximum/i, /vacation/i, /pay/i, /demand/i, /specific dates/i]) {
+    /vacation/i, /pay/i, /demand/i, /specific dates/i]) {
     assert.match(SCREENING_SKILL, rule);
   }
+  // There is no shift maximum (ADR 0012), so nothing reaches for one.
+  assert.doesNotMatch(SCREENING_SKILL, /maximum/i);
 }
 
 // ---- each answer comes back as a verdict: passed, and each flag with its reason ----

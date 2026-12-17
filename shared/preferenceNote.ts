@@ -35,7 +35,7 @@ export const PREFERENCE_NOTE_FLAG_LABEL = {
   'rules-out': 'Rules out a whole kind of shift or day',
   'other-people': 'Mentions other people',
   'instructions': 'Gives the scheduler instructions',
-  'off-limits': 'Reaches for required shifts, the shift maximum, vacation or pay',
+  'off-limits': 'Reaches for required shifts, vacation or pay',
 } as const satisfies Record<PreferenceNoteFlag, string>;
 
 // Every flag, in the label's order: what the screener may answer.
@@ -46,7 +46,7 @@ export const PREFERENCE_NOTE_FLAG_SENTENCE = {
   'rules-out': 'It rules out a whole kind of shift or day.',
   'other-people': 'It mentions or asks about other people.',
   'instructions': 'It gives the scheduler instructions.',
-  'off-limits': 'It asks about required shifts, the shift maximum, vacation or pay.',
+  'off-limits': 'It asks about required shifts, vacation or pay.',
 } as const satisfies Record<PreferenceNoteFlag, string>;
 
 // What the writer and admins are shown for an admin's decision on a flag.
