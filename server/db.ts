@@ -50,6 +50,8 @@ export const DEFAULT_DATA: Db = {
   awayTime: [],
   holidays: [],
   meta: { rotationCursor: 0 },
+  outsideShiftTypes: [],
+  outsideShifts: [],
   agentRuns: [],
   agentRunLogs: [],
 };
@@ -133,6 +135,15 @@ export function normalizeDb(loaded: Db): Db {
     shiftTypeColors.push(st.color);
   }
   for (const a of loaded.awayTime) a.version ??= 1;
+  // Outside shift types (ADR 0010): none before they existed; no roles = anyone.
+  loaded.outsideShiftTypes ??= [];
+  for (const o of loaded.outsideShiftTypes) {
+    o.allowedRoles ??= [];
+    o.version ??= 1;
+  }
+  // Outside shifts: none before they existed.
+  loaded.outsideShifts ??= [];
+  for (const o of loaded.outsideShifts) o.version ??= 1;
   // Per-day vacation years: legacy per-schedule charge counts become dated
   // `legacy` charges, and elected vacation moves to the start year.
   for (const s of loaded.schedules || []) {

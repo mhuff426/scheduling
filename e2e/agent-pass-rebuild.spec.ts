@@ -50,7 +50,7 @@ async function rebuildWithAgent(page) {
   await page.locator('.tab', { hasText: 'Admin' }).click();
   await generateCard(page).locator('.rebuild-list li').getByRole('button', { name: 'Rebuild' }).click();
   const dialog = rebuildModal(page);
-  for (let i = 0; i < 3; i++) await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  for (let i = 0; i < 4; i++) await dialog.getByRole('button', { name: 'Next', exact: true }).click();
   await expect(dialog.getByTestId('rebuild-discards')).toContainText('1 trade');
   await dialog.getByRole('checkbox', { name: 'Run agent pass' }).check();
   const run = dialog.getByRole('button', { name: 'Run', exact: true });
@@ -145,7 +145,7 @@ test('without the option ticked, Rebuild replaces the schedule as today', async 
   await page.locator('.tab', { hasText: 'Admin' }).click();
   await generateCard(page).locator('.rebuild-list li').getByRole('button', { name: 'Rebuild' }).click();
   const dialog = rebuildModal(page);
-  for (let i = 0; i < 3; i++) await dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  for (let i = 0; i < 4; i++) await dialog.getByRole('button', { name: 'Next', exact: true }).click();
   await expect(dialog.getByRole('checkbox', { name: 'Run agent pass' })).not.toBeChecked();
   await dialog.getByRole('checkbox', { name: 'I understand' }).check();
   await dialog.getByRole('button', { name: 'Run', exact: true }).click();

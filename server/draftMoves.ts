@@ -7,7 +7,8 @@
 
 import { personOnSchedule } from '../shared/settlement.js';
 import { contractorShiftsOf } from '../shared/slots.js';
-import { checkEligibility, dbDayFacts, GENERATOR_POLICY, scheduleHeldShifts } from './eligibility.js';
+import { checkEligibility, GENERATOR_POLICY, scheduleHeldShifts } from './eligibility.js';
+import { dbDayFacts } from '../shared/dayFacts.js';
 import type { Assignment, Db, DraftMove, ScheduleDraft, ShiftType, Slot, User } from '../shared/types.js';
 
 // A schedule-shaped value that hasn't been saved: the generator draft, or an

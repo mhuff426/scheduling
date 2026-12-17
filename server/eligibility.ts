@@ -4,8 +4,11 @@
 
 import { addDaysLocal } from '../shared/blocks.js';
 import {
-  isCountingShiftType, personOnSchedule, settleSchedule, shiftMaximum, vacationYearOf, vacationYearsOf, yearBalance,
-  type Settlement,
+  dbDayFacts, isBeforeStart, occurrenceOf, type DayFacts, type FactsSchedule, type Occurrence, type OutsideShiftFacts, type Timed,
+} from '../shared/dayFacts.js';
+import { hasRequiredRole } from '../shared/roles.js';
+import {
+  isCountingShiftType, personOnSchedule, settleSchedule, shiftMaximum, type Settlement,
 } from '../shared/settlement.js';
 import type { Assignment, Db, Schedule, ShiftType, Slot, User } from '../shared/types.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
@@ -60,11 +63,6 @@ export interface HeldShifts {
   countingShifts(): number;
 }
 
-export interface DayFacts {
-  mustOff(date: string): { affordable: boolean } | null;
-  isAway(date: string): boolean;
-}
-
 export interface EligibilityInput {
   person: User;
   date: string;
@@ -97,78 +95,87 @@ export function parseConfirmedWarnings(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.filter((m): m is string => typeof m === 'string') : [];
 }
 
-// True if the user holds a role allowed to fill this shift type. A shift with
-// no allowedRoles (empty/absent) is open to everyone.
-export function hasRequiredRole(user: User, st: { allowedRoles?: string[] }): boolean {
-  if (!st.allowedRoles || st.allowedRoles.length === 0) return true;
-  const roles = user.roles || [];
-  return st.allowedRoles.some((r) => roles.includes(r));
-}
-
-// True if the user has a start date and `date` is before it (not yet onboarded).
-export function isBeforeStart(user: User, date: string): boolean {
-  return !!user.startDate && date < user.startDate;
-}
-
-// True if `date` falls inside any of the user's admin-set away ranges
-// (inclusive). Away time blocks scheduling but never costs vacation.
-export function isAway(db: Pick<Db, 'awayTime'>, userId: string, date: string): boolean {
-  return db.awayTime.some((a) => a.userId === userId && a.start <= date && date <= a.end);
-}
-
 const REST_MINUTES = 8 * 60;
 
 // A shift is "overnight" when it crosses midnight into sleeping hours. A shift
 // ending exactly at midnight (e.g. 16:00–00:00) is late, but not overnight.
-export function isOvernight(st: ShiftType) {
+// Shift types and outside shift types alike: anything with its times.
+export function isOvernight(st: Timed) {
   return st.endTime <= st.startTime && st.endTime !== '00:00';
 }
 
 // Concrete start/end of one occurrence, in epoch minutes (local clock).
-export function shiftBounds(date: string, st: ShiftType): number[] {
+export function shiftBounds(date: string, st: Timed): number[] {
   const start = new Date(`${date}T${st.startTime}:00`).getTime() / 60000;
   let end = new Date(`${date}T${st.endTime}:00`).getTime() / 60000;
   if (st.endTime <= st.startTime) end += 24 * 60;
   return [start, end];
 }
 
+// True when two occurrences leave less than REST_MINUTES between them, in
+// either order (overlapping ones leave none).
+export function tooLittleRest(a: Occurrence, b: Occurrence): boolean {
+  const [s, e] = shiftBounds(a.date, a);
+  const [s2, e2] = shiftBounds(b.date, b);
+  return !(s >= e2 + REST_MINUTES || e + REST_MINUTES <= s2);
+}
+
+// The outside-shift rule (GLOSSARY.md "Outside shift"): one of our shifts and
+// an outside shift of the same person clash when they fall on the same date,
+// or leave less than 8 hours of rest either side. The one test every path
+// shares: recording an outside shift, eligibility, and saving a schedule.
+export function clashes(a: Occurrence, b: Occurrence): boolean {
+  return a.date === b.date || tooLittleRest(a, b);
+}
+
 // True when a new occurrence of `st` on `date` leaves at least REST_MINUTES
 // on both sides of every shift the user already holds.
 export function restOk(heldAssignments: Iterable<Assignment>, shiftById: Record<string, ShiftType>, date: string, st: ShiftType): boolean {
-  const [s, e] = shiftBounds(date, st);
   for (const a of heldAssignments) {
     const held = shiftById[a.shiftTypeId];
     if (!held) continue;
-    const [s2, e2] = shiftBounds(a.date, held);
-    if (!(s >= e2 + REST_MINUTES || e + REST_MINUTES <= s2)) return false;
+    if (tooLittleRest(occurrenceOf(date, st), occurrenceOf(a.date, held)))
+      return false;
   }
   return true;
 }
 
-const prevDay = (date: string) => addDaysLocal(date, -1);
+// True when `st` on `date` clashes with none of the person's outside shifts.
+function clearOfOutsideShifts(facts: Pick<DayFacts, 'outsideShiftsNear'>, date: string, st: Timed): boolean {
+  const near = facts.outsideShiftsNear(date);
+  if (!near.length) return true;
+  const ours = occurrenceOf(date, st);
+  return !near.some((outside) => clashes(ours, outside));
+}
 
-// Consecutive days held on ANY overnight shift, ending the day before `date`.
-function overnightRunBefore(held: Pick<HeldShifts, 'on'>, shiftById: Record<string, ShiftType>, date: string) {
-  let len = 0;
-  let cur = prevDay(date);
-  for (;;) {
-    const a = held.on(cur);
-    if (!a) break;
-    const st = shiftById[a.shiftTypeId];
-    if (!st || !isOvernight(st)) break;
-    len++;
-    cur = prevDay(cur);
-  }
-  return len;
+const noOutsideShifts: OutsideShiftFacts = { outsideShift: () => undefined, outsideShiftsNear: () => [] };
+const noHeld: Pick<HeldShifts, 'on'> = { on: () => undefined };
+
+// Is the person on an overnight on `date`: one of ours they hold, or an
+// outside shift that crosses midnight?
+function nightOn(held: Pick<HeldShifts, 'on'>, shiftById: Record<string, ShiftType>, outside: Pick<DayFacts, 'outsideShift'>, date: string) {
+  const a = held.on(date);
+  const st = a ? shiftById[a.shiftTypeId] : outside.outsideShift(date);
+  return !!st && isOvernight(st);
 }
 
 // Would `st` on `date` keep the person within their consecutive-night limit
-// (all overnight types counted together)?
-export function withinConsecutiveNightLimit(person: User, held: Pick<HeldShifts, 'on'>, shiftById: Record<string, ShiftType>, date: string, st: ShiftType) {
+// (all overnight types counted together, outside shifts included)? The run
+// counts the nights in a row before `date`, ours or outside, and the outside
+// nights straight after it: those are known ahead, while our own later
+// nights are judged when they're assigned.
+export function withinConsecutiveNightLimit(
+  person: User, held: Pick<HeldShifts, 'on'>, shiftById: Record<string, ShiftType>, date: string, st: ShiftType,
+  outside: OutsideShiftFacts = noOutsideShifts
+) {
   if (!isOvernight(st)) return true;
   const limit = Number(person.maxConsecutiveNights);
   if (!Number.isFinite(limit) || limit <= 0) return true;
-  return overnightRunBefore(held, shiftById, date) + 1 <= limit;
+  let run = 1;
+  for (let cur = addDaysLocal(date, -1); nightOn(held, shiftById, outside, cur); cur = addDaysLocal(cur, -1)) run++;
+  if (outside.outsideShiftsNear(date).length)
+    for (let cur = addDaysLocal(date, 1); nightOn(noHeld, shiftById, outside, cur); cur = addDaysLocal(cur, 1)) run++;
+  return run <= limit;
 }
 
 const blocked = (reason: string): Eligibility => ({ eligible: false, reason });
@@ -197,10 +204,12 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
   if (isBeforeStart(person, date))
     return blocked(`${name} hasn't started yet (starts ${person.startDate}).`);
   if (facts.isAway(date)) return blocked(`${name} is on away time that day.`);
-  if (held.on(date)) return blocked(`${name} already works a shift that day.`);
-  if (!restOk(held.all(), shiftTypes, date, shiftType))
+  // An outside shift is worded like one of ours: coworkers and the agent pass
+  // see this reason, and outside shifts are private (ADR 0002).
+  if (held.on(date) || facts.outsideShift(date)) return blocked(`${name} already works a shift that day.`);
+  if (!restOk(held.all(), shiftTypes, date, shiftType) || !clearOfOutsideShifts(facts, date, shiftType))
     return blocked(`${name} would have less than 8 hours of rest around that shift.`);
-  if (!withinConsecutiveNightLimit(person, held, shiftTypes, date, shiftType)) {
+  if (!withinConsecutiveNightLimit(person, held, shiftTypes, date, shiftType, facts)) {
     const r = limit(policy.consecutiveNightLimit, 'consecutive-night limit',
       `${name} would exceed their ${person.maxConsecutiveNights}-night limit on consecutive overnight shifts.`);
     if (r) return r;
@@ -245,53 +254,6 @@ export function indexedHeldShifts(userId: string, { list, byDate, counts }: Held
     on: (date) => byDate.get(userId)?.get(date),
     all: () => list.get(userId) ?? [],
     countingShifts: () => counts.get(userId) ?? 0,
-  };
-}
-
-// Unaffordable must-off days: in each vacation year the schedule spans, when
-// the person's must-off days in the schedule falling in that year outnumber
-// their year balance for it, all of that year's must-off days are
-// unaffordable. The generator and the live check below share this rule.
-export function unaffordableMustOffDays(
-  mustOffDates: string[], schedule: { startDate: string; endDate: string }, yearBalanceOf: (year: number) => number
-): Set<string> {
-  const out = new Set<string>();
-  for (const y of vacationYearsOf(schedule)) {
-    const inYear = mustOffDates.filter((d) => vacationYearOf(d) === y);
-    if (inYear.length > yearBalanceOf(y)) for (const d of inYear) out.add(d);
-  }
-  return out;
-}
-
-// A schedulable day (GLOSSARY.md): a day in the schedule with at least one
-// shift, where the person has started, isn't on away time and has no must-off
-// day other than an unaffordable one. The generator's look-ahead and the
-// schedule summary's charge warning both count days with this.
-export function isSchedulableDay(person: User, date: string, facts: DayFacts, hasShift: boolean): boolean {
-  if (!hasShift || isBeforeStart(person, date) || facts.isAway(date)) return false;
-  const off = facts.mustOff(date);
-  return !off || !off.affordable;
-}
-
-type FactsSchedule = Pick<Schedule, 'startDate' | 'endDate'> & Partial<Pick<Schedule, 'id' | 'vacationCharges'>>;
-
-// Day facts read straight from the db, for trades and reassign. Affordability
-// is recomputed live: year balances from every schedule as they stand now,
-// leaving out `schedule`'s own vacation charges (so settling a schedule
-// doesn't change which of its must-off days are protected).
-export function dbDayFacts(
-  db: Pick<Db, 'timeOff' | 'awayTime' | 'schedules'>, person: Pick<User, 'id' | 'vacationDays'>, schedule: FactsSchedule
-): DayFacts {
-  const mustOff = new Set(
-    db.timeOff.filter((t) => t.userId === person.id && t.type === 'vacation').map((t) => t.date)
-  );
-  const inSchedule = [...mustOff].filter((d) => schedule.startDate <= d && d <= schedule.endDate);
-  const isThis = (s: (typeof db.schedules)[number]) => s === schedule || (schedule.id !== undefined && s.id === schedule.id);
-  const others = { schedules: db.schedules.map((s) => (isThis(s) ? { ...s, vacationCharges: [] } : s)) };
-  const unaffordable = unaffordableMustOffDays(inSchedule, schedule, (y) => yearBalance(others, person, y).balance);
-  return {
-    mustOff: (date) => (mustOff.has(date) ? { affordable: !unaffordable.has(date) } : null),
-    isAway: (date) => isAway(db, person.id, date),
   };
 }
 

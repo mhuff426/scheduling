@@ -13,7 +13,7 @@
 import mysql from 'mysql2/promise';
 import type { Pool, PoolConnection } from 'mysql2/promise';
 import type {
-  AgentRun, AgentRunLog, AwayTime, Db, Holiday, HolidayRecurrence, Notification, RoleTag, Schedule,
+  AgentRun, AgentRunLog, AwayTime, Db, Holiday, HolidayRecurrence, Notification, OutsideShift, OutsideShiftType, RoleTag, Schedule,
   Settings, ShiftType, TimeOff, Trade, User,
 } from '../shared/types.js';
 import type { DbConfig } from './config.js';
@@ -25,6 +25,7 @@ export type CollectionKey = keyof Db;
 export const COLLECTION_KEYS: CollectionKey[] = [
   'users', 'roles', 'shiftTypes', 'settings', 'timeOff', 'schedules',
   'trades', 'notifications', 'awayTime', 'holidays', 'meta', 'agentRuns', 'agentRunLogs',
+  'outsideShiftTypes', 'outsideShifts',
 ];
 
 export function createDbPool(cfg: DbConfig): Pool {
@@ -91,6 +92,8 @@ const PARENT_TABLES: Record<CollectionKey, string[]> = {
   meta: ['meta'],
   agentRuns: ['agent_runs'],
   agentRunLogs: ['agent_run_logs'],
+  outsideShiftTypes: ['outside_shift_types'],
+  outsideShifts: ['outside_shifts'],
 };
 
 function rowsFor(key: CollectionKey, db: Db): TableRows[] {
@@ -141,6 +144,23 @@ function rowsFor(key: CollectionKey, db: Db): TableRows[] {
         { table: 'shift_type_allowed_roles', columns: ['shift_type_id', 'role_id', 'position'], rows: allowed },
       ];
     }
+    case 'outsideShiftTypes': {
+      const types: unknown[][] = [];
+      const allowed: unknown[][] = [];
+      (db.outsideShiftTypes ?? []).forEach((o, i) => {
+        types.push([o.id, o.name, o.startTime, o.endTime, o.version ?? 1, i]);
+        (o.allowedRoles || []).forEach((rid, j) => allowed.push([o.id, rid, j]));
+      });
+      return [
+        { table: 'outside_shift_types', columns: ['id', 'name', 'start_time', 'end_time', 'version', 'position'], rows: types },
+        { table: 'outside_shift_type_allowed_roles', columns: ['outside_shift_type_id', 'role_id', 'position'], rows: allowed },
+      ];
+    }
+    case 'outsideShifts':
+      return [{
+        table: 'outside_shifts', columns: ['id', 'user_id', 'date', 'outside_shift_type_id', 'version', 'position'],
+        rows: (db.outsideShifts ?? []).map((o, i) => [o.id, o.userId, o.date, o.outsideShiftTypeId, o.version ?? 1, i]),
+      }];
     case 'settings': {
       const s = db.settings;
       return [{
@@ -364,7 +384,8 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     awayRows, holidayRows, scheduleRows, schedUserRows, assignmentRows, unfilledRows,
     countRows, warningRows, vacChargeRows, electionRows, electionVacationRows, prefAskRows,
     tradeRows, responseRows, notificationRows, schedTypeRows, contractorRows, overnightShareRows,
-    preferenceNoteRows, agentRunRows, agentRunLogRows,
+    preferenceNoteRows, agentRunRows, agentRunLogRows, outsideTypeRows, outsideAllowedRoleRows,
+    outsideShiftRows,
   ] = await Promise.all([
     all(conn, 'users'), all(conn, 'user_roles'), all(conn, 'roles'),
     all(conn, 'shift_types'), all(conn, 'shift_type_allowed_roles'), all(conn, 'time_off'),
@@ -382,6 +403,8 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     all(conn, 'preference_notes', '`user_id`'),
     all(conn, 'agent_runs'),
     all(conn, 'agent_run_logs'),
+    all(conn, 'outside_shift_types'), all(conn, 'outside_shift_type_allowed_roles'),
+    all(conn, 'outside_shifts'),
   ]);
 
   const s = settingsRows[0];
@@ -444,6 +467,20 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     ...(r.retired ? { retired: true } : {}),
     allowedRoles: (allowedByType.get(r.id) || []).map((x) => x.role_id),
     version: r.version ?? 1,
+  }));
+
+  const outsideAllowedByType = groupBy(outsideAllowedRoleRows, 'outside_shift_type_id');
+  const outsideShiftTypes: OutsideShiftType[] = outsideTypeRows.map((r) => ({
+    id: r.id,
+    name: r.name,
+    startTime: r.start_time,
+    endTime: r.end_time,
+    allowedRoles: (outsideAllowedByType.get(r.id) || []).map((x) => x.role_id),
+    version: r.version ?? 1,
+  }));
+
+  const outsideShifts: OutsideShift[] = outsideShiftRows.map((r) => ({
+    id: r.id, userId: r.user_id, date: r.date, outsideShiftTypeId: r.outside_shift_type_id, version: r.version ?? 1,
   }));
 
   const timeOff: TimeOff[] = timeOffRows.map((r) => ({
@@ -563,5 +600,7 @@ export async function loadAllFromMysql(conn: Queryable): Promise<Db | null> {
     meta: { rotationCursor: metaRows[0]?.rotation_cursor ?? 0 },
     agentRuns,
     agentRunLogs,
+    outsideShiftTypes,
+    outsideShifts,
   };
 }

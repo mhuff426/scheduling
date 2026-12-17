@@ -615,6 +615,36 @@ const otherSchedule = (id: string, chargeDates: string[]) => ({
   );
 }
 
+// ---- someone's outside shift blocks a trade with the ordinary reason: a
+// coworker answering an open swap, or claiming a giveaway, never learns the
+// outside shift type ----
+{
+  const db = mkDb(
+    [mkUser('a', 'Ann'), mkUser('b', 'Ben')],
+    [A('a', '2099-01-05', 'day'), A('b', '2099-01-10', 'day'), A('b', '2099-01-12', 'day')]
+  );
+  db.outsideShiftTypes = [{ id: 'ost-er', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }];
+  // Ann works an ER night on the 9th (to 07:00 on the 10th); Ben one on the 4th.
+  db.outsideShifts = [
+    { id: 'os-1', userId: 'a', date: '2099-01-09', outsideShiftTypeId: 'ost-er' },
+    { id: 'os-2', userId: 'b', date: '2099-01-04', outsideShiftTypeId: 'ost-er' },
+  ];
+  const open = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'open', offered: { date: '2099-01-05', shiftTypeId: 'day' } }));
+  // Ben's 10th would leave Ann 1 hour after her ER night: not offered, and refused.
+  assert.deepStrictEqual(tradeOptions(db, 'sch1', 'b', TODAY).respond[open.id], [], "Ben's 10th and 12th aren't offered");
+  const r = respondToOpenTrade(db, as(db, 'b'), { tradeId: open.id, date: '2099-01-10', shiftTypeId: 'day' });
+  assert.deepStrictEqual([reasonOf(r), msg(r)], ['invalid', "Ann would have less than 8 hours of rest around that shift. — you can't cover that shift."]);
+  assert.ok(!msg(r).includes('ER'), 'no outside shift type named');
+  // Ben taking Ann's 5th after his ER night on the 4th: blocked on his own side.
+  const give = value(createTrade(db, as(db, 'a'), { scheduleId: 'sch1', type: 'giveaway', offered: { date: '2099-01-05', shiftTypeId: 'day' } }));
+  assert.deepStrictEqual(
+    tradeOptions(db, 'sch1', 'b', TODAY).claim[give.id],
+    { ok: false, reason: 'Ben would have less than 8 hours of rest around that shift.', warnings: [] }
+  );
+  assert.strictEqual(reasonOf(claimGiveaway(db, as(db, 'b'), { tradeId: give.id })), 'invalid');
+  assert.strictEqual(owner(db, '2099-01-05', 'day'), 'a');
+}
+
 // ===== claiming a giveaway on your own must-off day (confirmation contract) =====
 
 // ---- refused with the warning until confirmed, then succeeds ----

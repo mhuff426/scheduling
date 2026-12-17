@@ -7,6 +7,7 @@ import { agentRunPreview, discardAgentRun, startAgentPass } from './agentPass.js
 import type { AgentSession, AgentToolCall, SchedulingAgent } from './agent.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
+import { addDaysLocal } from '../shared/blocks.js';
 import type { AgentRun, Assignment, Db, ShiftType, User } from '../shared/types.js';
 
 // The agent a stored API key allows: a start needs one; these tests drive runs with runAgentPass.
@@ -82,6 +83,30 @@ const heldBy = (run: AgentRun, userId: string) => run.draft.schedule.assignments
   const result = agent.results[0];
   assert.ok(!result.ok && /must-off|vacation/i.test(result.reason) && !/Ben/.test(result.reason), `blocked by id: ${JSON.stringify(result)}`);
   assert.deepStrictEqual(runOf(db).moves, []);
+}
+
+// ---- an outside shift blocks a move with the ordinary reason, never naming its type ----
+// Ben works an ER night (19:00-07:00) elsewhere: one on the seat's date, one
+// the night before another seat (too little rest before an 08:00 start).
+{
+  const { db, run } = started();
+  const [onTheDay, afterTheNight] = heldBy(run, 'a');
+  db.outsideShiftTypes = [{ id: 'ost-er', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }];
+  db.outsideShifts = [
+    { id: 'os1', userId: 'b', date: onTheDay.date, outsideShiftTypeId: 'ost-er' },
+    { id: 'os2', userId: 'b', date: addDaysLocal(afterTheNight.date, -1), outsideShiftTypeId: 'ost-er' },
+  ].filter((o, i, all) => all.findIndex((x) => x.date === o.date) === i); // one a date, if the seats are on consecutive days
+  const agent = scriptedAgent({ calls: [handTo(onTheDay, 'b'), handTo(afterTheNight, 'b')] });
+  await runAgentPass(memory(db), run.id, agent);
+  assert.deepStrictEqual(agent.results.map((r) => !r.ok && r.reason.replace(/^P\d+ /, 'P ')), [
+    'P already works a shift that day.',
+    'P would have less than 8 hours of rest around that shift.',
+  ], 'the agent sees the blocking reasons, by opaque id');
+  assert.deepStrictEqual(runOf(db).moves, []);
+  assert.deepStrictEqual(runOf(db).rejected.map((m) => m.blockingReason), [
+    'Ben already works a shift that day.',
+    'Ben would have less than 8 hours of rest around that shift.',
+  ], 'the admin reads names, and never the outside shift type');
 }
 
 // ---- finish is refused while a never-worse limit is broken; the agent is told which ----

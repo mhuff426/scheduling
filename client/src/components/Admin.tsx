@@ -10,19 +10,20 @@ import { safeBg } from '../contrast';
 import { PALETTE } from '../../../shared/palette.js';
 import { yearBalance } from '../../../shared/settlement.js';
 import { isShiftTypeScheduled, shiftTypesInUse, standbyLock } from '../../../shared/shiftTypeLifecycle.js';
+import { outsideShiftTypeDeleteLock, outsideShiftTypeTimesLock } from '../../../shared/outsideShifts.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
 import {
   PREFERENCE_NOTE_REVIEW_LABEL, PREFERENCE_NOTE_STATUS_LABEL, preferenceNoteFlagState, preferenceNoteFlagText,
   type PreferenceNoteFlagState,
 } from '../../../shared/preferenceNote.js';
-import type { ApiKeyStatus, AppState, PreferenceNoteReview, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
+import type { ApiKeyStatus, AppState, OutsideShiftType, PreferenceNoteReview, Schedule, ShiftType, User, HolidayRecurrence } from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 
 interface Props { db: AppState; act: Act; }
 
-const SECTION_IDS = ['shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays', 'preference-notes', 'anthropic-key'] as const;
+const SECTION_IDS = ['shift-types', 'outside-shift-types', 'roster', 'roles', 'settings', 'generate', 'away-time', 'holidays', 'preference-notes', 'anthropic-key'] as const;
 type SectionId = typeof SECTION_IDS[number];
 
 interface Collapse { collapsed: Set<SectionId>; toggle: (id: SectionId) => void; }
@@ -45,6 +46,7 @@ export default function Admin({ db, act, can }: Props & { can: (c: Capability) =
         <button className="btn ghost sm" type="button" onClick={() => setCollapsed(new Set(SECTION_IDS))}>Collapse all</button>
       </div>
       <ShiftTypes db={db} act={act} />
+      <OutsideShiftTypes db={db} act={act} />
       <Roster db={db} act={act} />
       <RolesManager db={db} act={act} />
       <Settings db={db} act={act} />
@@ -253,6 +255,104 @@ function ShiftTypes({ db, act }: Props) {
         Set a run range (e.g. 5–7) to keep the same person on a shift several days running; the work
         still rotates across the team between runs. Leave blank for no grouping.
       </p>
+    </AdminSection>
+  );
+}
+
+const BLANK_OUTSIDE = { name: '', startTime: '19:00', endTime: '07:00', allowedRoles: [] as string[] };
+
+// Outside shift types (ADR 0010): their own list, never shift types, so no
+// schedule includes one. People pick from it when they record an outside shift.
+function OutsideShiftTypes({ db, act }: Props) {
+  const [form, setForm] = useState(BLANK_OUTSIDE);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const today = todayYmd();
+  const set = (k: 'name' | 'startTime' | 'endTime') => (e: any) => setForm({ ...form, [k]: e.target.value });
+  const roleName = (id: string) => db.roles.find((r) => r.id === id)?.name || id;
+  const types = db.outsideShiftTypes ?? [];
+
+  const startEdit = (o: OutsideShiftType) => {
+    setEditingId(o.id);
+    setForm({ name: o.name, startTime: o.startTime, endTime: o.endTime, allowedRoles: o.allowedRoles });
+  };
+  const cancelEdit = () => { setEditingId(null); setForm(BLANK_OUTSIDE); };
+  // The type being edited was deleted (here or by another admin): its stale form closes.
+  const editingListed = !editingId || types.some((o) => o.id === editingId);
+  useEffect(() => { if (!editingListed) cancelEdit(); }, [editingListed]);
+  // Times can't change while an outside shift from today on uses the type.
+  const editing = editingId ? types.find((o) => o.id === editingId) : undefined;
+  const timesLocked = editing ? outsideShiftTypeTimesLock(db, editing, today) : null;
+
+  const submit = async (e: any) => {
+    e.preventDefault();
+    const ok = await act(() =>
+      editingId
+        ? api.updateOutsideShiftType(editingId, { ...form, expectedVersion: versionOf('outsideShiftTypes', editingId) })
+        : api.addOutsideShiftType(form)
+    );
+    if (ok) cancelEdit();
+  };
+
+  return (
+    <AdminSection id="outside-shift-types" title="🏥 Outside shift types">
+      <p className="muted small">
+        Shifts people work somewhere other than these schedules, such as another unit or the ER. People pick one
+        to record an outside shift, and nothing here is scheduled over it. These are never part of a schedule.
+      </p>
+      {types.length > 0 && (
+        <div className="table-scroll">
+        <table className="table">
+          <thead><tr><th>Name</th><th>Time</th><th>Roles</th><th /></tr></thead>
+          <tbody>
+            {types.map((o) => (
+              <tr key={o.id} className={editingId === o.id ? 'row-editing' : ''}>
+                <td>{o.name}</td>
+                <td>
+                  {formatTime(o.startTime)} – {formatTime(o.endTime)}
+                  {o.endTime <= o.startTime && o.endTime !== '00:00' && (
+                    <span title="Overnight — ends the next day"> 🌙</span>
+                  )}
+                </td>
+                <td>{o.allowedRoles.length ? o.allowedRoles.map(roleName).join(', ') : 'Anyone'}</td>
+                <td className="row-actions">
+                  <button className="btn ghost sm" onClick={() => startEdit(o)}>Edit</button>
+                  <button
+                    className="btn danger ghost sm"
+                    title={outsideShiftTypeDeleteLock(db, o, today) ?? 'Delete outside shift type'}
+                    disabled={!!outsideShiftTypeDeleteLock(db, o, today)}
+                    onClick={() => {
+                      if (confirm(`Delete the "${o.name}" outside shift type?`)) act(() => api.deleteOutsideShiftType(o.id));
+                    }}
+                  >✕</button>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        </div>
+      )}
+      {editingId && (
+        <p className="muted small editing-note">✏️ Editing an existing outside shift type.</p>
+      )}
+      {timesLocked && <p className="muted small">{timesLocked}</p>}
+      <form onSubmit={submit} className="form-grid" aria-label="Outside shift type">
+        <label>Name<input required value={form.name} onChange={set('name')} placeholder="ER night" /></label>
+        <label>Start<input type="time" required disabled={!!timesLocked} value={form.startTime} onChange={set('startTime')} /></label>
+        <label>End<input type="time" required disabled={!!timesLocked} value={form.endTime} onChange={set('endTime')} /></label>
+        <div className="role-pick">
+          <span className="muted small">Roles that can have this outside shift</span>
+          <RoleMultiSelect
+            roles={db.roles}
+            selected={form.allowedRoles}
+            onChange={(next) => setForm((prev) => ({ ...prev, allowedRoles: next }))}
+            placeholder="Anyone (add roles to restrict)…"
+          />
+          <span className="muted small">None selected = anyone can have it.</span>
+        </div>
+        <button className="btn primary" type="submit">{editingId ? 'Save changes' : 'Add outside shift type'}</button>
+        {editingId && <button className="btn ghost" type="button" onClick={cancelEdit}>Cancel</button>}
+      </form>
+      <p className="muted small">An end time at or before the start time rolls to the next day.</p>
     </AdminSection>
   );
 }

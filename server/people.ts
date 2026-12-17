@@ -163,7 +163,7 @@ function setPreferenceNote(user: User, text: string | null) {
   else if (user.preferenceNote?.text !== text) user.preferenceNote = { text, status: 'unscreened' };
 }
 
-/** Removes a person with their must-off days and away time. The route then clears their auth rows. */
+/** Removes a person with their must-off days, away time and outside shifts. The route then clears their auth rows. */
 export function removePerson(db: Db, { actor }: CommandContext, { id }: { id: string }): Outcome<{ ok: true }> {
   const no = requireCan(actor, 'managePeople');
   if (no) return no;
@@ -175,6 +175,7 @@ export function removePerson(db: Db, { actor }: CommandContext, { id }: { id: st
   db.users = db.users.filter((u) => u.id !== id);
   db.timeOff = db.timeOff.filter((t) => t.userId !== id);
   db.awayTime = db.awayTime.filter((a) => a.userId !== id);
+  if (db.outsideShifts) db.outsideShifts = db.outsideShifts.filter((o) => o.userId !== id);
   return ok({ ok: true });
 }
 
@@ -216,7 +217,7 @@ export function renameRole(
   return ok(role);
 }
 
-/** Deletes a role, removing it from every person and every shift type. */
+/** Deletes a role, removing it from every person, shift type and outside shift type. */
 export function deleteRole(db: Db, { actor }: CommandContext, { id }: { id: string }): Outcome<{ ok: true }> {
   const no = requireCan(actor, 'managePeople');
   if (no) return no;
@@ -225,6 +226,7 @@ export function deleteRole(db: Db, { actor }: CommandContext, { id }: { id: stri
   if (role.system) return refuse('invalid', 'System roles cannot be deleted.');
   for (const u of db.users) u.roles = (u.roles || []).filter((r) => r !== id);
   for (const st of db.shiftTypes) st.allowedRoles = (st.allowedRoles || []).filter((r) => r !== id);
+  for (const o of db.outsideShiftTypes ?? []) o.allowedRoles = o.allowedRoles.filter((r) => r !== id);
   db.roles = db.roles.filter((r) => r.id !== id);
   return ok({ ok: true });
 }

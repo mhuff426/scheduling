@@ -126,6 +126,46 @@ function awayFixture(): Db {
   }
 }
 
+// ---- outside shifts (ADR 0002): an employee sees only their own; an admin sees everyone's ----
+function outsideShiftsFixture(): Db {
+  const db = fixture();
+  db.outsideShiftTypes = [{ id: 'ost-er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: [], version: 1 }];
+  db.outsideShifts = [
+    { id: 'os-own', userId: 'u-emp', date: '2026-12-02', outsideShiftTypeId: 'ost-er', version: 1 },
+    { id: 'os-other', userId: 'u-admin', date: '2026-12-03', outsideShiftTypeId: 'ost-er', version: 1 },
+  ];
+  return db;
+}
+{
+  const r = project(outsideShiftsFixture(), 'u-emp', { kind: 'tab', tab: 'preferences' });
+  assert.ok('state' in r);
+  assert.deepStrictEqual(r.state.outsideShifts, [outsideShiftsFixture().outsideShifts![0]], 'own outside shifts on the preferences tab');
+  for (const tab of ['preferences', 'schedule', 'trades']) {
+    const t = project(outsideShiftsFixture(), 'u-emp', { kind: 'tab', tab });
+    assert.ok('state' in t, tab);
+    assert.ok(!JSON.stringify(t).includes('os-other'), `${tab}: never a coworker's outside shift`);
+  }
+  for (const request of [{ kind: 'state' } as const, { kind: 'tab', tab: 'admin' } as const, { kind: 'tab', tab: 'preferences' } as const]) {
+    const a = project(outsideShiftsFixture(), 'u-admin', request);
+    assert.ok('state' in a);
+    assert.deepStrictEqual(a.state.outsideShifts, outsideShiftsFixture().outsideShifts, JSON.stringify(request));
+  }
+}
+
+// ---- the schedule tab (#151): admins get everyone's outside shifts and their
+// types, to draw them on the schedule view; an employee gets none there, not
+// even their own (they see those on their preferences calendar) ----
+{
+  const a = project(outsideShiftsFixture(), 'u-admin', { kind: 'tab', tab: 'schedule' });
+  assert.ok('state' in a);
+  assert.deepStrictEqual(a.state.outsideShifts, outsideShiftsFixture().outsideShifts);
+  assert.deepStrictEqual(a.state.outsideShiftTypes, outsideShiftsFixture().outsideShiftTypes);
+  const e = project(outsideShiftsFixture(), 'u-emp', { kind: 'tab', tab: 'schedule' });
+  assert.ok('state' in e);
+  assert.deepStrictEqual(e.state.outsideShifts, []);
+  assert.deepStrictEqual(e.state.outsideShiftTypes, []);
+}
+
 // ---- the user list carries each user's registration ----
 {
   const r = project(fixture(), 'u-admin', { kind: 'users', registered: { 'u-admin': true } });
@@ -540,6 +580,50 @@ function coworkerFixture(): Db {
   const r = project(db, 'u-admin', { kind: 'users', registered: {} });
   assert.ok('users' in r);
   assert.deepStrictEqual(r.viewer.capabilities, []);
+}
+
+// ---- outside shift types (ADR 0010): admins read them all on the admin tab;
+// an employee reads, on the preferences tab, only the ones their roles allow ----
+function outsideFixture(): Db {
+  const db = fixture();
+  db.roles.push({ id: 'role-er', name: 'ER' });
+  db.users[1].roles = ['role-employee', 'role-er'];
+  db.outsideShiftTypes = [
+    { id: 'ost-er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: ['role-er'], version: 1 },
+    { id: 'ost-icu', name: 'ICU day', startTime: '07:00', endTime: '19:00', allowedRoles: ['role-icu'], version: 1 },
+    { id: 'ost-any', name: 'Float', startTime: '07:00', endTime: '15:00', allowedRoles: [], version: 1 },
+  ];
+  return db;
+}
+{
+  for (const request of [{ kind: 'state' } as const, { kind: 'tab', tab: 'admin' } as const, { kind: 'tab', tab: 'preferences' } as const]) {
+    const r = project(outsideFixture(), 'u-admin', request);
+    assert.ok('state' in r);
+    assert.deepStrictEqual(r.state.outsideShiftTypes, outsideFixture().outsideShiftTypes, JSON.stringify(request));
+  }
+  const r = project(outsideFixture(), 'u-emp', { kind: 'tab', tab: 'preferences' });
+  assert.ok('state' in r);
+  assert.deepStrictEqual(r.state.outsideShiftTypes!.map((o) => o.id), ['ost-er', 'ost-any'], 'their roles allow these');
+  for (const tab of ['schedule', 'trades']) {
+    const t = project(outsideFixture(), 'u-emp', { kind: 'tab', tab });
+    assert.ok('state' in t);
+    assert.deepStrictEqual(t.state.outsideShiftTypes ?? [], [], `${tab}: not on this tab`);
+  }
+}
+{
+  // An outside shift kept after losing the role still needs its type's name:
+  // the employee also receives the types of their own outside shifts.
+  const db = outsideFixture();
+  db.outsideShifts = [
+    { id: 'os-own', userId: 'u-emp', date: '2026-12-02', outsideShiftTypeId: 'ost-icu', version: 1 },
+  ];
+  const r = project(db, 'u-emp', { kind: 'tab', tab: 'preferences' });
+  assert.ok('state' in r);
+  assert.deepStrictEqual(r.state.outsideShiftTypes!.map((o) => o.id), ['ost-er', 'ost-icu', 'ost-any']);
+  db.outsideShifts[0].userId = 'u-admin';
+  const c = project(db, 'u-emp', { kind: 'tab', tab: 'preferences' });
+  assert.ok('state' in c);
+  assert.deepStrictEqual(c.state.outsideShiftTypes!.map((o) => o.id), ['ost-er', 'ost-any'], "never a type only a coworker's outside shift uses");
 }
 
 console.log('projection tests passed');

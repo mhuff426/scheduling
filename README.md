@@ -64,12 +64,15 @@ no passwords). Admins see the extra Admin tab.
 Calendar (Settings → Import & export) or Apple Calendar (File → Import). It shows only the
 shift types a schedule includes. Contractor shifts appear to everyone as tinted chips labelled
 with the contractor's name (or "Contractor"); they are never open shifts, never offered in trades,
-and never count toward anyone's required shifts or settlement.
+and never count toward anyone's required shifts or settlement. Admins also see each person's
+outside shifts there, in a grey hatched style labelled with the type name; coworkers never do.
+The `.ics` file includes your own outside shifts in the schedule's dates, at the type's times.
 
 ## Scheduling rules
 
 The generator never breaks the hard rules: allowed roles, start dates, away time, one shift per
-day and 8 hours of rest between shifts. It also never schedules anyone on an affordable must-off
+day and 8 hours of rest between shifts, outside shifts included (nor do admin reassign, trades or
+the agent pass: nobody can override an outside shift). It also never schedules anyone on an affordable must-off
 day, past their personal consecutive-overnight limit (set on My Requests) or past their shift
 maximum for the schedule (ADR 0006). It then aims to fill every slot, avoid preferred-off days,
 get each person to their required shifts, keep shift runs and recovery days, share workable

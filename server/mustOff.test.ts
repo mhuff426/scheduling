@@ -101,3 +101,14 @@ const reasonOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : o.refusal.reason);
 }
 
 console.log('mustOff tests passed');
+// The reverse of an outside shift's refusal: a request on a date with an
+// outside shift is refused, "remove the outside shift first".
+for (const type of ['vacation', 'preferred'] as const) {
+  const db = mkDb();
+  db.outsideShifts = [{ id: 'os1', userId: 'ann', date: '2050-02-01', outsideShiftTypeId: 'ost-er', version: 1 }];
+  const o = requestMustOff(db, as(db, 'ann'), { date: '2050-02-01', type });
+  assert.ok(!o.ok);
+  assert.deepEqual({ reason: o.refusal.reason, message: o.refusal.message },
+    { reason: 'conflict', message: 'You have an outside shift on that day. Remove the outside shift first.' });
+  value(requestMustOff(db, as(db, 'bob'), { date: '2050-02-01', type }));
+}

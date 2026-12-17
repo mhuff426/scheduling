@@ -90,6 +90,40 @@ function started() {
     assert.ok(!text.includes(secret), `no ${secret} in the figures`);
 }
 
+// ---- outside shifts: their times in busy for the block and one day either side, never the type ----
+{
+  const db = mkDb();
+  db.outsideShiftTypes = [
+    { id: 'ost-er', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] },
+    { id: 'ost-float', name: 'Float Floor 4', startTime: '07:00', endTime: '15:00', allowedRoles: [] },
+  ];
+  // The block is 2050-01-15..28. Ann works ER nights either side of it and
+  // inside it; Cy floats once. The 13th and the 30th are too far out.
+  db.outsideShifts = [
+    { id: 'os1', userId: 'a', date: '2050-01-13', outsideShiftTypeId: 'ost-er' },
+    { id: 'os2', userId: 'a', date: '2050-01-14', outsideShiftTypeId: 'ost-er' },
+    { id: 'os3', userId: 'a', date: '2050-01-21', outsideShiftTypeId: 'ost-er' },
+    { id: 'os4', userId: 'a', date: '2050-01-29', outsideShiftTypeId: 'ost-er' },
+    { id: 'os5', userId: 'a', date: '2050-01-30', outsideShiftTypeId: 'ost-er' },
+    { id: 'os6', userId: 'c', date: '2050-01-19', outsideShiftTypeId: 'ost-float' },
+  ];
+  const people = db.users.filter((u) => u.id !== 'admin').map((u) => ({ userId: u.id, ...usualValues(u) }));
+  const run = value(startAgentPass(db, as(db, 'admin'), { blockIndex: 1, shiftTypeIds: ['day', 'night'], people }, withKey));
+  const f = agentFigures(draftContextOf(db, run));
+  const [ann, ben, cy] = f.people;
+  assert.deepStrictEqual(ann.busy, [
+    { date: '2050-01-14', start: '19:00', end: '07:00' },
+    { date: '2050-01-21', start: '19:00', end: '07:00' },
+    { date: '2050-01-29', start: '19:00', end: '07:00' },
+  ]);
+  assert.deepStrictEqual(ben.busy, [], 'no outside shifts');
+  assert.deepStrictEqual(cy.busy, [{ date: '2050-01-19', start: '07:00', end: '15:00' }]);
+
+  const text = JSON.stringify(f);
+  for (const secret of ['ER Night', 'Float Floor 4', 'ost-er', 'ost-float', 'os2'])
+    assert.ok(!text.includes(secret), `no ${secret} in the figures`);
+}
+
 // ---- an over-cap ask keeps a demoted claim ----
 {
   const db = mkDb();

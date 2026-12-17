@@ -14,6 +14,9 @@ export function requestMustOff(
     return refuse('invalid', 'Type must be vacation or preferred.');
   if (db.timeOff.some((t) => t.userId === actor.id && t.date === date))
     return refuse('conflict', 'You already have a request on that day. Remove it first.');
+  // A date never holds both a request and an outside shift (GLOSSARY.md).
+  if ((db.outsideShifts ?? []).some((o) => o.userId === actor.id && o.date === date))
+    return refuse('conflict', 'You have an outside shift on that day. Remove the outside shift first.');
   // Must-off requests are free at request time: vacation is charged only
   // after a schedule is generated. The per-day cap protects coverage; it runs
   // against fresh state under the write lock, so concurrent requests can't

@@ -12,7 +12,7 @@
 //   a full refetch.
 import type { AppState } from '../../shared/types.js';
 
-type VersionedKind = 'users' | 'roles' | 'shiftTypes' | 'holidays' | 'awayTime' | 'settings';
+type VersionedKind = 'users' | 'roles' | 'shiftTypes' | 'outsideShiftTypes' | 'holidays' | 'awayTime' | 'settings';
 
 let latest: AppState | null = null;
 const overlay = new Map<string, number>();

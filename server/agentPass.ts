@@ -6,7 +6,7 @@
 // transaction (./agentRunner.ts).
 
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
-import { makeBuildDraft, makeRebuildDraft, saveDraft, type BuildInput, type RebuildInput } from './schedules.js';
+import { makeBuildDraft, makeRebuildDraft, saveDraft, withHeld, type BuildInput, type RebuildInput } from './schedules.js';
 import { applySummary, summarizeSchedule } from './scheduler.js';
 import { addAgentRun, agentRunById, removeAgentRun } from './agentRuns.js';
 import { logAgentRun } from './agentRunLog.js';
@@ -88,9 +88,13 @@ function startRun<I extends AgentSettingsInput>(
 export const agentVersionOf = (run: AgentRun): Schedule =>
   ({ ...run.draft.schedule, assignments: run.assignments, unfilled: run.unfilled });
 
-/** The run's draft context: moves and limits are judged as the build read the data. */
+/**
+ * The run's draft context: moves and limits are judged as the build read the
+ * data, with a rebuild's held outside shifts as if recorded (#149), so the
+ * brief and every move plan around them.
+ */
 export const draftContextOf = (db: Db, run: AgentRun, name?: (u: User) => string): DraftContext =>
-  ({ db, generatorDraft: run.draft.schedule, replaces: run.draft.replaces?.id, ...(name ? { name } : {}) });
+  ({ db: withHeld(db, run.draft.heldOutsideShifts), generatorDraft: run.draft.schedule, replaces: run.draft.replaces?.id, ...(name ? { name } : {}) });
 
 /** What an admin sees of a run: both sides' figures, the moves, and whether the agent version may be saved. */
 export function agentRunPreview(db: Db, run: AgentRun): AgentRunPreview {
@@ -131,7 +135,7 @@ export function saveAgentVersion(db: Db, ctx: CommandContext, input: { id: strin
   if (run.status === 'running') return refuse('invalid', STILL_RUNNING);
   const version = structuredClone(agentVersionOf(run));
   if (!compareWithDraft(draftContextOf(db, run), version).ok) return refuse('invalid', BREAKS_LIMITS);
-  applySummary(version, summarizeSchedule(db, version));
+  applySummary(version, summarizeSchedule(withHeld(db, run.draft.heldOutsideShifts), version));
   return saveRun(db, ctx, run, version, 'saved agent version');
 }
 

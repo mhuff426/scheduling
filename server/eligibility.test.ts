@@ -1,10 +1,11 @@
 // Smoke test: tsx server/eligibility.test.ts
 import assert from 'assert';
 import {
-  checkEligibility, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY,
-  scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings,
+  checkEligibility, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY, scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings,
 } from './eligibility.js';
-import type { DayFacts, EligibilityPolicy, HeldShifts } from './eligibility.js';
+import { outsideShiftFacts } from '../shared/dayFacts.js';
+import type { EligibilityPolicy, HeldShifts } from './eligibility.js';
+import type { DayFacts } from '../shared/dayFacts.js';
 import type { Assignment, Db, Schedule, ShiftType, User, VacationCharge } from '../shared/types.js';
 
 const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
@@ -15,7 +16,7 @@ const mkUser = (extra: Partial<User> = {}): User => ({
   id: 'b', name: 'Ben', roles: ['role-employee'], vacationDays: 10, color: '#888', ...extra,
 });
 const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ userId, date, shiftTypeId });
-const noFacts: DayFacts = { mustOff: () => null, isAway: () => false };
+const noFacts: DayFacts = { mustOff: () => null, isAway: () => false, ...outsideShiftFacts([]) };
 
 const POLICIES: [string, EligibilityPolicy][] = [
   ['generator', GENERATOR_POLICY], ['admin reassign', ADMIN_REASSIGN_POLICY], ['trade', TRADE_POLICY],
@@ -47,7 +48,7 @@ for (const [name, policy] of POLICIES) {
 // and may schedule over an unaffordable one, with no warning; trades warn the
 // person taking the shift about either, naming the day ----
 const mustOffOn = (affordable: boolean): DayFacts => ({
-  mustOff: (d) => (d === '2099-01-10' ? { affordable } : null), isAway: () => false,
+  ...noFacts, mustOff: (d) => (d === '2099-01-10' ? { affordable } : null),
 });
 // Blocked or warned, the must-off day is worded the same way.
 const mustOffBlocks = (date: string) => ({ eligible: false, reason: `${date} is one of Ben's must-off days.` });
@@ -85,7 +86,7 @@ for (const [name, policy] of POLICIES) {
 
 // ---- away time blocks ----
 for (const [name, policy] of POLICIES) {
-  const facts: DayFacts = { mustOff: () => null, isAway: (d) => d === '2099-01-10' };
+  const facts: DayFacts = { ...noFacts, isAway: (d) => d === '2099-01-10' };
   assert.deepStrictEqual(check({ policy, facts }), { eligible: false, reason: 'Ben is on away time that day.' }, name);
   assert.strictEqual(check({ policy, facts, date: '2099-01-11' }).eligible, true, name);
 }
@@ -107,6 +108,45 @@ for (const [name, policy] of POLICIES) {
   );
   // Someone else's shifts don't count.
   assert.strictEqual(check({ policy, assignments: [A('a', '2099-01-10', 'day'), A('a', '2099-01-09', 'night')] }).eligible, true, name);
+}
+
+// ---- outside shifts are hard rules under every policy: no other shift that
+// day, 8 hours of rest either side (overnights ending the next morning and
+// outside shifts beyond the block included), and never a warning. The reason
+// is the ordinary one, naming no outside shift type (trades show it to
+// coworkers, the agent pass sees it) ----
+{
+  // ER: an outside shift type; times as recorded for each date.
+  const erNight = { startTime: '19:00', endTime: '07:00' };
+  const erDay = { startTime: '07:00', endTime: '15:00' };
+  const outsideOn = (shifts: Record<string, { startTime: string; endTime: string }>): DayFacts => ({
+    ...noFacts, ...outsideShiftFacts(Object.entries(shifts).map(([date, times]) => ({ date, ...times }))),
+  });
+  const sameDay = { eligible: false, reason: 'Ben already works a shift that day.' };
+  const noRest = { eligible: false, reason: 'Ben would have less than 8 hours of rest around that shift.' };
+  for (const [name, policy] of POLICIES) {
+    assert.deepStrictEqual(check({ policy, facts: outsideOn({ '2099-01-10': erDay }), shiftType: eve }), sameDay, `${name}: outside-shift day`);
+    // An ER night on the 9th ends 07:00 on the 10th: a 08:00 day shift leaves 1h.
+    assert.deepStrictEqual(check({ policy, facts: outsideOn({ '2099-01-09': erNight }) }), noRest, `${name}: overnight ending the next morning`);
+    assert.deepStrictEqual(check({ policy, facts: outsideOn({ '2099-01-11': erNight }), date: '2099-01-11', shiftType: eve }), sameDay, `${name}: same day as an ER night`);
+    // Our night on the 9th ends 06:00 on the 10th: an outside shift at 10:00
+    // that day leaves 4h.
+    assert.deepStrictEqual(check({ policy, facts: outsideOn({ '2099-01-10': { startTime: '10:00', endTime: '14:00' } }), date: '2099-01-09', shiftType: night }), noRest, `${name}: night before an outside shift`);
+    // Our night on the 10th ends 06:00 on the 11th: an ER day at 07:00 leaves 1h.
+    assert.deepStrictEqual(check({ policy, facts: outsideOn({ '2099-01-11': erDay }), shiftType: night }), noRest, `${name}: outside shift the morning after`);
+    // ER days either side, ending 15:00 the day before and starting 07:00 the
+    // day after, leave plenty of rest around a day shift.
+    assert.strictEqual(check({ policy, facts: outsideOn({ '2099-01-09': erDay, '2099-01-11': erDay }) }).eligible, true, `${name}: outside shifts a day either side`);
+    // An ER night on the 9th ends 07:00 on the 10th: an evening at 17:00 leaves 10h.
+    assert.strictEqual(check({ policy, facts: outsideOn({ '2099-01-09': erNight }), shiftType: eve }).eligible, true, `${name}: enough rest after an ER night`);
+  }
+  // A long outside shift two days off can still eat into rest: 22:00 on the
+  // 8th to 20:00 on the 9th leaves 4h before our 00:00 start on the 10th.
+  {
+    const midnight: ShiftType = { ...day, id: 'mid', startTime: '00:00', endTime: '08:00' };
+    for (const [name, policy] of POLICIES)
+      assert.deepStrictEqual(check({ policy, facts: outsideOn({ '2099-01-08': { startTime: '22:00', endTime: '20:00' } }), shiftType: midnight }), noRest, `${name}: two days off`);
+  }
 }
 
 // ---- shifts being given up are left out of the held shifts ----
@@ -144,6 +184,34 @@ for (const [name, policy] of POLICIES) {
   }
 }
 
+// ---- outside overnights count toward the consecutive-night limit, before or
+// after the shift (they're known ahead), with our own nights before it; the
+// policy decides what the limit does, as for our own nights ----
+{
+  const person = mkUser({ maxConsecutiveNights: 2 });
+  const erNight = { startTime: '19:00', endTime: '07:00' };
+  const outsideOn = (dates: string[], times = erNight): DayFacts => ({
+    ...noFacts, ...outsideShiftFacts(dates.map((date) => ({ date, ...times }))),
+  });
+  const pastLimit = 'Ben would exceed their 2-night limit on consecutive overnight shifts.';
+  const nightOn10 = (facts: DayFacts, policy: EligibilityPolicy, assignments: Assignment[] = []) =>
+    check({ policy, person, date: '2099-01-10', shiftType: night, facts, assignments });
+  const twoBefore = outsideOn(['2099-01-08', '2099-01-09']);
+  assert.deepStrictEqual(nightOn10(twoBefore, GENERATOR_POLICY), { eligible: false, reason: pastLimit }, 'generator: two ER nights before');
+  assert.deepStrictEqual(nightOn10(twoBefore, ADMIN_REASSIGN_POLICY), { eligible: true, warnings: [{ kind: 'consecutive-night limit', message: pastLimit }] }, 'admin: warned');
+  assert.deepStrictEqual(nightOn10(twoBefore, TRADE_POLICY), { eligible: true, warnings: [] }, 'trade: ignored');
+  // Mixed with our own nights, and after the shift.
+  assert.strictEqual(nightOn10(outsideOn(['2099-01-08']), GENERATOR_POLICY, [A('b', '2099-01-09', 'night')]).eligible, false, 'ER night then our night');
+  assert.strictEqual(nightOn10(outsideOn(['2099-01-11', '2099-01-12']), GENERATOR_POLICY).eligible, false, 'two ER nights after');
+  assert.strictEqual(nightOn10(outsideOn(['2099-01-09', '2099-01-11']), GENERATOR_POLICY).eligible, false, 'ER nights either side');
+  // Within the limit; a gap day; an outside shift that isn't overnight.
+  assert.strictEqual(nightOn10(outsideOn(['2099-01-09']), GENERATOR_POLICY).eligible, true, 'one ER night before');
+  assert.strictEqual(nightOn10(outsideOn(['2099-01-07', '2099-01-08', '2099-01-12', '2099-01-13']), GENERATOR_POLICY).eligible, true, 'gap days reset the run');
+  assert.strictEqual(nightOn10(outsideOn(['2099-01-08', '2099-01-09'], { startTime: '06:00', endTime: '12:00' }), GENERATOR_POLICY).eligible, true, 'day outside shifts aren\'t nights');
+  // A day shift never meets the limit, whatever outside nights surround it.
+  assert.strictEqual(check({ policy: GENERATOR_POLICY, person, date: '2099-01-10', shiftType: { ...day, startTime: '10:00', endTime: '11:00' }, facts: outsideOn(['2099-01-08']) }).eligible, true, 'not an overnight');
+}
+
 // ---- shift maximum: the generator blocks, admin is warned, trades ignore it ----
 {
   const person = mkUser({ maxShiftsOverride: 2 });
@@ -168,7 +236,7 @@ for (const [name, policy] of POLICIES) {
 // ---- when several rules break, the blocking reason is the first, in a fixed
 // order: role, must-off, started, away, one shift a day, rest, nights, maximum ----
 {
-  const facts: DayFacts = { mustOff: () => ({ affordable: true }), isAway: () => true };
+  const facts: DayFacts = { ...noFacts, mustOff: () => ({ affordable: true }), isAway: () => true };
   const everything = {
     person: mkUser({ roles: [], startDate: '2099-02-01', maxConsecutiveNights: 1, maxShiftsOverride: 1 }),
     shiftType: { ...night, allowedRoles: ['role-mgr'] }, facts,
@@ -177,7 +245,7 @@ for (const [name, policy] of POLICIES) {
   const reasons: string[] = [];
   const peel = [
     () => { everything.person.roles = ['role-mgr']; },
-    () => { everything.facts = { mustOff: () => null, isAway: () => true }; },
+    () => { everything.facts = { ...noFacts, isAway: () => true }; },
     () => { everything.person.startDate = null; },
     () => { everything.facts = noFacts; },
     () => { everything.assignments = [A('b', '2099-01-09', 'night'), A('b', '2099-01-11', 'day')]; },
@@ -349,6 +417,38 @@ assert.deepStrictEqual(parseConfirmedWarnings(['a', 2, null, 'b']), ['a', 'b'], 
     assert.strictEqual(reassign(db, '2098-12-30').eligible, true, '2098 unaffordable');
     assert.deepStrictEqual(reassign(db, '2099-01-01'), mustOffBlocks('2099-01-01'), '2099 affordable');
   }
+}
+
+// ---- from the db (trades, reassign, agent moves): a person's outside shifts
+// block under every policy, including one just outside the schedule; one
+// whose type is gone protects nothing ----
+{
+  const sched: Schedule = {
+    id: 's1', startDate: '2099-01-10', endDate: '2099-01-23', userIds: ['b'], assignments: [], unfilled: [], counts: {},
+    warnings: [], createdAt: '2099-01-01T00:00:00Z', version: 1, vacationCharges: [],
+  };
+  const db: Db = {
+    users: [mkUser()], roles: [], shiftTypes: [day], settings: { maxVacationPerDay: 2 }, timeOff: [], schedules: [sched],
+    trades: [], notifications: [], awayTime: [], holidays: [], meta: { rotationCursor: 0 },
+    outsideShiftTypes: [{ id: 'ost-er', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }],
+    outsideShifts: [
+      { id: 'os-1', userId: 'b', date: '2099-01-09', outsideShiftTypeId: 'ost-er' }, // the night before the schedule
+      { id: 'os-2', userId: 'b', date: '2099-01-15', outsideShiftTypeId: 'ost-er' },
+      { id: 'os-3', userId: 'b', date: '2099-01-20', outsideShiftTypeId: 'ost-gone' },
+      { id: 'os-4', userId: 'a', date: '2099-01-12', outsideShiftTypeId: 'ost-er' }, // someone else's
+    ],
+  };
+  const on = (date: string, policy: EligibilityPolicy) => scheduleEligibility(db, sched, { date, shiftTypeId: 'day' }, db.users[0], policy);
+  for (const [name, policy] of POLICIES) {
+    assert.deepStrictEqual(on('2099-01-10', policy), { eligible: false, reason: 'Ben would have less than 8 hours of rest around that shift.' }, `${name}: ER night before the schedule`);
+    assert.deepStrictEqual(on('2099-01-15', policy), { eligible: false, reason: 'Ben already works a shift that day.' }, `${name}: outside-shift day`);
+    assert.deepStrictEqual(on('2099-01-16', policy), { eligible: false, reason: 'Ben would have less than 8 hours of rest around that shift.' }, `${name}: morning after`);
+    assert.deepStrictEqual(on('2099-01-12', policy), { eligible: true, warnings: [] }, `${name}: someone else's outside shift`);
+    assert.deepStrictEqual(on('2099-01-20', policy), { eligible: true, warnings: [] }, `${name}: type gone`);
+  }
+  // Data predating outside shifts: nothing recorded, nothing blocked.
+  const { outsideShifts: _a, outsideShiftTypes: _b, ...older } = db;
+  assert.strictEqual(scheduleEligibility(older, sched, { date: '2099-01-15', shiftTypeId: 'day' }, db.users[0], TRADE_POLICY).eligible, true, 'older data');
 }
 
 console.log('All eligibility tests passed.');

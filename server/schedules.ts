@@ -23,9 +23,10 @@ import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/re
 import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorDraft.js';
 import { agentRunFor, RUN_PENDING } from './agentRuns.js';
 import { dropScheduleLogs } from './agentRunLog.js';
+import { HELD, outsideShiftClash, outsideShiftProblem } from './outsideShifts.js';
 import type {
-  Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
-  SeatHolder,
+  Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, OutsideShift, PersonValues, RebuildScheduleRequest,
+  Schedule, SeatHolder,
 } from '../shared/types.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
 
@@ -205,11 +206,15 @@ export function makeRebuildDraft(db: Db, { actor, today }: CommandContext, input
   if (discardsAnything(rebuildDiscards(db, old)) && input.acknowledgedDiscards !== true)
     return refuse('invalid', 'This rebuild discards trades, extra-day elections or giveaway charges — tick "I understand" to run it.');
 
-  const { schedule, nextRotationCursor } = generate(withoutSchedule(db, old.id), range, choices);
+  const held = parseHeldOutsideShifts(db, today, old.id, input.heldOutsideShifts);
+  if (isRefused(held)) return held;
+
+  const { schedule, nextRotationCursor } = generate(withHeld(withoutSchedule(db, old.id), held), range, choices);
   schedule.id = old.id;
   schedule.version = old.version + 1;
   return ok({
     schedule, replaces: { id: old.id, version: old.version }, nextRotationCursor, fingerprint: draftFingerprint(db),
+    ...(held.length ? { heldOutsideShifts: held } : {}),
   });
 }
 
@@ -222,7 +227,10 @@ export function makeRebuildDraft(db: Db, { actor, today }: CommandContext, input
  * cursor and settles the schedule (ADR 0004): for an unchanged generator
  * draft that gives back the charges it was built with. The schedule's counts
  * and warnings are the draft's own, so whoever changes its assignments
- * re-summarizes it. Build and Rebuild announce nothing.
+ * re-summarizes it. Refused too when any assignment clashes with an outside
+ * shift (see outsideShiftClash): one recorded after the build isn't in the
+ * fingerprint, so it gets its own refusal naming the person and date rather
+ * than "stale". Build and Rebuild announce nothing.
  */
 export function saveDraft(db: Db, { actor, today }: CommandContext, draft: GeneratorDraft): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
@@ -233,6 +241,13 @@ export function saveDraft(db: Db, { actor, today }: CommandContext, draft: Gener
   const cadence = cadenceToBuild(db);
   if (isRefused(cadence)) return cadence;
   if (!inWindow(cadence, today, schedule)) return outsideWindow();
+  // Held outside shifts are checked again as if recorded now (one may have
+  // been recorded on the same date since), then saved with the schedule.
+  const held = draft.replaces ? draft.heldOutsideShifts ?? [] : [];
+  const heldProblem = checkHeld(db, today, draft.replaces?.id, held);
+  if (heldProblem) return heldProblem;
+  const clash = outsideShiftClash(db, schedule, [...(db.outsideShifts ?? []), ...held]);
+  if (clash) return refuse('conflict', clash);
 
   if (draft.replaces) {
     const { id } = draft.replaces;
@@ -242,6 +257,7 @@ export function saveDraft(db: Db, { actor, today }: CommandContext, draft: Gener
   } else {
     db.schedules.push(schedule);
   }
+  if (held.length) (db.outsideShifts ??= []).push(...structuredClone(held));
   db.meta.rotationCursor = draft.nextRotationCursor;
   resettle(db, schedule);
   return ok(schedule);
@@ -258,6 +274,35 @@ const withoutSchedule = (db: Db, id: string): Db => ({
   schedules: db.schedules.filter((s) => s.id !== id),
   trades: db.trades.filter((t) => t.scheduleId !== id),
 });
+
+/** The data with a rebuild's held outside shifts added, as if recorded. Shallow: for reading only. */
+export const withHeld = (db: Db, held: OutsideShift[] | undefined): Db =>
+  held?.length ? { ...db, outsideShifts: [...(db.outsideShifts ?? []), ...held] } : db;
+
+// Each held outside shift as if it were recorded now, alongside the ones
+// before it, except that the schedule being rebuilt (`replaces`) doesn't
+// count: the first refusal, or none.
+function checkHeld(db: Db, today: string, replaces: string | undefined, held: OutsideShift[]): Refused | null {
+  for (let i = 0; i < held.length; i++) {
+    const person = db.users.find((u) => u.id === held[i].userId);
+    if (!person) return refuse('invalid', 'A person with a held outside shift no longer exists.');
+    const problem = outsideShiftProblem(db, today, person, held[i], { whose: `${person.name}'s`, also: held.slice(0, i), rebuilding: replaces });
+    if (problem && problem !== HELD) return problem;
+  }
+  return null;
+}
+
+// A Rebuild's held outside shifts off the wire (see RebuildScheduleRequest),
+// checked as if recorded now: as outside shifts, or why not.
+function parseHeldOutsideShifts(db: Db, today: string, replaces: string, input: unknown): OutsideShift[] | Refused {
+  if (input === undefined || input === null) return [];
+  if (!Array.isArray(input)) return refuse('invalid', 'Held outside shifts must be a list.');
+  const held: OutsideShift[] = input.map((h) => {
+    const { userId, date, outsideShiftTypeId } = (h ?? {}) as Record<string, unknown>;
+    return { id: newId('os'), userId: userId as string, date: date as string, outsideShiftTypeId: outsideShiftTypeId as string, version: 1 };
+  });
+  return checkHeld(db, today, replaces, held) ?? held;
+}
 
 // The longest contractor name kept.
 const MAX_CONTRACTOR_LABEL = 80;

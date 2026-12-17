@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react';
 import { api } from '../api';
-import { DOW, MONTHS, addDays, formatTime, prettyDate, weekStart } from '../dates';
+import { DOW, MONTHS, addDays, formatTime, prettyDate, todayYmd, weekStart } from '../dates';
 import { safeBg } from '../contrast';
 import {
-  STEPS, buildRequest, changedFrom, draftBlock, includedUserIds, isBuilt, newDraft, rebuildDraft, rebuildRequest,
+  STEPS, buildRequest, changedFrom, draftBlock, includedUserIds, isBuilt, newDraft, outsideShiftSummary, outsideShiftsWithHeld, rebuildDraft, rebuildRequest,
   removedNotice, seatsByDate, stepProblem, usualText, withBlock, withContractor, withContractorLabel, withShiftTypeToggled, withoutContractor,
   withoutRetired,
   type BuildDraft, type DateRange, type DraftChange, type PersonDraft, type StepId, type ValueField,
@@ -14,10 +14,12 @@ import { scheduleCapacity } from '../../../shared/capacity.js';
 import { shiftTypesInUse } from '../../../shared/shiftTypeLifecycle.js';
 import { discardsAnything, rebuildDiscards, type RebuildDiscards } from '../../../shared/rebuild.js';
 import { contractorLabel } from '../../../shared/slots.js';
+import { outsideShiftTypesFor } from '../../../shared/outsideShifts.js';
+import AddTypeSelect from './AddTypeSelect';
 import {
   AGENT_LIMITS, AGENT_MODELS, DEFAULT_AGENT_LIMITS, DEFAULT_AGENT_MODEL, NO_ANTHROPIC_KEY, RUN_INSTRUCTIONS_MAX, parseAgentSettings, type AgentSettings,
 } from '../../../shared/agentSettings.js';
-import type { AgentRunPreview, ApiKeyStatus, AppState, AwayTime, Schedule, ShiftType, User } from '../../../shared/types.js';
+import type { AgentRunPreview, ApiKeyStatus, AppState, AwayTime, HeldOutsideShift, Schedule, ShiftType, User } from '../../../shared/types.js';
 import type { Act } from '../App';
 
 interface Props {
@@ -132,7 +134,7 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
   return (
     <div className="modal-backdrop">
       <div
-        className={`card modal build-modal ${step.id === 'contractors' ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby="build-modal-title"
+        className={`card modal build-modal ${step.id === 'contractors' || step.id === 'outside' ? 'wide' : ''}`} role="dialog" aria-modal="true" aria-labelledby="build-modal-title"
         onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
       >
         <div className="build-head">
@@ -151,7 +153,8 @@ export default function BuildScheduleModal({ db, act, blocks = [], rebuild, onCl
           {staleNotice && <p className="build-notice" role="status" data-testid="rebuild-stale">{staleNotice}</p>}
           <StepBody
             step={step.id} draft={draft} update={update} change={change} setDraft={setDraft} db={db} blocks={blocks}
-            block={block} rebuild={!!rebuild} discards={discards} acknowledged={acknowledged} setAcknowledged={setAcknowledged}
+            block={block} rebuild={!!rebuild} rebuildId={rebuild?.id} discards={discards} acknowledged={acknowledged} setAcknowledged={setAcknowledged}
+            act={act} goToStep={(id) => goTo(STEPS.findIndex((s) => s.id === id))}
           />
           {notice && <p className="build-notice" role="status">{notice}</p>}
           {step.id === 'confirm' && (
@@ -258,15 +261,19 @@ interface StepProps {
   blocks: Block[]; // a Build's selectable window
   block: DateRange | undefined; // the draft's block (see draftBlock)
   rebuild: boolean; // a Rebuild: the block is fixed
+  rebuildId?: string; // the schedule a Rebuild replaces
   discards: RebuildDiscards | null; // what a Rebuild's Run discards
   acknowledged: boolean;
   setAcknowledged: (v: boolean) => void;
+  act: Act;
+  goToStep: (id: StepId) => void;
 }
 
 function StepBody(props: StepProps) {
   switch (props.step) {
     case 'block': return <BlockStep {...props} />;
     case 'people': return <PeopleStep {...props} />;
+    case 'outside': return <OutsideStep {...props} />;
     case 'contractors': return <ContractorStep {...props} />;
     case 'confirm': return <><CapacityWarning {...props} /><ConfirmStep {...props} /><DiscardsAck {...props} /></>;
   }
@@ -406,14 +413,132 @@ function AwayChips({ away }: { away: AwayInBlock }) {
   );
 }
 
-// Step 3: the block as a month-style calendar (weeks as rows, Sun–Sat), each
+// The block's dates as a month-style calendar: whole weeks, Sun–Sat.
+function calendarDays(block: DateRange): string[] {
+  const days: string[] = [];
+  for (let d = weekStart(block.startDate); d <= block.endDate || days.length % 7 !== 0; d = addDays(d, 1)) days.push(d);
+  return days;
+}
+
+// Step 3: outside shifts for the people included on the People step. A
+// calendar of the block shows all of theirs, whoever recorded them; clicks
+// record or remove the picked person's, with the "Add type" dropdown offering
+// the outside shift types that person's roles allow. Each click is saved
+// straight away (cancelling the build keeps it); a refusal shows inline. Each
+// person's line shows their outside shifts beside their Required (read-only)
+// and flags them when their schedulable days fall below what they owe.
+function OutsideStep({ draft, setDraft, db, block, act, goToStep, rebuildId }: StepProps) {
+  const people = db.users.filter((u) => draft.people[u.id]?.included);
+  const typesFor = (u: User | undefined) => (u ? outsideShiftTypesFor(u, db.outsideShiftTypes ?? []) : []);
+  const [personId, setPersonId] = useState(people[0]?.id ?? '');
+  const [typeId, setTypeId] = useState(() => typesFor(people[0])[0]?.id ?? '');
+  const [refusal, setRefusal] = useState('');
+  const person = people.find((u) => u.id === personId) ?? people[0];
+  if (!block || !person) return null;
+  const types = typesFor(person);
+  const selected = types.some((t) => t.id === typeId) ? typeId : (types[0]?.id ?? '');
+  // Switching to someone whose roles don't allow the selection resets it.
+  const pick = (id: string) => {
+    const next = typesFor(people.find((u) => u.id === id));
+    setPersonId(id);
+    setTypeId(next.some((t) => t.id === selected) ? selected : (next[0]?.id ?? ''));
+    setRefusal('');
+  };
+  const nameOf = (userId: string) => db.users.find((u) => u.id === userId)?.name ?? '?';
+  const typeName = (id: string) => (db.outsideShiftTypes ?? []).find((t) => t.id === id)?.name ?? 'Outside shift';
+  const included = new Set(people.map((u) => u.id));
+  const shown = outsideShiftsWithHeld(draft, db)
+    .filter((o) => included.has(o.userId) && block.startDate <= o.date && o.date <= block.endDate);
+  const today = todayYmd();
+  const setHeld = (next: (held: HeldOutsideShift[]) => HeldOutsideShift[]) =>
+    setDraft((d) => ({ ...d, heldOutsideShifts: next(d.heldOutsideShifts ?? []) }));
+  // A date with the person's outside shift removes it (a held one just
+  // leaves the draft); any other records the selected type for them. In a
+  // Rebuild, one that clashes only with the schedule being rebuilt comes back
+  // held: it stays in the draft until Run saves it with the rebuilt schedule.
+  const clickDay = (date: string) => {
+    const theirs = shown.find((o) => o.userId === person.id && o.date === date);
+    setRefusal('');
+    if (theirs?.held) {
+      setHeld((held) => held.filter((h) => !(h.userId === person.id && h.date === date)));
+      return;
+    }
+    if (!theirs && !selected) return;
+    const record = { userId: person.id, date, outsideShiftTypeId: selected };
+    const call = theirs
+      ? () => api.deleteOutsideShift(theirs.id)
+      : () => api.addOutsideShift(rebuildId ? { ...record, rebuildingScheduleId: rebuildId } : record).then((r: { held?: boolean }) => {
+        if (r.held) setHeld((held) => [...held, record]);
+      });
+    act(() => call().catch((e: Error) => setRefusal(e.message)));
+  };
+  return (
+    <>
+      <div className="seat-cal-head outside-step-head">
+        <label>
+          <span className="stat-label">Person</span>{' '}
+          <select aria-label="Person" value={person.id} onChange={(e) => pick(e.target.value)}>
+            {people.map((u) => <option key={u.id} value={u.id}>{u.name}</option>)}
+          </select>
+        </label>
+        {types.length > 0
+          ? <AddTypeSelect options={types.map((t) => ({ value: t.id, label: t.name }))} value={selected} onChange={setTypeId} />
+          : <span className="muted small">No outside shift types for {person.name}'s roles.</span>}
+        <span className="muted small">
+          Click a date to record an outside shift for {person.name}, or click one of theirs to remove it. Saved straight away
+          {rebuildId ? ', except one that clashes only with this schedule: that is held until the rebuild is saved.' : '.'}
+        </span>
+      </div>
+      <ul className="outside-lines">
+        {outsideShiftSummary(draft, db, block).map((l) => (
+          <li key={l.user.id} className="outside-line">
+            <span className="dot" style={{ background: safeBg(l.user.color) }} /> <strong>{l.user.name}</strong>
+            {' '}<span className="muted small">{plural(l.outsideShifts, 'outside shift')} · Required {l.required.trim() || 'none'}</span>
+            {l.short && (
+              <>
+                {' '}<span className="away-flag">Only {plural(l.schedulableDays, 'schedulable day')} for {plural(l.owed, 'required shift')}</span>
+                {' '}<button type="button" className="link-btn" onClick={() => goToStep('people')}>Back to People</button>
+              </>
+            )}
+          </li>
+        ))}
+      </ul>
+      {refusal && <p className="note-error small" role="alert">{refusal}</p>}
+      <div className="cal-grid seat-cal">
+        {DOW.map((d) => <div key={d} className="cal-dow">{d}</div>)}
+        {calendarDays(block).map((date) => {
+          const inBlock = date >= block.startDate && date <= block.endDate;
+          const open = inBlock && date >= today; // outside shifts are recorded from today on
+          const onDate = shown.filter((o) => o.date === date);
+          return (
+            <div
+              key={date} data-date={date} className={`cal-cell ${open ? 'clickable' : 'out'}`}
+              onClick={() => open && clickDay(date)}
+            >
+              <div className="cal-day">{inBlock ? prettyDate(date) : Number(date.slice(8))}</div>
+              {onDate.map((o) => (
+                <div
+                  key={o.id} className={`chip chip-outside ${o.userId === person.id ? 'picked' : ''} ${o.held ? 'held' : ''}`}
+                  title={o.held ? 'Held: saved when the rebuild is saved' : undefined}
+                >
+                  🏥 {nameOf(o.userId)} · {typeName(o.outsideShiftTypeId)}{o.held && <span className="muted"> · pending</span>}
+                </div>
+              ))}
+            </div>
+          );
+        })}
+      </div>
+    </>
+  );
+}
+
+// Step 4: the block as a month-style calendar (weeks as rows, Sun–Sat), each
 // day listing one line per seat of its included shifts; a seat marked as a
 // contractor shift becomes a chip with an optional name and a release ✕.
 function ContractorStep({ draft, setDraft, db, block }: StepProps) {
   if (!block) return null;
   const seats = seatsByDate(draft, db, block);
-  const days: string[] = [];
-  for (let d = weekStart(block.startDate); d <= block.endDate || days.length % 7 !== 0; d = addDays(d, 1)) days.push(d);
+  const days = calendarDays(block);
   const n = draft.contractorShifts.length;
   return (
     <>
@@ -479,7 +604,8 @@ function ContractorStep({ draft, setDraft, db, block }: StepProps) {
 function CapacityWarning({ draft, db, block }: StepProps) {
   if (!block) return null;
   const request = buildRequest(draft, db);
-  const { seatsToFill, required } = scheduleCapacity(db, {
+  // Held outside shifts make days unschedulable as saved ones do.
+  const { seatsToFill, required } = scheduleCapacity({ ...db, outsideShifts: outsideShiftsWithHeld(draft, db) }, {
     startDate: block.startDate,
     endDate: block.endDate,
     shiftTypeIds: request.shiftTypeIds,

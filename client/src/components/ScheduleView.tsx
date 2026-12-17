@@ -10,7 +10,9 @@ import { safeBg, CHIP_INK } from '../contrast';
 import { sortDayChips } from '../../../shared/dayChips.js';
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import { contractorLabel, contractorShiftsOf, includedShiftTypes } from '../../../shared/slots.js';
-import type { AppState, Assignment, ContractorShift, Holiday, Schedule, SeatHolder, ShiftType, Slot, User } from '../../../shared/types.js';
+import type {
+  AppState, Assignment, ContractorShift, Holiday, OutsideShift, OutsideShiftType, Schedule, SeatHolder, ShiftType, Slot, User,
+} from '../../../shared/types.js';
 import type { Act } from '../App';
 import type { Capability } from '../../../shared/capabilities.js';
 import AgentRunLogs from './AgentRunLogs';
@@ -22,6 +24,12 @@ const NO_USER = '#cbd5e1';
 const DELETED_SHIFT = 'Deleted shift';
 const shiftTitle = (st: ShiftType | undefined) =>
   st ? `${st.name} (${formatTime(st.startTime)}–${formatTime(st.endTime)})` : 'a deleted shift type';
+
+// An outside shift as the schedule view draws it: whose it is and its type.
+type ShownOutsideShift = { o: OutsideShift; t: OutsideShiftType; u: User | undefined };
+const outsideLabel = ({ t, u }: ShownOutsideShift) => `🏥 ${(u ? u.name : '?').split(' ')[0]} · ${t.name}`;
+const outsideTitle = ({ t, u }: ShownOutsideShift) =>
+  `${u ? u.name : 'Former employee'} — outside shift: ${t.name} (${formatTime(t.startTime)}–${formatTime(t.endTime)})`;
 
 // How the Month and Week views colour chips (#136): by shift type (the
 // default) or by the person working it. Remembered in this browser only.
@@ -38,7 +46,7 @@ const storedColourMode = (): ColourMode => {
 // A person or contractor chip's background in the given mode. A contractor
 // chip has no colour of its own in employee mode (its CSS styling shows), and
 // a shift type that's since been deleted is the neutral grey.
-const chipBg = (mode: ColourMode, st: ShiftType | undefined, u: User | undefined, contractor = false) =>
+const chipBg = (mode: ColourMode, st: { color?: string } | undefined, u: User | undefined, contractor = false) =>
   mode === 'shiftType'
     ? safeBg(st?.color || NO_USER)
     : contractor ? undefined : safeBg(u ? u.color : NO_USER);
@@ -119,6 +127,19 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
   );
   const contractorsByDate: Record<string, ContractorShift[]> = {};
   for (const c of visibleContractors) (contractorsByDate[c.date] ||= []).push(c);
+
+  // Outside shifts (#151): admins see those of the people on the schedule, in
+  // the neutral hatched style (the schedule tab sends them to admins only).
+  // They aren't a shift type, so a shift type filter hides them.
+  const outsideTypeById = Object.fromEntries((db.outsideShiftTypes ?? []).map((t) => [t.id, t]));
+  const onSchedule = (userId: string) => !Array.isArray(schedule.userIds) || schedule.userIds.includes(userId);
+  const visibleOutside: ShownOutsideShift[] = seesEveryonesRecords && !typeFilter
+    ? (db.outsideShifts ?? [])
+      .filter((o) => onSchedule(o.userId) && (!employeeFilter || o.userId === employeeFilter) && outsideTypeById[o.outsideShiftTypeId])
+      .map((o) => ({ o, t: outsideTypeById[o.outsideShiftTypeId], u: userById[o.userId] }))
+    : [];
+  const outsideByDate: Record<string, ShownOutsideShift[]> = {};
+  for (const x of visibleOutside) (outsideByDate[x.o.date] ||= []).push(x);
 
   const byDate: Record<string, Assignment[]> = {};
   for (const a of visibleAssignments) (byDate[a.date] ||= []).push(a);
@@ -406,6 +427,9 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
                       </div>
                     );
                   })}
+                  {date && (outsideByDate[date] || []).map((x) => (
+                    <div key={x.o.id} className="chip chip-outside" title={outsideTitle(x)}>{outsideLabel(x)}</div>
+                  ))}
                   {date && (openByDate[date] || []).map((s, j) => {
                     const st = shiftById[s.shiftTypeId];
                     if (!st) return null;
@@ -437,6 +461,7 @@ export default function ScheduleView({ db, currentUser, act, can }: Props) {
           assignments={visibleAssignments}
           openSlots={visibleOpen}
           contractorShifts={visibleContractors}
+          outsideShifts={visibleOutside}
           shiftById={shiftById}
           userById={userById}
           currentUser={currentUser}
@@ -685,7 +710,9 @@ interface WeekSeg {
   end: number;
   a?: Assignment;
   contractor?: ContractorShift;
-  st: import('../../../shared/types.js').ShiftType;
+  outside?: ShownOutsideShift;
+  // The times to place the block at: the shift type's, or the outside shift type's.
+  st: Pick<ShiftType, 'name' | 'startTime' | 'endTime'> & { color?: string };
   open?: boolean;
   cont?: boolean;
   lane?: number;
@@ -699,6 +726,7 @@ interface WeekViewProps {
   assignments: Assignment[];
   openSlots: Slot[];
   contractorShifts: ContractorShift[];
+  outsideShifts: ShownOutsideShift[];
   shiftById: any;
   userById: any;
   currentUser: User;
@@ -708,7 +736,9 @@ interface WeekViewProps {
 // Hour-by-hour week view: each day is a 24h column; shifts render as timed
 // blocks coloured by shift type or by employee. Overnight shifts split at midnight and continue
 // in the next day's column.
-function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots, contractorShifts, shiftById, userById, currentUser, colourMode }: WeekViewProps) {
+function WeekView({
+  weekCursor, setWeekCursor, schedule, assignments, openSlots, contractorShifts, outsideShifts, shiftById, userById, currentUser, colourMode,
+}: WeekViewProps) {
   const days = Array.from({ length: 7 }, (_, i) => addDays(weekCursor, i));
 
   // date -> [{ start, end (minutes), a, st, open, cont }]
@@ -741,6 +771,7 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
     const st = shiftById[c.shiftTypeId];
     if (st) addItem(c.date, st, { st, contractor: c });
   }
+  for (const x of outsideShifts) addItem(x.o.date, x.t, { st: x.t, outside: x });
 
   // Greedy lane packing so overlapping blocks share the column width.
   for (const d of days) {
@@ -787,6 +818,20 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
                 {segs[d].map((s, i) => {
                   const u = s.a ? userById[s.a.userId] : null;
                   const width = 100 / (s.lanes || 1);
+                  const place = {
+                    top: (s.start / 60) * HOUR_H,
+                    height: Math.max(((s.end - s.start) / 60) * HOUR_H - 2, 14),
+                    left: `${(s.lane || 0) * width}%`,
+                    width: `calc(${width}% - 3px)`,
+                  };
+                  if (s.outside) {
+                    return (
+                      <div key={i} className="week-block chip-outside" style={place}
+                        title={`${outsideTitle(s.outside)}${s.cont ? ' (continued from previous day)' : ''}`}>
+                        {outsideLabel(s.outside)}
+                      </div>
+                    );
+                  }
                   const bg = s.open ? undefined : chipBg(colourMode, s.st, u ?? undefined, !!s.contractor);
                   const label = s.open
                     ? `OPEN · ${s.st.name}`
@@ -802,10 +847,7 @@ function WeekView({ weekCursor, setWeekCursor, schedule, assignments, openSlots,
                       key={i}
                       className={`week-block ${s.open ? 'open' : ''} ${s.contractor ? 'contractor' : ''} ${s.a && s.a.userId === currentUser.id ? 'mine' : ''}`}
                       style={{
-                        top: (s.start / 60) * HOUR_H,
-                        height: Math.max(((s.end - s.start) / 60) * HOUR_H - 2, 14),
-                        left: `${(s.lane || 0) * width}%`,
-                        width: `calc(${width}% - 3px)`,
+                        ...place,
                         background: bg,
                         color: bg ? CHIP_INK : undefined,
                       }}

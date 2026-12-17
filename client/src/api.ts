@@ -41,10 +41,20 @@ export const api = {
     request('PUT', `/api/shift-types/${id}`, s).then((r) => { noteVersion('shiftTypes', id, r.version); return r; }),
   deleteShiftType: (id: string) => request('DELETE', `/api/shift-types/${id}`),
   retireShiftType: (id: string) => request('POST', `/api/shift-types/${id}/retire`),
+  addOutsideShiftType: (o: any) => request('POST', '/api/outside-shift-types', o),
+  updateOutsideShiftType: (id: string, o: any) =>
+    request('PUT', `/api/outside-shift-types/${id}`, o).then((r) => { noteVersion('outsideShiftTypes', id, r.version); return r; }),
+  deleteOutsideShiftType: (id: string) => request('DELETE', `/api/outside-shift-types/${id}`),
   updateSettings: (s: any) =>
     request('PUT', '/api/settings', s).then((r) => { noteVersion('settings', 'settings', r.version); return r; }),
   addTimeOff: (t: any) => request('POST', '/api/timeoff', t),
   deleteTimeOff: (id: string) => request('DELETE', `/api/timeoff/${id}`),
+  // Outside shifts: userId only when an admin records one for someone else;
+  // rebuildingScheduleId in a Rebuild, where a clash with only that schedule
+  // comes back held (not saved).
+  addOutsideShift: (o: { userId?: string; date: string; outsideShiftTypeId: string; rebuildingScheduleId?: string }) =>
+    request('POST', '/api/outside-shifts', o),
+  deleteOutsideShift: (id: string) => request('DELETE', `/api/outside-shifts/${id}`),
   addRole: (r: any) => request('POST', '/api/roles', r),
   updateRole: (id: string, r: any) =>
     request('PUT', `/api/roles/${id}`, r).then((x) => { noteVersion('roles', id, x.version); return x; }),

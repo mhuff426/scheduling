@@ -6,9 +6,9 @@ import { ok, refuse, requireCan, type CommandContext, type Outcome } from './out
 import { staleRefusal, bumpVersion } from './staleness.js';
 import { deleteLock, isInUse, retireLock, standbyLock } from '../shared/shiftTypeLifecycle.js';
 import { PALETTE, pickColor } from '../shared/palette.js';
+import { isTime } from '../shared/blocks.js';
+import { firstOutsideShiftClash } from './outsideShifts.js';
 import type { Db, ShiftType } from '../shared/types.js';
-
-const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 
 const NOT_FOUND = 'Shift type not found.';
 
@@ -88,6 +88,16 @@ export function editShiftType(
   // field stays editable.
   const locked = fields!.standby !== st.standby ? standbyLock(db, st) : null;
   if (locked) return refuse('conflict', locked);
+  // Mutating in place moves every saved shift of this type, so new times
+  // must not put any of them within 8 hours of (or on the date of) its
+  // person's outside shift: no saved schedule ever clashes with one (#142).
+  if (fields!.startTime !== st.startTime || fields!.endTime !== st.endTime) {
+    const edited = db.shiftTypes.map((s) => (s === st ? { ...st, ...fields! } : s));
+    const clash = firstOutsideShiftClash({ ...db, shiftTypes: edited }, db.schedules, db.outsideShifts ?? []);
+    if (clash)
+      return refuse('conflict',
+        `Those times would make ${clash.name}'s ${clash.shiftType.name} shift on ${clash.date} clash with their outside shift on ${clash.outsideDate}: an outside shift needs the day to itself and 8 hours of rest either side.`);
+  }
   // Mutate in place so existing schedules keep referencing the same id.
   Object.assign(st, fields!, color ? { color } : {});
   bumpVersion(st);

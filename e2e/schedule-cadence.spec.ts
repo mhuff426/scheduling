@@ -71,9 +71,7 @@ const blockSelect = (page) => buildModal(page).locator('label', { hasText: 'Sche
 async function buildWithDefaults(page) {
   await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
   const modal = buildModal(page);
-  await modal.getByRole('button', { name: 'Next' }).click();
-  await modal.getByRole('button', { name: 'Next' }).click();
-  await modal.getByRole('button', { name: 'Next' }).click();
+  for (let i = 0; i < 4; i++) await modal.getByRole('button', { name: 'Next' }).click();
   await modal.getByRole('button', { name: 'Run' }).click();
   await expect(modal).toHaveCount(0);
 }

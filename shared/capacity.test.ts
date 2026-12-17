@@ -3,7 +3,7 @@
 // against the included people's required shifts.
 import assert from 'assert';
 import { scheduleCapacity } from './capacity.js';
-import type { ContractorShift, Holiday, ShiftType } from './types.js';
+import type { ContractorShift, Holiday, OutsideShift, OutsideShiftType, ShiftType, User } from './types.js';
 
 const st = (id: string, standby = false, staffRequired = 1): ShiftType => ({
   id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired, standby, color: '#888888',
@@ -14,13 +14,15 @@ const evening = st('evening', false, 2);
 const standby = st('standby', true);
 const shiftTypes = [day, evening, standby];
 const holidays: Holiday[] = [];
+// No one on record: required shifts count as given.
+const base = { shiftTypes, holidays, users: [] as User[], timeOff: [], awayTime: [], schedules: [] };
 // A Monday-to-Sunday week.
 const week = { startDate: '2026-06-01', endDate: '2026-06-07' };
 const pv = (requiredShifts: number | null, shiftMaximum: number | null = null) => ({ requiredShifts, shiftMaximum });
 
 // ---- seats to fill: every counting seat of the included shift types; required: each included person's total
 {
-  const c = scheduleCapacity({ shiftTypes, holidays }, {
+  const c = scheduleCapacity(base, {
     ...week, shiftTypeIds: ['day', 'evening'], personValues: { a: pv(5), b: pv(6) },
   });
   assert.deepStrictEqual(c, { seatsToFill: 21, required: 11 }, '7 Day seats + 14 Evening seats; 5 + 6 required');
@@ -33,7 +35,7 @@ const pv = (requiredShifts: number | null, shiftMaximum: number | null = null) =
     { date: '2026-06-02', shiftTypeId: 'day', label: null },
     { date: '2026-06-01', shiftTypeId: 'standby', label: null },
   ];
-  const c = scheduleCapacity({ shiftTypes, holidays }, {
+  const c = scheduleCapacity(base, {
     ...week, shiftTypeIds: ['day', 'standby'], personValues: { a: pv(3) }, contractorShifts,
   });
   assert.deepStrictEqual(c, { seatsToFill: 5, required: 3 }, '7 Day seats - 2 contractor shifts; standby left out');
@@ -43,17 +45,41 @@ const pv = (requiredShifts: number | null, shiftMaximum: number | null = null) =
 {
   const closed: Holiday = { id: 'h', name: 'Closure', workable: false, recurrence: { type: 'one-off', date: '2026-06-03' } };
   const open: Holiday = { id: 'w', name: 'Staffed', workable: true, recurrence: { type: 'one-off', date: '2026-06-04' } };
-  const c = scheduleCapacity({ shiftTypes, holidays: [closed, open] }, { ...week, shiftTypeIds: ['day'], personValues: {} });
+  const c = scheduleCapacity({ ...base, holidays: [closed, open] }, { ...week, shiftTypeIds: ['day'], personValues: {} });
   assert.deepStrictEqual(c, { seatsToFill: 6, required: 0 }, 'the closed day drops out; a workable holiday stays');
 }
 
 // ---- each person's required shifts are lowered to their maximum; none / Max 0 = no maximum; Required none = 0
 {
-  const c = scheduleCapacity({ shiftTypes, holidays }, {
+  const c = scheduleCapacity(base, {
     ...week, shiftTypeIds: ['day'],
     personValues: { capped: pv(6, 2), uncapped: pv(4, null), zeroMax: pv(3, 0), none: pv(null, 5) },
   });
   assert.strictEqual(c.required, 2 + 4 + 3 + 0);
+}
+
+// ---- schedulable days: no one can work more shifts than they have
+// schedulable days, so each person's required shifts count only up to those.
+// Outside-shift days aren't schedulable (nor are away days, affordable
+// must-off days or days before a start date); days with no seat don't count.
+{
+  const user = (id: string, extra: Partial<User> = {}): User => ({ id, name: id, roles: [], vacationDays: 10, color: '#888', ...extra });
+  const er: OutsideShiftType = { id: 'ost-er', name: 'ER', startTime: '19:00', endTime: '07:00', allowedRoles: [] };
+  const outside = (userId: string, date: string, i: number): OutsideShift => ({ id: `os${i}`, userId, date, outsideShiftTypeId: 'ost-er' });
+  const db = {
+    ...base, users: [user('ann'), user('ben'), user('cy', { startDate: '2026-06-06' })], schedules: [],
+    timeOff: [{ id: 't1', userId: 'ben', date: '2026-06-02', type: 'vacation' as const }],
+    awayTime: [{ id: 'aw1', userId: 'ben', start: '2026-06-03', end: '2026-06-04' }],
+    outsideShiftTypes: [er],
+    // Ann: 3 ER nights in the week, one the day before it (doesn't count).
+    outsideShifts: ['2026-05-31', '2026-06-01', '2026-06-03', '2026-06-05'].map((d, i) => outside('ann', d, i)),
+  };
+  const c = scheduleCapacity(db, { ...week, shiftTypeIds: ['day'], personValues: { ann: pv(7), ben: pv(7), cy: pv(7) } });
+  assert.deepStrictEqual(c, { seatsToFill: 7, required: 4 + 4 + 2 }, 'Ann 4 days, Ben 4 (a must-off day, 2 away), Cy 2 (starts the 6th)');
+  // A day with no seat isn't schedulable: a Monday-only shift has one day.
+  const monday: ShiftType = { ...day, id: 'mon', frequency: 'weekly', dayOfWeek: 1 };
+  const c2 = scheduleCapacity({ ...db, shiftTypes: [...shiftTypes, monday] }, { ...week, shiftTypeIds: ['mon'], personValues: { ann: pv(3), ben: pv(3) } });
+  assert.deepStrictEqual(c2, { seatsToFill: 1, required: 0 + 1 }, 'Ann has an ER night on Monday the 1st; Ben works it');
 }
 
 console.log('All capacity tests passed.');

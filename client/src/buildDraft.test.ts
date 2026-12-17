@@ -3,7 +3,7 @@
 // offered, and dropped with a notice from a Rebuild's pre-fill or an open
 // draft when the type is retired.
 import assert from 'assert';
-import { newDraft, rebuildDraft, stepProblem, withoutRetired } from './buildDraft.js';
+import { STEPS, newDraft, outsideShiftSummary, outsideShiftsWithHeld, rebuildDraft, rebuildRequest, stepProblem, withoutRetired } from './buildDraft.js';
 import type { AppState, Schedule, ShiftType, User } from '../../shared/types.js';
 
 const st = (id: string, name: string, extra: Partial<ShiftType> = {}): ShiftType => ({
@@ -61,6 +61,60 @@ const schedule: Schedule = {
   assert.deepStrictEqual(next.shiftTypeIds, ['day']);
   assert.deepStrictEqual(next.contractorShifts.map((c) => c.shiftTypeId), ['day']);
   assert.strictEqual(notice, '2 retired shift types left out · 1 contractor shift removed');
+}
+
+// The steps run Block, People, Outside shifts, Contractors, Confirm.
+assert.deepStrictEqual(STEPS.map((s) => s.title), ['Block and shift types', 'People', 'Outside shifts', 'Contractor shifts', 'Confirmation']);
+
+// The Outside shifts step: each included person's outside shifts in the block
+// and their Required as typed; flagged short when their schedulable days fall
+// below the shifts they owe. People left out aren't listed.
+{
+  const ann: User = { ...user, id: 'a', name: 'Ann' };
+  const bo: User = { ...user, id: 'b', name: 'Bo' };
+  const cy: User = { ...user, id: 'c', name: 'Cy' };
+  const db: AppState = {
+    ...mkDb([st('day', 'Day')]), users: [ann, bo, cy],
+    outsideShiftTypes: [{ id: 'er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }],
+    outsideShifts: [
+      ...['2099-01-02', '2099-01-03', '2099-01-04', '2099-01-10'].map((date, i) => ({ id: `oa${i}`, userId: 'a', date, outsideShiftTypeId: 'er' })),
+      { id: 'ob', userId: 'b', date: '2099-01-05', outsideShiftTypeId: 'er' },
+      { id: 'oc', userId: 'c', date: '2099-01-05', outsideShiftTypeId: 'er' },
+    ],
+  };
+  const week = { startDate: '2099-01-01', endDate: '2099-01-07' };
+  const draft = newDraft(db, [{ index: 0, ...week }]);
+  draft.people.a.required = '5';
+  draft.people.b.required = '2';
+  draft.people.c.included = false;
+  assert.deepStrictEqual(
+    outsideShiftSummary(draft, db, week).map((r) => ({ id: r.user.id, outside: r.outsideShifts, required: r.required, short: r.short })),
+    [
+      { id: 'a', outside: 3, required: '5', short: true }, // 4 schedulable days, owes 5
+      { id: 'b', outside: 1, required: '2', short: false },
+    ]
+  );
+  // Lowered to 4, Ann can work every shift she owes.
+  draft.people.a.required = '4';
+  assert.strictEqual(outsideShiftSummary(draft, db, week)[0].short, false);
+}
+
+// A Rebuild's held outside shifts (#149) are shown with the saved ones,
+// marked held, count on the step's lines, and go with the Run request.
+{
+  const db: AppState = {
+    ...mkDb([st('day', 'Day')]),
+    outsideShiftTypes: [{ id: 'er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }],
+    outsideShifts: [{ id: 'o1', userId: 'a', date: '2099-01-02', outsideShiftTypeId: 'er' }],
+  };
+  const week = { startDate: '2099-01-01', endDate: '2099-01-07' };
+  const { draft } = rebuildDraft(db, { ...schedule, shiftTypeIds: ['day'], contractorShifts: [] });
+  const held = { userId: 'a', date: '2099-01-03', outsideShiftTypeId: 'er' };
+  draft.heldOutsideShifts = [held];
+  assert.deepStrictEqual(outsideShiftsWithHeld(draft, db).map((o) => [o.date, !!o.held]), [['2099-01-02', false], ['2099-01-03', true]]);
+  assert.strictEqual(outsideShiftSummary(draft, db, week)[0].outsideShifts, 2);
+  assert.deepStrictEqual(rebuildRequest(draft, db, 1, false).heldOutsideShifts, [held]);
+  assert.deepStrictEqual(rebuildRequest({ ...draft, heldOutsideShifts: undefined }, db, 1, false).heldOutsideShifts, []);
 }
 
 console.log('buildDraft tests passed');

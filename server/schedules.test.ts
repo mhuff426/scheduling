@@ -382,6 +382,37 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
   assert.strictEqual(build([c('2050-01-08', 'sat', 'x'.repeat(80))]), 'ok');
 }
 
+// ---- build: the generator schedules around outside shifts ----
+// Ann needs all 14 Days and is the only person. She works ER nights (19:00 to
+// 07:00) on 2049-12-31 (the night before the block), the 5th and the 10th,
+// and has a must-off day on the 2nd. A Day needs the date to itself and 8
+// hours of rest either side, so she can't work the 1st (the night ends at
+// 07:00), 5th, 6th, 10th or 11th: she gets the 8 Days left, and the rest stay
+// open. Outside shifts never count
+// toward her required shifts and are never charged: her one vacation day is
+// for the must-off day. Her 11 schedulable days leave out the outside-shift
+// days and the must-off day.
+{
+  const db = mkDb({
+    users: [admin, mkUser('a', 'Ann', { requiredShifts: 14 })],
+    timeOff: [{ id: 't1', userId: 'a', date: '2050-01-02', type: 'vacation' }],
+    outsideShiftTypes: [{ id: 'ost-er', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }],
+    outsideShifts: ['2049-12-31', '2050-01-05', '2050-01-10'].map((date, i) => ({ id: `os-${i}`, userId: 'a', date, outsideShiftTypeId: 'ost-er' })),
+  });
+  const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people: [usual(db, 'a')] })));
+  assert.deepStrictEqual(
+    schedule.assignments.map((a) => a.date).sort(),
+    ['2050-01-03', '2050-01-04', '2050-01-07', '2050-01-08', '2050-01-09', '2050-01-12', '2050-01-13', '2050-01-14']
+  );
+  assert.strictEqual(schedule.unfilled.length, 6);
+  assert.deepStrictEqual(schedule.vacationCharges, [{ userId: 'a', date: '2050-01-02', cause: 'shortfall' }]);
+  assert.ok(schedule.warnings!.includes('Ann has 8 of 14 required shifts, 1 covered by vacation day — 5 short.'), schedule.warnings!.join('\n'));
+  assert.ok(
+    schedule.warnings!.includes('Ann charged 1 vacation day: 1 unavoidable (only 11 schedulable days for 14 required).'),
+    schedule.warnings!.join('\n')
+  );
+}
+
 // ---- reassign ----
 // Bea holds a Day on the 5th and a Night on the 9th; a Day on the 12th and a
 // Night on the 10th are open.
@@ -439,6 +470,31 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
   assert.deepStrictEqual(warningsOf(refused), [{ kind: 'shift maximum', message: atMax }]);
   const schedule = value(reassign(db, { confirmedWarnings: [atMax] }));
   assert.ok(schedule.assignments.some((x) => x.userId === 'bea' && x.date === '2099-01-12'));
+}
+
+// An outside shift is a hard rule: the reassign is refused outright, with no
+// warning to confirm past, even alongside a confirmed limit. Bea works an ER
+// night on the 11th (to 07:00 on the 12th) and an ER evening on the 10th.
+{
+  const db = reassignDb({ maxShiftsOverride: 2 }, {
+    outsideShiftTypes: [
+      { id: 'ost-night', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] },
+      { id: 'ost-eve', name: 'ER Evening', startTime: '15:00', endTime: '20:00', allowedRoles: [] },
+    ],
+    outsideShifts: [
+      { id: 'os-1', userId: 'bea', date: '2099-01-11', outsideShiftTypeId: 'ost-night' },
+      { id: 'os-2', userId: 'bea', date: '2099-01-10', outsideShiftTypeId: 'ost-eve' },
+    ],
+  });
+  const rest = 'Bea would have less than 8 hours of rest around that shift.';
+  const sameDay = 'Bea already works a shift that day.';
+  for (const confirmedWarnings of [[], [atMax, rest, sameDay]]) {
+    const r = reassign(db, { confirmedWarnings });
+    assert.strictEqual(refusalOf(r), `invalid: ${rest}`);
+    assert.strictEqual(warningsOf(r), undefined, 'nothing to confirm');
+    assert.strictEqual(refusalOf(reassign(db, { ...nightShift, confirmedWarnings })), `invalid: ${sameDay}`);
+  }
+  assert.ok(!db.schedules[0].assignments.some((x) => x.date === '2099-01-10' || x.date === '2099-01-12'), 'nothing reassigned');
 }
 
 // The shift maximum is the schedule's, not Bea's usual one.

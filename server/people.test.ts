@@ -276,7 +276,7 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
   assert.strictEqual(db.roles.length, 3);
 }
 
-// ---- deleting a role removes it from every person and every shift type ----
+// ---- deleting a role removes it from every person, shift type and outside shift type ----
 {
   const db = mkDb();
   db.users[1].roles = ['role-cook', 'role-employee'];
@@ -288,6 +288,15 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : [o.refusal.reason, o.r
   assert.deepStrictEqual(db.roles.map((r) => r.id), ['role-admin', 'role-employee']);
   assert.deepStrictEqual(db.users[1].roles, ['role-employee']);
   assert.deepStrictEqual(db.shiftTypes.map((s) => s.allowedRoles), [[], []]);
+}
+{
+  const db = mkDb();
+  db.outsideShiftTypes = [
+    { id: 'ost-er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: ['role-cook', 'role-er'] },
+    { id: 'ost-any', name: 'Float', startTime: '07:00', endTime: '19:00', allowedRoles: [] },
+  ];
+  value(deleteRole(db, as(db, 'admin'), { id: 'role-cook' }));
+  assert.deepStrictEqual(db.outsideShiftTypes.map((o) => o.allowedRoles), [['role-er'], []]);
 }
 
 // ---- only someone who manages people may change roles ----

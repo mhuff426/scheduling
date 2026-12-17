@@ -93,6 +93,30 @@ export interface ShiftType {
   version?: number;
 }
 
+// An outside shift type (ADR 0010, GLOSSARY.md): a kind of outside shift an
+// admin defines, with its times and roles, that people pick from when they
+// record an outside shift. Not a shift type: no schedule is made of it, so it
+// has none of a shift type's scheduling fields.
+export interface OutsideShiftType {
+  id: string;
+  name: string;
+  startTime: string; // "HH:MM"
+  endTime: string;   // "HH:MM"; at or before startTime = ends the next day
+  allowedRoles: string[]; // role ids; empty = anyone
+  version?: number;
+}
+
+// An outside shift (GLOSSARY.md): a shift the person works somewhere other
+// than these schedules, on one date, at its outside shift type's times. At
+// most one per person per date. Private to the person and admins (ADR 0002).
+export interface OutsideShift {
+  id: string;
+  userId: string;
+  date: string; // "YYYY-MM-DD"
+  outsideShiftTypeId: string;
+  version?: number;
+}
+
 export interface TimeOff {
   id: string;
   userId: string;
@@ -280,7 +304,13 @@ export interface BuildScheduleRequest {
 export interface RebuildScheduleRequest extends Omit<BuildScheduleRequest, 'blockIndex'> {
   expectedVersion: number;
   acknowledgedDiscards: boolean;
+  // Outside shifts recorded in the modal that clash only with the schedule
+  // being rebuilt (#149): held until the rebuild is saved, dropped on cancel.
+  heldOutsideShifts?: HeldOutsideShift[];
 }
+
+// An outside shift held in a rebuild, as the modal keeps and sends it.
+export type HeldOutsideShift = Pick<OutsideShift, 'userId' | 'date' | 'outsideShiftTypeId'>;
 
 export interface Schedule extends ScheduleDraft {
   id: string;
@@ -340,6 +370,11 @@ export interface Db {
   awayTime: AwayTime[];
   holidays: Holiday[];
   meta: Meta;
+  // Outside shift types (ADR 0010), kept apart from shift types. Absent only
+  // on data predating them: loading fills it in.
+  outsideShiftTypes?: OutsideShiftType[];
+  // Outside shifts (GLOSSARY.md), the same way: absent only on older data.
+  outsideShifts?: OutsideShift[];
   // Agent passes running or waiting for an admin's choice, at most one per
   // schedule block (#123). Never sent to employees. Absent only on data
   // predating the field: loading fills it in.
@@ -368,6 +403,9 @@ export interface GeneratorDraft {
   // A fingerprint of everything the build read (see draftFingerprint): saving
   // is refused when the data no longer matches it.
   fingerprint: string;
+  // A Rebuild's held outside shifts (#149): the generator and the agent's
+  // moves plan around them, and saving stores them with the schedule.
+  heldOutsideShifts?: OutsideShift[];
 }
 
 // A move on an unsaved draft (server/draftMoves.ts).

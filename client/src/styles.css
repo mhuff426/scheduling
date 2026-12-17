@@ -30,6 +30,7 @@
 
   --calcell: #fbfcfe;
   --chip-full-bg: #f1f2f5;
+  --outside-stripe: #d9dce3; /* hatching on outside-shift chips */
   --holiday-bg: #fce7f3; --holiday-fg: #831843;
   --contractor-bg: #ccfbf1; --contractor-fg: #134e4a; --contractor-line: #5eead4;
 
@@ -62,6 +63,7 @@
 
   --calcell: #161c2a;
   --chip-full-bg: #232b3d;
+  --outside-stripe: #39435b;
   --holiday-bg: #831843; --holiday-fg: #fce7f3;
   --contractor-bg: #134e4a; --contractor-fg: #ccfbf1; --contractor-line: #2dd4bf;
 }
@@ -219,6 +221,11 @@ select, input, textarea {
 .chip-vac { background: var(--vac); color: var(--vac-fg); }
 .chip-pref { background: var(--pref); color: var(--pref-fg); }
 .chip-full { background: var(--chip-full-bg); color: var(--muted); font-weight: 500; }
+/* Outside shifts: one neutral grey, hatched style for every outside shift type (no colour of their own). */
+.chip-outside {
+  color: var(--ink); border: 1px solid var(--muted);
+  background: repeating-linear-gradient(135deg, var(--chip-full-bg) 0 5px, var(--outside-stripe) 5px 7px);
+}
 .chip-open { background: var(--card); color: var(--danger-fg); border: 1px dashed var(--danger-fg); }
 .chip-holiday { background: var(--holiday-bg); color: var(--holiday-fg); }
 .chip-contractor { background: var(--contractor-bg); color: var(--contractor-fg); border: 1px solid var(--contractor-line); }
@@ -288,6 +295,8 @@ select, input, textarea {
 .week-block.mine { outline: 2px solid var(--ink); }
 .week-block.open { background: var(--card); color: var(--danger-fg); border: 1px dashed var(--danger-fg); }
 .week-block.contractor { background: var(--contractor-bg); color: var(--contractor-fg); border: 1px solid var(--contractor-line); }
+/* An outside shift in the Week view: the same hatched style as its chip (#151). */
+.week-block.chip-outside { color: var(--ink); box-shadow: none; }
 
 .warnings {
   background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: var(--radius);
@@ -454,6 +463,10 @@ select, input, textarea {
 .rebuild-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--form-gap); flex-wrap: wrap; }
 .agent-runs-notice { list-style: none; padding: 0; margin: 0 0 8px; }
 .seat-cal-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+/* The build modal's Outside shifts step: each included person's line, and their chips picked out. */
+.outside-lines { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.seat-cal .chip-outside { font-size: var(--fs-small); }
+.seat-cal .chip-outside.picked { font-weight: 700; }
 .seat-cal .cal-cell { min-height: 0; }
 .seat-cal .cal-cell.out { background: transparent; }
 .seat { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: var(--fs-chip); }
