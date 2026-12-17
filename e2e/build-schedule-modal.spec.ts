@@ -2,7 +2,8 @@ import { test, expect } from '@playwright/test';
 import { readFileSync } from 'node:fs';
 
 // The build-schedule modal (Admin → Generate Schedule → Build schedule): step
-// 1 picks the block and included shift types, step 2 the people, and the
+// 1 picks the block and included shift types, step 2 the people, step 3
+// records their outside shifts, step 4 marks contractor shifts, and the
 // confirmation step runs the build. Runs against the ISOLATED, seeded
 // database, reset before each test with a two-week cadence anchored today.
 // Seed: Admin, Bea, Cy; shift types Day (8am–4pm) and Evening (4pm–10pm).
@@ -61,7 +62,13 @@ test('walks the steps; Next needs a shift type and a person; Back keeps the draf
   await expect(check(page, 'Admin')).not.toBeChecked();
   await expect(check(page, 'Bea')).toBeChecked();
   await button(page, 'Next').click();
-  // Step 3: no contractor shifts by default.
+  // Step 3: outside shifts, then step 4: contractor shifts.
+  await expect(modal(page).locator('.build-steps li')).toHaveText([
+    '1. Block and shift types', '2. People', '3. Outside shifts', '4. Contractor shifts', 'Confirmation',
+  ]);
+  await expect(modal(page).locator('.build-steps li[aria-current="step"]')).toHaveText('3. Outside shifts');
+  await button(page, 'Next').click();
+  // Step 4: no contractor shifts by default.
   await expect(modal(page).getByTestId('contractor-count')).toHaveText('0 contractor shifts');
   await button(page, 'Next').click();
 
@@ -85,9 +92,7 @@ test('walks the steps; Next needs a shift type and a person; Back keeps the draf
 test('Run with a shift type left out builds a schedule without it', async ({ page, request }) => {
   await openModal(page);
   await check(page, 'Evening · 4pm–10pm').uncheck();
-  await button(page, 'Next').click();
-  await button(page, 'Next').click();
-  await button(page, 'Next').click();
+  for (let i = 0; i < 4; i++) await button(page, 'Next').click();
   await button(page, 'Run').click();
   await expect(modal(page)).toHaveCount(0);
   await expect(page.locator('.banner.error')).toHaveCount(0);
@@ -170,14 +175,11 @@ test('step 2 shows overlapping away time as chips and flags people away for the 
   await expect(check(page, 'Admin')).toBeChecked();
 
   // The confirmation carries the flags.
-  await button(page, 'Next').click();
-  await button(page, 'Next').click();
+  for (let i = 0; i < 3; i++) await button(page, 'Next').click();
   await expect(modal(page).locator('.build-summary')).toContainText(`${FLAG}: Admin, Cy`);
 
   // A different block in step 1 updates the chips and the flags.
-  await button(page, 'Back').click();
-  await button(page, 'Back').click();
-  await button(page, 'Back').click();
+  for (let i = 0; i < 4; i++) await button(page, 'Back').click();
   await modal(page).getByLabel('Schedule block').selectOption({ index: 1 });
   await button(page, 'Next').click();
   await expect(chips('Bea')).toHaveCount(1);
@@ -186,8 +188,7 @@ test('step 2 shows overlapping away time as chips and flags people away for the 
   await expect(row('Cy')).not.toContainText(FLAG);
   await expect(chips('Admin')).toHaveCount(0);
   await expect(row('Admin')).not.toContainText(FLAG);
-  await button(page, 'Next').click();
-  await button(page, 'Next').click();
+  for (let i = 0; i < 3; i++) await button(page, 'Next').click();
   await expect(modal(page).locator('.build-summary')).not.toContainText(FLAG);
 });
 
@@ -246,8 +247,7 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   await expect(row('Admin')).toHaveCSS('opacity', '1');
 
   // The confirmation highlights the changed values.
-  await button(page, 'Next').click();
-  await button(page, 'Next').click();
+  for (let i = 0; i < 3; i++) await button(page, 'Next').click();
   const changed = modal(page).locator('.build-summary .build-changed');
   await expect(changed).toHaveCount(3);
   await expect(changed.filter({ hasText: 'Bea' })).toContainText('Max none (usual: 8)');
@@ -271,10 +271,10 @@ test('step 2 edits Required and Max per person; the schedule keeps them, the ros
   expect([cy.requiredShifts ?? null, cy.maxShiftsOverride ?? null]).toEqual([null, null]);
 });
 
-// Step 3 lists every seat of the block in a calendar; seats marked as
+// Step 4 lists every seat of the block in a calendar; seats marked as
 // contractor shifts are left alone by the generator and shown, labelled, on
 // the Schedule tab to everyone.
-test('step 3 marks and names contractor shifts; going back drops them with a notice; Run shows them on the Schedule tab', async ({ page, request }) => {
+test('step 4 marks and names contractor shifts; going back drops them with a notice; Run shows them on the Schedule tab', async ({ page, request }) => {
   const plus = (n: number) => {
     const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
     return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
@@ -298,11 +298,11 @@ test('step 3 marks and names contractor shifts; going back drops them with a not
   const names = (date: string, seat: string) => cell(date).getByRole('textbox', { name: `Contractor name: ${seat}` });
   const count = () => modal(page).getByTestId('contractor-count');
   const notice = () => modal(page).locator('.build-notice');
-  const toStep3 = async () => { await button(page, 'Next').click(); await button(page, 'Next').click(); };
-  const toStep1 = async () => { await button(page, 'Back').click(); await button(page, 'Back').click(); };
+  const toStep4 = async () => { for (let i = 0; i < 3; i++) await button(page, 'Next').click(); };
+  const toStep1 = async () => { for (let i = 0; i < 3; i++) await button(page, 'Back').click(); };
 
   await openModal(page);
-  await toStep3();
+  await toStep4();
 
   // One line per seat: two Day seats and one Evening; a closed holiday has none.
   await expect(cell(TODAY).getByRole('button', { name: `Contractor: ${DAY}` })).toHaveCount(2);
@@ -329,7 +329,7 @@ test('step 3 marks and names contractor shifts; going back drops them with a not
   await check(page, EVE).uncheck();
   await expect(notice()).toHaveText('1 contractor shift removed');
   await check(page, EVE).check();
-  await toStep3();
+  await toStep4();
   await expect(count()).toHaveText('2 contractor shifts');
   await expect(names(TODAY, DAY).first()).toHaveValue('Dana');
 
@@ -339,7 +339,7 @@ test('step 3 marks and names contractor shifts; going back drops them with a not
   await expect(notice()).toHaveText('2 contractor shifts removed');
   await modal(page).getByLabel('Schedule block').selectOption({ index: 0 });
   await expect(notice()).toHaveCount(0);
-  await toStep3();
+  await toStep4();
   await expect(count()).toHaveText('0 contractor shifts');
 
   // Mark again: a fully contracted Day (Dana and an unnamed contractor) and Eli on the next Evening.
@@ -414,23 +414,23 @@ test('the confirmation warns when a block has fewer seats to fill than required 
 
   // 30 required shifts for 28 seats.
   await openModal(page);
-  await next(3);
+  await next(4);
   await expect(warning()).toContainText('28 seats to fill');
   await expect(warning()).toContainText('30 required shifts');
   await expect(button(page, 'Run')).toBeEnabled();
 
   // Unchecked people don't count: without Admin, 24 required fits.
-  await back(2);
+  await back(3);
   await check(page, 'Admin').uncheck();
-  await next(2);
+  await next(3);
   await expect(summary()).toBeVisible();
   await expect(warning()).toHaveCount(0);
 
   // Admin back in with Max 4: 28 required for 28 seats is not short.
-  await back(2);
+  await back(3);
   await check(page, 'Admin').check();
   await modal(page).getByRole('spinbutton', { name: 'Max for Admin' }).fill('4');
-  await next(2);
+  await next(3);
   await expect(summary()).toBeVisible();
   await expect(warning()).toHaveCount(0);
 
@@ -522,8 +522,9 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   await expect(dialog.getByText('changed (usual: none)')).toHaveCount(2);
   await dialog.getByRole('spinbutton', { name: 'Max for Bea' }).fill('5');
   await next();
+  await next(); // Step 3: outside shifts.
 
-  // Step 3: the contractor shifts that still have a seat.
+  // Step 4: the contractor shifts that still have a seat.
   await expect(dialog.getByTestId('contractor-count')).toHaveText('2 contractor shifts');
   await next();
 
@@ -551,12 +552,10 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   );
   await expect(discards).toContainText('2 trades');
   await expect(dialog.getByRole('checkbox', { name: 'I understand' })).not.toBeChecked();
-  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
-  await dialog.getByRole('button', { name: 'Back', exact: true }).click();
+  for (let i = 0; i < 3; i++) await dialog.getByRole('button', { name: 'Back', exact: true }).click();
   await expect(staleNotice).toBeVisible();
   await expect(dialog.getByRole('spinbutton', { name: 'Max for Bea' })).toHaveValue('5');
-  await next();
-  await next();
+  for (let i = 0; i < 3; i++) await next();
 
   // Reviewed: run again, and the schedule is replaced.
   await dialog.getByRole('checkbox', { name: 'I understand' }).check();
@@ -577,4 +576,145 @@ test('Rebuild from the admin list: pre-filled, discards acknowledged, stale refu
   expect(rebuilt.extraElections).toEqual({});
   expect(trades.filter((t) => t.scheduleId === 'sch-up')).toEqual([]);
   expect(rebuilt.assignments.length + rebuilt.unfilled.length).toBe(12);
+});
+
+// Step 3, Outside shifts: a calendar of the block for one included person at
+// a time, with the "Add type" dropdown limited to the outside shift types
+// their roles allow. Recording is saved straight away (a cancelled build
+// keeps it); the calendar shows every included person's outside shifts,
+// whoever recorded them, hatched.
+// Block 1 (in two weeks) is the one built: block 0 is already saved, with Bea
+// on a Night that ends at 6am on block 1's first day.
+const plusDays = (n: number) => {
+  const x = new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+  return `${x.getFullYear()}-${pad(x.getMonth() + 1)}-${pad(x.getDate())}`;
+};
+const OUTSIDE_TYPES = [
+  { id: 'ost-er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: ['role-er'] },
+  { id: 'ost-float', name: 'Float', startTime: '07:00', endTime: '15:00', allowedRoles: [] },
+];
+async function resetWithOutsideShifts(request, extra: Record<string, unknown> = {}) {
+  const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
+  const night = { ...SEED.shiftTypes[0], id: 's-night', name: 'Night', startTime: '22:00', endTime: '06:00', retired: true };
+  const saved = {
+    id: 'sch-now', startDate: TODAY, endDate: plusDays(13), createdAt: '2020-01-01T00:00:00Z',
+    userIds: ['u-admin', 'u-bea', 'u-cy'], shiftTypeIds: ['s-night'],
+    assignments: [{ userId: 'u-bea', date: plusDays(13), shiftTypeId: 's-night' }], unfilled: [],
+  };
+  const res = await request.post('/api/test/reset', {
+    data: {
+      ...SEED,
+      settings: { ...SEED.settings, cadence },
+      roles: [...SEED.roles, { id: 'role-er', name: 'ER' }],
+      users: SEED.users.map((u) => (u.id === 'u-bea' ? { ...u, roles: [...u.roles, 'role-er'] } : u)),
+      shiftTypes: [...SEED.shiftTypes, night],
+      outsideShiftTypes: OUTSIDE_TYPES,
+      schedules: [saved],
+      ...extra,
+    },
+  });
+  expect(res.ok(), await res.text()).toBeTruthy();
+}
+
+test('step 3 records and removes outside shifts for included people, saved straight away', async ({ page, request }) => {
+  // Cy recorded a Float on block 1's third day herself.
+  await resetWithOutsideShifts(request, {
+    outsideShifts: [{ id: 'os-cy', userId: 'u-cy', date: plusDays(16), outsideShiftTypeId: 'ost-float' }],
+  });
+  const person = () => modal(page).getByRole('combobox', { name: 'Person' });
+  const addType = () => modal(page).getByRole('combobox', { name: 'Add type' });
+  const cell = (date: string) => modal(page).locator(`.cal-cell[data-date="${date}"]`);
+  const line = (name: string) => modal(page).locator('.outside-line', { hasText: name });
+  const settled = () => expect(page.locator('body[data-saving]')).toHaveCount(0);
+
+  await openModal(page);
+  await expect(modal(page).getByLabel('Schedule block')).toHaveValue('1');
+  await button(page, 'Next').click();
+  await check(page, 'Admin').uncheck();
+  await modal(page).getByRole('spinbutton', { name: 'Required for Bea' }).fill('3');
+  await button(page, 'Next').click();
+
+  // Only included people; Bea first. Cy's own outside shift shows, hatched.
+  await expect(person().locator('option')).toHaveText(['Bea', 'Cy']);
+  await expect(cell(plusDays(16)).locator('.chip-outside')).toHaveText(/Cy · Float/);
+  const background = await cell(plusDays(16)).locator('.chip-outside').evaluate((el) => getComputedStyle(el).backgroundImage);
+  expect(background).toContain('repeating-linear-gradient');
+  await expect(line('Cy')).toContainText('1 outside shift');
+
+  // Bea's roles allow both types; Cy's only Float, so switching to Cy resets
+  // the selection, and it stays reset on switching back.
+  await expect(addType().locator('option')).toHaveText(['ER night', 'Float']);
+  await addType().selectOption({ label: 'ER night' });
+  await person().selectOption({ label: 'Cy' });
+  await expect(addType().locator('option')).toHaveText(['Float']);
+  await expect(addType()).toHaveValue('ost-float');
+  await person().selectOption({ label: 'Bea' });
+  await expect(addType()).toHaveValue('ost-float');
+
+  // Bea: an ER night on two dates; her count shows beside her Required.
+  await addType().selectOption({ label: 'ER night' });
+  await cell(plusDays(18)).click();
+  await expect(cell(plusDays(18)).locator('.chip-outside')).toHaveText(/Bea · ER night/);
+  await settled();
+  await cell(plusDays(19)).click();
+  await expect(cell(plusDays(19)).locator('.chip-outside')).toHaveText(/Bea · ER night/);
+  await settled();
+  await expect(line('Bea')).toContainText('2 outside shifts');
+  await expect(line('Bea')).toContainText('Required 3');
+
+  // A clash is refused inline: Bea's saved Night ends at 6am on the block's first day.
+  await addType().selectOption({ label: 'Float' });
+  await cell(plusDays(14)).click();
+  await expect(modal(page).getByRole('alert')).toContainText("clashes with Bea's Night shift");
+  await expect(cell(plusDays(14)).locator('.chip-outside')).toHaveCount(0);
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+
+  // A click on a date with the person's outside shift removes it; Cy's date
+  // is someone else's, so for Bea it records hers alongside.
+  await cell(plusDays(19)).click();
+  await expect(cell(plusDays(19)).locator('.chip-outside')).toHaveCount(0);
+  await settled();
+  await expect(modal(page).getByRole('alert')).toHaveCount(0);
+  await cell(plusDays(16)).click();
+  await expect(cell(plusDays(16)).locator('.chip-outside')).toHaveCount(2);
+  await settled();
+
+  // Cancelling the build keeps them: they were saved.
+  await button(page, 'Cancel').click();
+  const { outsideShifts } = await (await request.get('/api/state')).json();
+  expect(outsideShifts.map((o) => [o.userId, o.date, o.outsideShiftTypeId]).sort()).toEqual([
+    ['u-bea', plusDays(16), 'ost-float'],
+    ['u-bea', plusDays(18), 'ost-er'],
+    ['u-cy', plusDays(16), 'ost-float'],
+  ]);
+  await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
+  for (let i = 0; i < 2; i++) await button(page, 'Next').click();
+  await expect(cell(plusDays(18)).locator('.chip-outside')).toHaveText(/Bea · ER night/);
+});
+
+test('step 3 flags people whose schedulable days fall below their required shifts, with a way back to People', async ({ page, request }) => {
+  // Block 1 has 14 days with shifts; Bea has outside shifts on two of them.
+  await resetWithOutsideShifts(request, {
+    outsideShifts: [plusDays(20), plusDays(21)].map((date, i) => ({ id: `os-${i}`, userId: 'u-bea', date, outsideShiftTypeId: 'ost-er' })),
+  });
+  const required = () => modal(page).getByRole('spinbutton', { name: 'Required for Bea' });
+  const line = (name: string) => modal(page).locator('.outside-line', { hasText: name });
+  const flag = (name: string) => line(name).locator('.away-flag');
+
+  await openModal(page);
+  await button(page, 'Next').click();
+  await required().fill('13');
+  await button(page, 'Next').click();
+  await expect(line('Bea')).toContainText('2 outside shifts');
+  await expect(flag('Bea')).toHaveText('Only 12 schedulable days for 13 required shifts');
+  await expect(flag('Cy')).toHaveCount(0);
+  // The flag informs: Next stays enabled.
+  await expect(button(page, 'Next')).toBeEnabled();
+
+  await line('Bea').getByRole('button', { name: 'Back to People' }).click();
+  await expect(required()).toHaveValue('13');
+  await required().fill('12');
+  await button(page, 'Next').click();
+  await expect(line('Bea')).toContainText('Required 12');
+  await expect(flag('Bea')).toHaveCount(0);
 });

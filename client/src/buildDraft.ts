@@ -4,9 +4,10 @@
 // with that reason. The server re-validates everything on Run.
 
 import type { Block } from '../../shared/blocks.js';
-import { countFromText, keptMaximum, schedulePersonValues, usualValues } from '../../shared/settlement.js';
+import { schedulableDays } from '../../shared/dayFacts.js';
+import { countFromText, keptMaximum, requiredShifts, schedulePersonValues, usualValues } from '../../shared/settlement.js';
 import { retiredAmong, retiredLeftOut, shiftTypesInUse } from '../../shared/shiftTypeLifecycle.js';
-import { contractorSeats, contractorShiftsOf, scheduleSlots } from '../../shared/slots.js';
+import { contractorSeats, contractorShiftsOf, scheduleSlots, withoutContractorShifts } from '../../shared/slots.js';
 import type {
   AppState, BuildScheduleRequest, PersonValues, RebuildScheduleRequest, Schedule, ShiftType, Slot, User,
 } from '../../shared/types.js';
@@ -68,11 +69,12 @@ export interface BuildDraft {
   contractorShifts: ContractorDraft[];
 }
 
-export type StepId = 'block' | 'people' | 'contractors' | 'confirm';
+export type StepId = 'block' | 'people' | 'outside' | 'contractors' | 'confirm';
 
 export const STEPS: { id: StepId; title: string }[] = [
   { id: 'block', title: 'Block and shift types' },
   { id: 'people', title: 'People' },
+  { id: 'outside', title: 'Outside shifts' },
   { id: 'contractors', title: 'Contractor shifts' },
   { id: 'confirm', title: 'Confirmation' },
 ];
@@ -220,6 +222,39 @@ export const withContractorLabel = (draft: BuildDraft, index: number, label: str
 
 export const includedUserIds = (draft: BuildDraft) =>
   Object.entries(draft.people).filter(([, p]) => p.included).map(([id]) => id);
+
+// One included person's line in the Outside shifts step.
+export interface OutsideShiftLine {
+  user: User;
+  outsideShifts: number; // their outside shifts in the block, whoever recorded them
+  required: string; // Required as typed on the People step (read-only here)
+  owed: number; // the shifts they owe: Required, lowered to their Max
+  // Days in the block with a seat of the included shift types left after
+  // contractor shifts, less away, must-off and outside-shift days.
+  schedulableDays: number;
+  short: boolean; // fewer schedulable days than shifts owed: they can't be given them all
+}
+
+// The Outside shifts step's lines: the included people in roster order.
+export function outsideShiftSummary(draft: BuildDraft, db: AppState, block: DateRange): OutsideShiftLine[] {
+  const seats = withoutContractorShifts(
+    scheduleSlots(db, { ...block, shiftTypeIds: draft.shiftTypeIds }), draft.contractorShifts);
+  const seatDates = new Set(seats.map((s) => s.date));
+  return db.users.filter((u) => draft.people[u.id]?.included).map((user) => {
+    const row = draft.people[user.id];
+    const owed = requiredShifts({ requiredShifts: parseValue(row.required) ?? null, maxShiftsOverride: parseValue(row.max) ?? null });
+    const schedulable = schedulableDays(db, user, block, seatDates);
+    return {
+      user,
+      outsideShifts: (db.outsideShifts ?? []).filter((o) =>
+        o.userId === user.id && block.startDate <= o.date && o.date <= block.endDate).length,
+      required: row.required,
+      owed,
+      schedulableDays: schedulable,
+      short: schedulable < owed,
+    };
+  });
+}
 
 // Why the admin can't move on from `step` yet, or null when they can.
 export function stepProblem(step: StepId, draft: BuildDraft, db: Pick<AppState, 'shiftTypes'>): string | null {

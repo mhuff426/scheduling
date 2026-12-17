@@ -32,7 +32,7 @@ async function toConfirm(page) {
   await expect(page.locator('.user-switch select')).toBeVisible();
   await page.locator('.tab', { hasText: 'Admin' }).click();
   await generateCard(page).getByRole('button', { name: 'Build schedule' }).click();
-  for (let i = 0; i < 3; i++) await buildModal(page).getByRole('button', { name: 'Next', exact: true }).click();
+  for (let i = 0; i < 4; i++) await buildModal(page).getByRole('button', { name: 'Next', exact: true }).click();
 }
 
 // Runs the Build with the agent pass ticked (and any run instructions); the preview opens.

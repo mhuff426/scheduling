@@ -463,6 +463,10 @@ select, input, textarea {
 .rebuild-list li { display: flex; align-items: center; justify-content: space-between; gap: var(--form-gap); flex-wrap: wrap; }
 .agent-runs-notice { list-style: none; padding: 0; margin: 0 0 8px; }
 .seat-cal-head { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; margin-bottom: 8px; }
+/* The build modal's Outside shifts step: each included person's line, and their chips picked out. */
+.outside-lines { list-style: none; margin: 0 0 8px; padding: 0; display: grid; gap: 4px; }
+.seat-cal .chip-outside { font-size: var(--fs-small); }
+.seat-cal .chip-outside.picked { font-weight: 700; }
 .seat-cal .cal-cell { min-height: 0; }
 .seat-cal .cal-cell.out { background: transparent; }
 .seat { display: flex; align-items: center; justify-content: space-between; gap: 4px; font-size: var(--fs-chip); }
