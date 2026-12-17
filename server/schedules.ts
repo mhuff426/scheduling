@@ -23,7 +23,7 @@ import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/re
 import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorDraft.js';
 import { agentRunFor, RUN_PENDING } from './agentRuns.js';
 import { dropScheduleLogs } from './agentRunLog.js';
-import { outsideShiftClash, outsideShiftProblem } from './outsideShifts.js';
+import { HELD, outsideShiftClash, outsideShiftProblem } from './outsideShifts.js';
 import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, OutsideShift, PersonValues, RebuildScheduleRequest,
   Schedule, SeatHolder,
@@ -286,8 +286,8 @@ function checkHeld(db: Db, today: string, replaces: string | undefined, held: Ou
   for (let i = 0; i < held.length; i++) {
     const person = db.users.find((u) => u.id === held[i].userId);
     if (!person) return refuse('invalid', 'A person with a held outside shift no longer exists.');
-    const problem = outsideShiftProblem(db, today, person, held[i], { whose: `${person.name}'s`, also: held.slice(0, i), except: replaces });
-    if (problem) return problem as Refused;
+    const problem = outsideShiftProblem(db, today, person, held[i], { whose: `${person.name}'s`, also: held.slice(0, i), rebuilding: replaces });
+    if (problem && problem !== HELD) return problem;
   }
   return null;
 }

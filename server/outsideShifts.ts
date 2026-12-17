@@ -3,7 +3,7 @@
 // others' time off (today, an admin) manages anyone's. No notification is sent
 // either way: the person already knows where they work.
 import { newId } from './db.js';
-import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
+import { ok, refuse, requireCan, type CommandContext, type Outcome, type Refused } from './outcome.js';
 import { isDate } from '../shared/blocks.js';
 import { hasRequiredRole } from '../shared/roles.js';
 import { clashes } from './eligibility.js';
@@ -75,15 +75,20 @@ export function outsideShiftClash(
     : null;
 }
 
+// outsideShiftProblem's answer when the only problem is a clash with the
+// schedule being rebuilt: a held outside shift (GLOSSARY.md).
+export const HELD = 'held';
+
 // Why `person` can't have an outside shift of type `outsideShiftTypeId` on
 // `date` (as of `today`), or null. `also` are outside shifts not saved yet
-// (held in a rebuild) that count as recorded; `except` is the schedule a
-// rebuild replaces, whose shifts don't count as held. `whose` words the
+// (held in a rebuild) that count as recorded; `rebuilding` is the schedule a
+// rebuild replaces, whose shifts don't count as held: when a clash with it is
+// the only problem, the answer is HELD rather than null. `whose` words the
 // clash reason ("your" or "Ann's").
 export function outsideShiftProblem(
   db: Db, today: string, person: User, input: { date?: unknown; outsideShiftTypeId?: unknown },
-  opts: { whose: string; also?: OutsideShift[]; except?: string },
-): Outcome<never> | null {
+  opts: { whose: string; also?: OutsideShift[]; rebuilding?: string },
+): Refused | typeof HELD | null {
   const { date } = input;
   if (!isDate(date)) return refuse('invalid', 'Invalid date.');
   if (date < today) return refuse('invalid', "Outside shifts can't be recorded on past dates.");
@@ -98,12 +103,14 @@ export function outsideShiftProblem(
   if (db.timeOff.some((t) => t.userId === person.id && t.date === date))
     return refuse('conflict', 'There is a day-off request on that day. Remove the request first.');
   // No saved schedule may ever clash with an outside shift.
-  const schedules = db.schedules.filter((s) => s.id !== opts.except);
-  const held = savedShiftClashing({ schedules, shiftTypes: db.shiftTypes }, person.id, occurrenceOf(date, type));
-  if (held)
+  const outside = occurrenceOf(date, type);
+  const others = db.schedules.filter((s) => s.id !== opts.rebuilding);
+  const clashingShift = savedShiftClashing({ schedules: others, shiftTypes: db.shiftTypes }, person.id, outside);
+  if (clashingShift)
     return refuse('conflict',
-      `That clashes with ${opts.whose} ${held.shiftType.name} shift on ${held.date}: an outside shift needs the day to itself and 8 hours of rest either side.`);
-  return null;
+      `That clashes with ${opts.whose} ${clashingShift.shiftType.name} shift on ${clashingShift.date}: an outside shift needs the day to itself and 8 hours of rest either side.`);
+  const rebuilt = db.schedules.filter((s) => s.id === opts.rebuilding);
+  return savedShiftClashing({ schedules: rebuilt, shiftTypes: db.shiftTypes }, person.id, outside) ? HELD : null;
 }
 
 // Records an outside shift for the actor, or (with manage others' time off)
@@ -131,14 +138,13 @@ export function recordOutsideShift(
     if (!db.schedules.some((s) => s.id === input.rebuildingScheduleId)) return refuse('not_found', 'Schedule not found.');
     rebuilding = input.rebuildingScheduleId as string;
   }
-  const problem = outsideShiftProblem(db, today, person, input, { whose, except: rebuilding });
-  if (problem) return problem;
+  const problem = outsideShiftProblem(db, today, person, input, { whose, rebuilding });
+  if (problem && problem !== HELD) return problem;
   const entry: OutsideShift = {
     id: newId('os'), userId: person.id, date: input.date as string, outsideShiftTypeId: input.outsideShiftTypeId as string, version: 1,
   };
   // Clashes only with the schedule being rebuilt: held, not saved.
-  if (rebuilding && outsideShiftProblem(db, today, person, input, { whose }))
-    return ok({ ...entry, held: true as const });
+  if (problem === HELD) return ok({ ...entry, held: true as const });
   list(db).push(entry);
   return ok(entry);
 }
