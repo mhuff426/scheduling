@@ -21,11 +21,10 @@ import type {
   Assignment, ContractorShift, Db, OvernightSeats, OvernightShare, PersonValues, PreferenceStats, Schedule, ScheduleDraft, ShiftType, Slot, TimeOff,
   User,
 } from '../shared/types.js';
-import {
-  checkEligibility, GENERATOR_POLICY, indexedHeldShifts, isAway, isOvernight, isSchedulableDay, outsideShiftFactsOf, schedulableDays,
-  unaffordableMustOffDays,
-} from './eligibility.js';
-import type { DayFacts, HeldShifts } from './eligibility.js';
+import { checkEligibility, GENERATOR_POLICY, indexedHeldShifts, isOvernight } from './eligibility.js';
+import { isAway, isSchedulableDay, outsideShiftFactsOf, schedulableDays, unaffordableMustOffDays } from '../shared/dayFacts.js';
+import type { HeldShifts } from './eligibility.js';
+import type { DayFacts } from '../shared/dayFacts.js';
 import { OVERNIGHT_TOLERANCE, overnightShare, overnightTargets } from './overnightTargets.js';
 
 // --- preference anti-gaming constants ---

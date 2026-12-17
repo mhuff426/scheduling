@@ -5,7 +5,9 @@
 // names, away-time labels or away memos are read into these figures.
 import { generatorFigures, heavyAskers, runBounds } from './scheduler.js';
 import { draftData, type DraftContext } from './draftMoves.js';
-import { hasRequiredRole, isAway, isOvernight, outsideShiftFactsOf } from './eligibility.js';
+import { isOvernight } from './eligibility.js';
+import { hasRequiredRole } from '../shared/roles.js';
+import { isAway, outsideShiftFactsOf } from '../shared/dayFacts.js';
 import { isCountingShiftType, shiftMaximum } from '../shared/settlement.js';
 import { contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import { addDaysLocal } from '../shared/blocks.js';

@@ -95,17 +95,6 @@ export function parseConfirmedWarnings(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.filter((m): m is string => typeof m === 'string') : [];
 }
 
-// True if the user holds a role allowed to fill this shift type (shared with
-// the browser, which offers outside shift types by the same rule).
-export { hasRequiredRole };
-
-// Day facts and schedulable days live in shared/dayFacts.ts (the browser's
-// build confirmation counts schedulable days too); re-exported for callers.
-export {
-  dbDayFacts, isAway, isBeforeStart, isSchedulableDay, outsideShiftFacts, outsideShiftFactsOf, schedulableDays,
-  unaffordableMustOffDays, type DayFacts, type FactsSchedule, type Occurrence, type OutsideShiftFacts,
-} from '../shared/dayFacts.js';
-
 const REST_MINUTES = 8 * 60;
 
 // A shift is "overnight" when it crosses midnight into sleeping hours. A shift

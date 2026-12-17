@@ -9,7 +9,7 @@
 // Admins see every collection whole. Which tabs employees may read at all,
 // and what each tab sends besides its collections, lives in TAB_RULES.
 import type { AppState, Db, Schedule, Trade, User } from '../shared/types.js';
-import { hasRequiredRole } from './eligibility.js';
+import { hasRequiredRole } from '../shared/roles.js';
 import type { CollectionKey } from './mysql.js';
 import { preferenceStandings } from './scheduler.js';
 import { DEFAULT_DATA } from './db.js';

@@ -6,7 +6,8 @@ import { runCommand, type Mutate } from './outcome.js';
 import { normalizeDb } from './db.js';
 import { buildSchedule } from './schedules.js';
 import { PALETTE } from '../shared/palette.js';
-import { hasRequiredRole, isOvernight, shiftBounds } from './eligibility.js';
+import { isOvernight, shiftBounds } from './eligibility.js';
+import { hasRequiredRole } from '../shared/roles.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import type { Db, User } from '../shared/types.js';
 

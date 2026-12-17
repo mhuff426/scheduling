@@ -1,10 +1,11 @@
 // Smoke test: tsx server/eligibility.test.ts
 import assert from 'assert';
 import {
-  checkEligibility, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY,
-  scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings, outsideShiftFacts,
+  checkEligibility, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY, scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings,
 } from './eligibility.js';
-import type { DayFacts, EligibilityPolicy, HeldShifts } from './eligibility.js';
+import { outsideShiftFacts } from '../shared/dayFacts.js';
+import type { EligibilityPolicy, HeldShifts } from './eligibility.js';
+import type { DayFacts } from '../shared/dayFacts.js';
 import type { Assignment, Db, Schedule, ShiftType, User, VacationCharge } from '../shared/types.js';
 
 const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };

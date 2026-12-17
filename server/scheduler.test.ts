@@ -9,9 +9,9 @@ import {
   heavyAskers, HEAVY_ASKER_STDDEV, summarizeSchedule,
   rosterFigures,
 } from './scheduler.js';
-import {
-  isOvernight, restOk, withinConsecutiveNightLimit, isAway, isBeforeStart, hasRequiredRole,
-} from './eligibility.js';
+import { isOvernight, restOk, withinConsecutiveNightLimit } from './eligibility.js';
+import { hasRequiredRole } from '../shared/roles.js';
+import { isAway, isBeforeStart } from '../shared/dayFacts.js';
 import { settleSchedule, yearBalance } from '../shared/settlement.js';
 import type { Assignment, Db, ScheduleDraft, ShiftType, TimeOff, User, VacationCharge } from '../shared/types.js';
 
