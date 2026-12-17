@@ -6,10 +6,9 @@ import { ok, refuse, requireCan, type CommandContext, type Outcome } from './out
 import { staleRefusal, bumpVersion } from './staleness.js';
 import { deleteLock, isInUse, retireLock, standbyLock } from '../shared/shiftTypeLifecycle.js';
 import { PALETTE, pickColor } from '../shared/palette.js';
+import { isTime } from '../shared/blocks.js';
 import { firstOutsideShiftClash } from './outsideShifts.js';
 import type { Db, ShiftType } from '../shared/types.js';
-
-const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 
 const NOT_FOUND = 'Shift type not found.';
 

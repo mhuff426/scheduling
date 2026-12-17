@@ -6,9 +6,8 @@ import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { staleRefusal, bumpVersion } from './staleness.js';
 import { outsideShiftTypeDeleteLock, outsideShiftTypeTimesLock } from '../shared/outsideShifts.js';
+import { isTime } from '../shared/blocks.js';
 import type { Db, OutsideShiftType } from '../shared/types.js';
-
-const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
 
 const NOT_FOUND = 'Outside shift type not found.';
 
