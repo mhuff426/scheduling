@@ -110,7 +110,7 @@ A person is eligible for a shift when taking it breaks no hard rule and nothing 
 _Avoid_: Available, can take
 
 **Hard rule**:
-A rule no assignment may break: the person has a role the shift allows, has started, isn't on away time, works no other shift that day and gets 8 hours of rest around it.
+A rule no assignment may break: the person has a role the shift allows, has started, isn't on away time, works no other shift that day (an outside shift included) and gets 8 hours of rest around it (outside shifts included).
 _Avoid_: Safety rule
 
 **Blocking reason**:
@@ -121,7 +121,7 @@ A must-off day, limit or overdrawn year the caller's policy lets the person past
 _Avoid_: Soft block
 
 **Consecutive-night limit**:
-The most overnight shifts in a row the generator will assign a person. An admin may go past it after an eligibility warning; a person may go past it by trading.
+The most overnight shifts in a row the generator will assign a person, counting outside shifts that cross midnight. An admin may go past it after an eligibility warning; a person may go past it by trading.
 _Avoid_: Night cap
 
 **Shift maximum**:
@@ -133,11 +133,21 @@ A must-off day in a vacation year where the person's must-off days in the schedu
 _Avoid_: Soft off, downgraded must-off
 
 **Schedulable day**:
-A day in a schedule, with at least one shift, where the person has started, isn't on away time and has no must-off day other than an unaffordable one.
+A day in a schedule, with at least one shift, where the person has started, isn't on away time, has no outside shift and has no must-off day other than an unaffordable one.
 
 **Withdrawn must-off request**:
 A must-off request that was taken back. It is removed outright, so the day is no longer protected and no record of the request is kept. The person who made the request can withdraw it, and so can anyone who may manage others' time off (today, an admin).
 _Avoid_: Deleted vacation request
+
+## Outside shifts
+
+**Outside shift**:
+A shift a person works somewhere other than these schedules, such as another unit or the ER, recorded so nothing here is ever scheduled over it. It is a hard rule for everyone, and counts toward the consecutive-night limit and recovery days, but never toward required shifts, the shift maximum, overnight shares or holidays worked, and never causes a vacation charge. Only the person and admins see it.
+_Avoid_: External shift, outside cover, other-unit shift
+
+**Outside shift type**:
+A kind of outside shift an admin defines, with its times and roles, that people pick from when they record an outside shift. It is not a shift type: no schedule is made of it.
+_Avoid_: External shift type
 
 ## Preferences
 
@@ -177,7 +187,7 @@ _Avoid_: Rejected note
 Consecutive days one person works the same shift type, kept between the shift type's shortest and longest run.
 
 **Recovery days**:
-Days off a person ideally gets after a stretch of worked days: 1 after 2–4 days, 2 after 5 or more. Coverage wins over them.
+Days off a person ideally gets after a stretch of worked days, outside shifts included: 1 after 2–4 days, 2 after 5 or more. Coverage wins over them.
 
 **Workable holiday**:
 A holiday that still has shifts. They are shared fairly across the calendar year against how many holidays each person must work.
