@@ -88,7 +88,7 @@ const BLANK_SHIFT = {
   color: undefined as string | undefined,
 };
 
-const STANDBY_HELP = "Standby shifts don't count toward required shifts, and need no rest around them, except that no shift may start during one.";
+const STANDBY_HELP = "Standby shifts don't count toward required shifts, are filled last, and need no rest around them, except that no shift may start during one.";
 // Why a scheduled shift type offers Retire where Delete would be (ADR 0009).
 const RETIRE_WHY = "It's in saved schedules, so it can't be deleted. Retiring leaves it out of new schedules and keeps past ones as they are.";
 
