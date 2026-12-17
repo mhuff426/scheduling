@@ -131,6 +131,40 @@ const seeded = (): Db => {
     { reason: 'not_found', message: 'Outside shift type not found.' }, 'gone once deleted');
 }
 
+// ---- in-use locks: times and delete, while any future outside shift uses the type ----
+{
+  // A future outside shift (today counts) locks the times; name and roles stay editable.
+  for (const date of [TODAY, '2050-02-01']) {
+    const db = seeded();
+    db.outsideShifts = [{ id: 'os1', userId: 'emp', date, outsideShiftTypeId: 'ost-er', version: 1 }];
+    assert.deepEqual(refusal(editOutsideShiftType(db, as(db, 'admin'), { ...erNight, id: 'ost-er', startTime: '20:00' })),
+      { reason: 'conflict', message: 'ER night has outside shifts recorded from today on, so its times can\'t change. Make a new outside shift type for the new times.' });
+    assert.deepEqual(refusal(editOutsideShiftType(db, as(db, 'admin'), { ...erNight, id: 'ost-er', endTime: '08:00' })),
+      { reason: 'conflict', message: 'ER night has outside shifts recorded from today on, so its times can\'t change. Make a new outside shift type for the new times.' });
+    const renamed = value(editOutsideShiftType(db, as(db, 'admin'), { ...erNight, id: 'ost-er', name: 'ER nights', allowedRoles: [] }));
+    assert.deepEqual([renamed.name, renamed.startTime, renamed.endTime, renamed.allowedRoles], ['ER nights', '19:00', '07:00', []]);
+    assert.deepEqual(refusal(deleteOutsideShiftType(db, as(db, 'admin'), { id: 'ost-er' })),
+      { reason: 'conflict', message: 'ER nights has outside shifts recorded from today on, so it can\'t be deleted.' });
+    assert.equal(db.outsideShiftTypes!.length, 1);
+    assert.equal(db.outsideShifts.length, 1);
+  }
+}
+{
+  // Only past outside shifts: times change freely, and delete takes those records with it
+  // (leaving other types' outside shifts alone).
+  const db = seeded();
+  db.outsideShiftTypes!.push({ id: 'ost-float', name: 'Float', startTime: '07:00', endTime: '15:00', allowedRoles: [], version: 1 });
+  db.outsideShifts = [
+    { id: 'os1', userId: 'emp', date: '2049-12-31', outsideShiftTypeId: 'ost-er', version: 1 },
+    { id: 'os2', userId: 'emp', date: '2049-12-30', outsideShiftTypeId: 'ost-float', version: 1 },
+    { id: 'os3', userId: 'emp', date: '2050-02-01', outsideShiftTypeId: 'ost-float', version: 1 },
+  ];
+  assert.equal(value(editOutsideShiftType(db, as(db, 'admin'), { ...erNight, id: 'ost-er', startTime: '20:00' })).startTime, '20:00');
+  value(deleteOutsideShiftType(db, as(db, 'admin'), { id: 'ost-er' }));
+  assert.deepEqual(db.outsideShiftTypes!.map((o) => o.id), ['ost-float']);
+  assert.deepEqual(db.outsideShifts.map((o) => o.id), ['os2', 'os3']);
+}
+
 // ---- overnight: an end at or before the start rolls to the next day ----
 {
   const db = mkDb();

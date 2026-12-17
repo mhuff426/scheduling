@@ -18,10 +18,11 @@ import { can, capabilitiesOf, type Capability } from './capabilities.js';
 export const TAB_KEYS = {
   schedule: ['schedules', 'shiftTypes', 'holidays', 'trades', 'settings'],
   // outsideShiftTypes: what a person may pick when recording an outside shift.
-  preferences: ['timeOff', 'awayTime', 'holidays', 'settings', 'schedules', 'outsideShiftTypes'],
+  preferences: ['timeOff', 'awayTime', 'holidays', 'settings', 'schedules', 'outsideShiftTypes', 'outsideShifts'],
   trades: ['schedules', 'trades', 'shiftTypes'],
   // trades: Rebuild lists what it would discard, a schedule's trades among it.
-  admin: ['roles', 'shiftTypes', 'settings', 'timeOff', 'schedules', 'awayTime', 'holidays', 'trades', 'outsideShiftTypes'],
+  // outsideShifts: the outside shift types' in-use locks read them.
+  admin: ['roles', 'shiftTypes', 'settings', 'timeOff', 'schedules', 'awayTime', 'holidays', 'trades', 'outsideShiftTypes', 'outsideShifts'],
 } satisfies Record<string, CollectionKey[]>;
 
 export type TabName = keyof typeof TAB_KEYS;
@@ -139,8 +140,13 @@ const EMPLOYEE_VIEWS: { [K in CollectionKey]: CollectionView<K> } = {
   agentRuns: () => [],
   // Run logs are for schedule builders only (GET /api/agent-run-logs, #128).
   agentRunLogs: () => [],
-  // Outside shift types the viewer's roles allow: the ones they may record.
-  outsideShiftTypes: (rows, { viewer }) => (rows ?? []).filter((o) => hasRequiredRole(viewer, o)),
+  // Outside shift types the viewer's roles allow (the ones they may record),
+  // plus those of their own outside shifts, kept after losing a role.
+  outsideShiftTypes: (rows, { viewer, db }) => (rows ?? []).filter((o) => hasRequiredRole(viewer, o)
+    || (db.outsideShifts ?? []).some((s) => s.userId === viewer.id && s.outsideShiftTypeId === o.id)),
+  // Outside shifts are private to the person and admins (ADR 0002): where
+  // someone else works is never sent to a coworker.
+  outsideShifts: (rows, { viewer }) => (rows ?? []).filter((o) => o.userId === viewer.id),
 };
 
 // Admins see every collection whole: the "see everyone's records" capability.
@@ -156,7 +162,7 @@ function viewOf<K extends CollectionKey>(key: K, ctx: ViewContext): Db[K] {
 function emptyState(): AppState {
   return {
     users: [], roles: [], shiftTypes: [], timeOff: [], schedules: [],
-    trades: [], notifications: [], awayTime: [], holidays: [], outsideShiftTypes: [],
+    trades: [], notifications: [], awayTime: [], holidays: [], outsideShiftTypes: [], outsideShifts: [],
     settings: structuredClone(DEFAULT_DATA.settings),
     meta: { rotationCursor: 0 },
   };

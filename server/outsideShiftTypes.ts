@@ -5,6 +5,7 @@
 import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { staleRefusal, bumpVersion } from './staleness.js';
+import { outsideShiftTypeDeleteLock, outsideShiftTypeTimesLock } from '../shared/outsideShifts.js';
 import type { Db, OutsideShiftType } from '../shared/types.js';
 
 const isTime = (s: unknown) => typeof s === 'string' && /^\d{2}:\d{2}$/.test(s);
@@ -42,9 +43,10 @@ export function createOutsideShiftType(db: Db, { actor }: CommandContext, input:
   return ok(ost);
 }
 
-// Name, times and roles all change in place, so the type keeps its id.
+// Name, times and roles all change in place, so the type keeps its id. The
+// times are locked while any outside shift from today on uses the type.
 export function editOutsideShiftType(
-  db: Db, { actor }: CommandContext, input: { id: string; expectedVersion?: unknown; [field: string]: unknown }
+  db: Db, { actor, today }: CommandContext, input: { id: string; expectedVersion?: unknown; [field: string]: unknown }
 ): Outcome<OutsideShiftType> {
   const no = requireCan(actor, 'configureScheduling');
   if (no) return no;
@@ -54,17 +56,25 @@ export function editOutsideShiftType(
   if (stale) return stale;
   const { error, fields } = parseOutsideShiftType(input);
   if (error) return refuse('invalid', error);
+  if (fields!.startTime !== ost.startTime || fields!.endTime !== ost.endTime) {
+    const locked = outsideShiftTypeTimesLock(db, ost, today);
+    if (locked) return refuse('conflict', locked);
+  }
   Object.assign(ost, fields!);
   bumpVersion(ost);
   return ok(ost);
 }
 
-export function deleteOutsideShiftType(db: Db, { actor }: CommandContext, { id }: { id: string }): Outcome<{ ok: true }> {
+export function deleteOutsideShiftType(db: Db, { actor, today }: CommandContext, { id }: { id: string }): Outcome<{ ok: true }> {
   const no = requireCan(actor, 'configureScheduling');
   if (no) return no;
   const types = list(db);
   const ost = types.find((o) => o.id === id);
   if (!ost) return refuse('not_found', NOT_FOUND);
+  const locked = outsideShiftTypeDeleteLock(db, ost, today);
+  if (locked) return refuse('conflict', locked);
   types.splice(types.indexOf(ost), 1);
+  // Its past outside shifts go with it (no cross-collection foreign keys).
+  if (db.outsideShifts) db.outsideShifts = db.outsideShifts.filter((o) => o.outsideShiftTypeId !== id);
   return ok({ ok: true as const });
 }

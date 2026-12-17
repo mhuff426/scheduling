@@ -9,6 +9,7 @@ We chose the narrowest view each screen can work with, not a "signed-in users se
 | User record | all fields | all fields | id, name, colour | nothing |
 | Must-off days | all | their own | only which days are full | nothing |
 | Away time | all, with memo | their own, without memo | nothing | nothing |
+| Outside shifts | all | their own | nothing | nothing |
 | Schedule assignments and unfilled slots | all | all | all | nothing |
 | Vacation charges and extra-day elections | all | their own | nothing | nothing |
 | Schedule warnings, counts, preference stats, overnight shares | all | nothing | nothing | nothing |

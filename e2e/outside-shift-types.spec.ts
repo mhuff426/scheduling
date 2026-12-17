@@ -120,3 +120,35 @@ test('the build modal never offers an outside shift type among its shift types',
   await expect(modal.getByRole('checkbox', { name: 'Evening · 4pm–10pm' })).toBeVisible();
   await expect(modal.getByText('ER night')).toHaveCount(0);
 });
+
+test("a future outside shift locks its type's times and delete; only past ones don't", async ({ page, request }) => {
+  const made = await request.post('/api/outside-shift-types', { data: { name: 'ER night', startTime: '19:00', endTime: '07:00' } });
+  expect(made.ok(), await made.text()).toBeTruthy();
+  const { id } = await made.json();
+  const recorded = await request.post('/api/outside-shifts', { data: { userId: 'u-bea', date: TODAY, outsideShiftTypeId: id } });
+  expect(recorded.ok(), await recorded.text()).toBeTruthy();
+
+  await gotoAdmin(page);
+  const card = outsideCard(page);
+  const row = card.locator('tbody tr', { hasText: 'ER night' });
+  const lockReason = "ER night has outside shifts recorded from today on, so its times can't change. Make a new outside shift type for the new times.";
+
+  // Delete is disabled, saying why.
+  const del = row.getByTitle("ER night has outside shifts recorded from today on, so it can't be deleted.");
+  await expect(del).toBeDisabled();
+
+  // Editing: the times are disabled with the reason; the name still changes.
+  await row.getByRole('button', { name: 'Edit' }).click();
+  await expect(card.locator('label', { hasText: 'Start' }).locator('input')).toBeDisabled();
+  await expect(card.locator('label', { hasText: 'End' }).locator('input')).toBeDisabled();
+  await expect(card).toContainText(lockReason);
+  await card.locator('label', { hasText: 'Name' }).locator('input').fill('ER nights');
+  await card.getByRole('button', { name: 'Save changes' }).click();
+  await expect(page.locator('.banner.error')).toHaveCount(0);
+  await expect(card.locator('tbody tr', { hasText: 'ER nights' })).toBeVisible();
+
+  // The server refuses the same, whatever the page shows.
+  const retimed = await request.put(`/api/outside-shift-types/${id}`, { data: { name: 'ER nights', startTime: '20:00', endTime: '07:00' } });
+  expect(retimed.status()).toBe(409);
+  expect((await retimed.json()).error).toBe(lockReason.replace('ER night', 'ER nights'));
+});

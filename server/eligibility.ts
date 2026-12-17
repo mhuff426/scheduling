@@ -3,6 +3,7 @@
 // Terms follow GLOSSARY.md, "Eligibility".
 
 import { addDaysLocal } from '../shared/blocks.js';
+import { hasRequiredRole } from '../shared/roles.js';
 import {
   isCountingShiftType, personOnSchedule, settleSchedule, shiftMaximum, vacationYearOf, vacationYearsOf, yearBalance,
   type Settlement,
@@ -97,13 +98,9 @@ export function parseConfirmedWarnings(raw: unknown): string[] {
   return Array.isArray(raw) ? raw.filter((m): m is string => typeof m === 'string') : [];
 }
 
-// True if the user holds a role allowed to fill this shift type. A shift with
-// no allowedRoles (empty/absent) is open to everyone.
-export function hasRequiredRole(user: User, st: { allowedRoles?: string[] }): boolean {
-  if (!st.allowedRoles || st.allowedRoles.length === 0) return true;
-  const roles = user.roles || [];
-  return st.allowedRoles.some((r) => roles.includes(r));
-}
+// True if the user holds a role allowed to fill this shift type (shared with
+// the browser, which offers outside shift types by the same rule).
+export { hasRequiredRole };
 
 // True if the user has a start date and `date` is before it (not yet onboarded).
 export function isBeforeStart(user: User, date: string): boolean {
@@ -136,15 +133,34 @@ export function shiftBounds(date: string, st: Timed): number[] {
   return [start, end];
 }
 
+// One occurrence of something timed: a shift type's or an outside shift
+// type's times on a date.
+export type Occurrence = Timed & { date: string };
+
+// True when two occurrences leave less than REST_MINUTES between them, in
+// either order (overlapping ones leave none).
+export function tooLittleRest(a: Occurrence, b: Occurrence): boolean {
+  const [s, e] = shiftBounds(a.date, a);
+  const [s2, e2] = shiftBounds(b.date, b);
+  return !(s >= e2 + REST_MINUTES || e + REST_MINUTES <= s2);
+}
+
+// The outside-shift rule (GLOSSARY.md "Outside shift"): one of our shifts and
+// an outside shift of the same person clash when they fall on the same date,
+// or leave less than 8 hours of rest either side. The one test every path
+// shares: recording an outside shift, eligibility, and saving a schedule.
+export function clashes(a: Occurrence, b: Occurrence): boolean {
+  return a.date === b.date || tooLittleRest(a, b);
+}
+
 // True when a new occurrence of `st` on `date` leaves at least REST_MINUTES
 // on both sides of every shift the user already holds.
 export function restOk(heldAssignments: Iterable<Assignment>, shiftById: Record<string, ShiftType>, date: string, st: ShiftType): boolean {
-  const [s, e] = shiftBounds(date, st);
   for (const a of heldAssignments) {
     const held = shiftById[a.shiftTypeId];
     if (!held) continue;
-    const [s2, e2] = shiftBounds(a.date, held);
-    if (!(s >= e2 + REST_MINUTES || e + REST_MINUTES <= s2)) return false;
+    if (tooLittleRest({ date, startTime: st.startTime, endTime: st.endTime }, { date: a.date, startTime: held.startTime, endTime: held.endTime }))
+      return false;
   }
   return true;
 }

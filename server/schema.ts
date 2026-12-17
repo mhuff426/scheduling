@@ -119,6 +119,19 @@ export const SCHEMA_STATEMENTS: string[] = [
     PRIMARY KEY (\`outside_shift_type_id\`, \`role_id\`),
     FOREIGN KEY (\`outside_shift_type_id\`) REFERENCES \`outside_shift_types\`(\`id\`) ON DELETE CASCADE
   ) ${TABLE_SUFFIX}`,
+  // Outside shifts (GLOSSARY.md): at most one per person per date. No
+  // cross-collection foreign keys: deleting an outside shift type removes its
+  // past outside shifts in the command.
+  `CREATE TABLE IF NOT EXISTS \`outside_shifts\` (
+    \`id\` VARCHAR(64) NOT NULL PRIMARY KEY,
+    \`user_id\` VARCHAR(64) NOT NULL,
+    \`date\` CHAR(10) NOT NULL,
+    \`outside_shift_type_id\` VARCHAR(64) NOT NULL,
+    \`version\` INT NOT NULL DEFAULT 1,
+    \`position\` INT NOT NULL,
+    INDEX \`idx_outside_shifts_type\` (\`outside_shift_type_id\`),
+    UNIQUE KEY \`uq_outside_shifts_user_date\` (\`user_id\`, \`date\`)
+  ) ${TABLE_SUFFIX}`,
   `CREATE TABLE IF NOT EXISTS \`settings\` (
     \`id\` TINYINT NOT NULL PRIMARY KEY CHECK (\`id\` = 1),
     \`max_vacation_per_day\` INT NOT NULL,
@@ -703,7 +716,7 @@ async function ensureIndex(pool: Pool, table: string, index: string, ddl: string
 
 // Tables whose rows carry a version (schedules since #86). Adding the column
 // to an existing table gives every row the initial version, 1.
-const VERSIONED_TABLES = ['users', 'roles', 'shift_types', 'outside_shift_types', 'settings', 'away_time', 'holidays', 'schedules'];
+const VERSIONED_TABLES = ['users', 'roles', 'shift_types', 'outside_shift_types', 'outside_shifts', 'settings', 'away_time', 'holidays', 'schedules'];
 
 // A schedule's version from its row: a row from before the column (or with
 // its default) is at the initial version, 1. Pure, so it's testable without

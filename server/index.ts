@@ -22,6 +22,7 @@ import { appSecret } from './config.js';
 import { updateSettings } from './cadence.js';
 import { createShiftType, editShiftType, deleteShiftType, retireShiftType } from './shiftTypes.js';
 import { createOutsideShiftType, editOutsideShiftType, deleteOutsideShiftType } from './outsideShiftTypes.js';
+import { recordOutsideShift, removeOutsideShift } from './outsideShifts.js';
 import { createHoliday, editHoliday, deleteHoliday } from './holidays.js';
 import { createAwayTime, editAwayTime, deleteAwayTime } from './awayTime.js';
 import { buildIcs } from './ics.js';
@@ -469,6 +470,13 @@ app.post('/api/timeoff', handle((req, res) =>
 
 app.delete('/api/timeoff/:id', handle((req, res) =>
   sendCommand(req, res, (db, ctx) => withdrawMustOff(db, ctx, { id: req.params.id }))));
+
+// ---- outside shifts (./outsideShifts.ts): own, or anyone's for an admin; no notification ----
+app.post('/api/outside-shifts', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => recordOutsideShift(db, ctx, req.body ?? {}))));
+
+app.delete('/api/outside-shifts/:id', handle((req, res) =>
+  sendCommand(req, res, (db, ctx) => removeOutsideShift(db, ctx, { id: req.params.id }))));
 
 // ---- away time (./awayTime.ts; admin-managed, never counts against vacation) ----
 app.post('/api/awaytime', handle((req, res) =>

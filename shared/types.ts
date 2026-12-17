@@ -106,6 +106,17 @@ export interface OutsideShiftType {
   version?: number;
 }
 
+// An outside shift (GLOSSARY.md): a shift the person works somewhere other
+// than these schedules, on one date, at its outside shift type's times. At
+// most one per person per date. Private to the person and admins (ADR 0002).
+export interface OutsideShift {
+  id: string;
+  userId: string;
+  date: string; // "YYYY-MM-DD"
+  outsideShiftTypeId: string;
+  version?: number;
+}
+
 export interface TimeOff {
   id: string;
   userId: string;
@@ -356,6 +367,8 @@ export interface Db {
   // Outside shift types (ADR 0010), kept apart from shift types. Absent only
   // on data predating them: loading fills it in.
   outsideShiftTypes?: OutsideShiftType[];
+  // Outside shifts (GLOSSARY.md), the same way: absent only on older data.
+  outsideShifts?: OutsideShift[];
   // Agent passes running or waiting for an admin's choice, at most one per
   // schedule block (#123). Never sent to employees. Absent only on data
   // predating the field: loading fills it in.

@@ -10,6 +10,7 @@ import { safeBg } from '../contrast';
 import { PALETTE } from '../../../shared/palette.js';
 import { yearBalance } from '../../../shared/settlement.js';
 import { isShiftTypeScheduled, shiftTypesInUse, standbyLock } from '../../../shared/shiftTypeLifecycle.js';
+import { outsideShiftTypeDeleteLock, outsideShiftTypeTimesLock } from '../../../shared/outsideShifts.js';
 import { blockHasStarted } from '../../../shared/rebuild.js';
 import { versionOf, settingsVersion } from '../versions';
 import {
@@ -265,6 +266,7 @@ const BLANK_OUTSIDE = { name: '', startTime: '19:00', endTime: '07:00', allowedR
 function OutsideShiftTypes({ db, act }: Props) {
   const [form, setForm] = useState(BLANK_OUTSIDE);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const today = todayYmd();
   const set = (k: 'name' | 'startTime' | 'endTime') => (e: any) => setForm({ ...form, [k]: e.target.value });
   const roleName = (id: string) => db.roles.find((r) => r.id === id)?.name || id;
   const types = db.outsideShiftTypes ?? [];
@@ -277,6 +279,9 @@ function OutsideShiftTypes({ db, act }: Props) {
   // The type being edited was deleted (here or by another admin): its stale form closes.
   const editingListed = !editingId || types.some((o) => o.id === editingId);
   useEffect(() => { if (!editingListed) cancelEdit(); }, [editingListed]);
+  // Times can't change while an outside shift from today on uses the type.
+  const editing = editingId ? types.find((o) => o.id === editingId) : undefined;
+  const timesLocked = editing ? outsideShiftTypeTimesLock(db, editing, today) : null;
 
   const submit = async (e: any) => {
     e.preventDefault();
@@ -313,7 +318,8 @@ function OutsideShiftTypes({ db, act }: Props) {
                   <button className="btn ghost sm" onClick={() => startEdit(o)}>Edit</button>
                   <button
                     className="btn danger ghost sm"
-                    title="Delete outside shift type"
+                    title={outsideShiftTypeDeleteLock(db, o, today) ?? 'Delete outside shift type'}
+                    disabled={!!outsideShiftTypeDeleteLock(db, o, today)}
                     onClick={() => {
                       if (confirm(`Delete the "${o.name}" outside shift type?`)) act(() => api.deleteOutsideShiftType(o.id));
                     }}
@@ -328,10 +334,11 @@ function OutsideShiftTypes({ db, act }: Props) {
       {editingId && (
         <p className="muted small editing-note">✏️ Editing an existing outside shift type.</p>
       )}
+      {timesLocked && <p className="muted small">{timesLocked}</p>}
       <form onSubmit={submit} className="form-grid" aria-label="Outside shift type">
         <label>Name<input required value={form.name} onChange={set('name')} placeholder="ER night" /></label>
-        <label>Start<input type="time" required value={form.startTime} onChange={set('startTime')} /></label>
-        <label>End<input type="time" required value={form.endTime} onChange={set('endTime')} /></label>
+        <label>Start<input type="time" required disabled={!!timesLocked} value={form.startTime} onChange={set('startTime')} /></label>
+        <label>End<input type="time" required disabled={!!timesLocked} value={form.endTime} onChange={set('endTime')} /></label>
         <div className="role-pick">
           <span className="muted small">Roles that can have this outside shift</span>
           <RoleMultiSelect

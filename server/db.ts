@@ -51,6 +51,7 @@ export const DEFAULT_DATA: Db = {
   holidays: [],
   meta: { rotationCursor: 0 },
   outsideShiftTypes: [],
+  outsideShifts: [],
   agentRuns: [],
   agentRunLogs: [],
 };
@@ -140,6 +141,9 @@ export function normalizeDb(loaded: Db): Db {
     o.allowedRoles ??= [];
     o.version ??= 1;
   }
+  // Outside shifts: none before they existed.
+  loaded.outsideShifts ??= [];
+  for (const o of loaded.outsideShifts) o.version ??= 1;
   // Per-day vacation years: legacy per-schedule charge counts become dated
   // `legacy` charges, and elected vacation moves to the start year.
   for (const s of loaded.schedules || []) {

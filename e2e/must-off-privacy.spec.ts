@@ -68,7 +68,8 @@ test("the Preferences calendar shows a full day and refuses a must-off request o
   await expect(cell(20).locator('.chip', { hasText: 'Must off' })).toBeVisible();
 
   await cell(14).click();
-  await expect(page.locator('.banner.error')).toContainText('full');
+  // Calendar refusals show inline, by the calendar.
+  await expect(page.locator('.cal-wrap [role="alert"]')).toContainText('full');
   await expect(cell(14).locator('.chip', { hasText: 'Must off' })).toHaveCount(0);
 });
 
