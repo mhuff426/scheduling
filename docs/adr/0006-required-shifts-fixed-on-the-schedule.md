@@ -12,3 +12,5 @@ A person's required shifts and shift maximum used to live only on the person, an
 - Changing a person's usual values in the roster affects only schedules built afterwards.
 - Schedules built before this decision were given each included person's values as they stood at migration, so their settlement didn't move.
 - For now the copy can only be set while the schedule is built (or rebuilt), not edited afterwards.
+
+> The shift maximum was later removed (ADR 0012). Required shifts are still fixed on the schedule.
