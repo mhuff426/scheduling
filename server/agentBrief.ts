@@ -8,7 +8,7 @@ import { draftData, type DraftContext } from './draftMoves.js';
 import { isOvernight } from './eligibility.js';
 import { hasRequiredRole } from '../shared/roles.js';
 import { isAway, outsideShiftFactsOf } from '../shared/dayFacts.js';
-import { isCountingShiftType } from '../shared/settlement.js';
+import { isCountingShiftType, requiredShifts } from '../shared/settlement.js';
 import { contractorShiftsOf, includedShiftTypes } from '../shared/slots.js';
 import { addDaysLocal } from '../shared/blocks.js';
 import type { Slot } from '../shared/types.js';
@@ -92,7 +92,7 @@ export function agentFigures(ctx: DraftContext): AgentFigures {
       const claim = (date: string) => f.claims.get(`${u.id}|${date}`);
       return {
         id: u.id,
-        requiredShifts: Number(u.requiredShifts) || 0,
+        requiredShifts: requiredShifts(u),
         maxConsecutiveNights: u.maxConsecutiveNights ?? null,
         shiftTypes: shiftTypes.filter((st) => hasRequiredRole(u, st)).map((st) => st.id),
         preferenceStanding: f.standings[u.id] ?? 1,
