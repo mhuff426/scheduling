@@ -21,7 +21,7 @@ import type {
   Assignment, ContractorShift, Db, OvernightSeats, OvernightShare, PersonValues, PreferenceStats, Schedule, ScheduleDraft, ShiftType, Slot, TimeOff,
   User,
 } from '../shared/types.js';
-import { checkEligibility, GENERATOR_POLICY, indexedHeldShifts, isOvernight } from './eligibility.js';
+import { checkEligibility, GENERATOR_POLICY, GREEDY_PASS_POLICY, indexedHeldShifts, isOvernight } from './eligibility.js';
 import { isAway, isSchedulableDay, outsideShiftFactsOf, schedulableDays, unaffordableMustOffDays } from '../shared/dayFacts.js';
 import type { HeldShifts } from './eligibility.js';
 import type { DayFacts } from '../shared/dayFacts.js';
@@ -525,6 +525,51 @@ export interface GeneratorFigures {
   holidaysBefore: Record<string, number>;
   // settings.holidaysRequiredPerYear.
   holidaysRequired: number;
+  // Pacing (GLOSSARY.md "Pacing"): per person, the most counting shifts they
+  // may hold through each date of the block, keyed by date. Null when the
+  // block has no more counting seats than required shifts: nothing is paced.
+  pacing: Record<string, Record<string, number>> | null;
+}
+
+// Pacing's allowance for a run: the longest finite maximum run among the
+// counting shift types, or, if none has one, the longest minimum run; at
+// least 1.
+function pacingBuffer(countingTypes: ShiftType[]): number {
+  const bounds = countingTypes.map(runBounds);
+  const maxRuns = bounds.map((b) => b.max).filter(Number.isFinite);
+  return Math.max(1, ...(maxRuns.length ? maxRuns : bounds.map((b) => b.min)));
+}
+
+// Each person's pace through the block: through date d they may hold
+// ceil(required × share) + buffer counting shifts, where the share is their
+// schedulable days up to and including d over their schedulable days in the
+// whole block. Measured against their own schedulable days, someone with
+// must-off days late in the block isn't held back early in it.
+function pacingFor(
+  people: User[], required: Record<string, number>, buffer: number, dates: string[],
+  schedulableOn: (u: User) => (date: string) => boolean
+): Record<string, Record<string, number>> {
+  return Object.fromEntries(people.map((u) => {
+    const days = dates.map(schedulableOn(u));
+    const total = days.filter(Boolean).length;
+    let sofar = 0;
+    return [u.id, Object.fromEntries(dates.map((d, i) => {
+      if (days[i]) sofar++;
+      const share = total ? sofar / total : 1;
+      return [d, Math.ceil(required[u.id] * share) + buffer];
+    }))];
+  }));
+}
+
+// A person's day facts as the generator sees them: a must-off day's
+// affordability is the build's (`unaffordable`, keyed `userId|date`).
+function generatorDayFacts(db: Db, userId: string, unaffordable: Set<string>): DayFacts {
+  const mustOff = new Set(db.timeOff.filter((t) => t.type === 'vacation' && t.userId === userId).map((t) => t.date));
+  return {
+    mustOff: (date) => (mustOff.has(date) ? { affordable: !unaffordable.has(`${userId}|${date}`) } : null),
+    isAway: (date) => isAway(db, userId, date),
+    ...outsideShiftFactsOf(db, userId),
+  };
 }
 
 export function generatorFigures(
@@ -580,6 +625,19 @@ export function generatorFigures(
   // more (ADR 0012). Must-off days don't lower it.
   const required: Record<string, number> = Object.fromEntries(people.map((u) => [u.id, requiredShifts(u)]));
 
+  // Pacing applies only when the counting seats outnumber the required shifts
+  // added up: otherwise every seat may be needed and nothing is held back.
+  const countingSeats = seats.filter((s) => isCountingShiftType(shiftById[s.shiftTypeId])).length;
+  const totalRequired = Object.values(required).reduce((a, b) => a + b, 0);
+  const countingTypes = includedShiftTypes(db, { shiftTypeIds }).filter(isCountingShiftType);
+  const seatDates = new Set(seats.map((s) => s.date));
+  const pacing = countingSeats > totalRequired
+    ? pacingFor(people, required, pacingBuffer(countingTypes), [...eachDate(startDate, endDate)], (u) => {
+      const facts = generatorDayFacts(db, u.id, unaffordable);
+      return (d) => isSchedulableDay(u, d, facts, seatDates.has(d));
+    })
+    : null;
+
   // Holiday fairness (soft): only WORKABLE holidays are schedulable/counted,
   // seeded from earlier blocks (ones that end before this block starts) in
   // this calendar year. A later block built first doesn't count. Resolve
@@ -601,6 +659,7 @@ export function generatorFigures(
     people, seats, required, mustOffDates, balances, unaffordable, stats, caps, standings, claims,
     overnightTargets: targets, holidayDates, holidaysBefore,
     holidaysRequired: Math.max(0, Number(db.settings.holidaysRequiredPerYear) || 0),
+    pacing,
   };
 }
 
@@ -639,10 +698,6 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   const mustOffDates = gmap<string[]>(Object.entries(figures.mustOffDates));
   const unaffordable = figures.unaffordable;
 
-  const mustOffKeys = new Set(
-    db.timeOff.filter((t) => t.type === 'vacation').map((t) => `${t.userId}|${t.date}`)
-  );
-
   const { stats, standings, claims } = figures;
   const claimOf = (userId: string, date: string) => claims.get(`${userId}|${date}`) ?? 0;
   const required = gmap<number>(Object.entries(figures.required));
@@ -668,20 +723,18 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   const heldView = gmap<HeldShifts>(
     employees.map((u) => [u.id, indexedHeldShifts(u.id, { list: held, byDate: heldByDate, counts: countingShifts })])
   );
-  const factsView = gmap<DayFacts>(
-    employees.map((u) => [u.id, {
-      mustOff: (date: string) => {
-        const key = `${u.id}|${date}`;
-        return mustOffKeys.has(key) ? { affordable: !unaffordable.has(key) } : null;
-      },
-      isAway: (date: string) => isAway(db, u.id, date),
-      ...outsideShiftFactsOf(db, u.id),
-    }])
-  );
-  const eligible = (u: User, date: string, st: ShiftType) =>
+  const factsView = gmap<DayFacts>(employees.map((u) => [u.id, generatorDayFacts(db, u.id, unaffordable)]));
+  // Each person's pace (figures.pacing), when the block is paced.
+  const paceOf = gmap<((date: string) => number) | undefined>(employees.map((u) => {
+    const mine = figures.pacing?.[u.id];
+    return [u.id, mine && ((date: string) => mine[date] ?? Infinity)];
+  }));
+  // `policy` is GREEDY_PASS_POLICY in the greedy pass, which keeps everyone to
+  // their pace; repair, rescue chains and the open-shift retry ignore pacing.
+  const eligible = (u: User, date: string, st: ShiftType, policy = GENERATOR_POLICY) =>
     checkEligibility({
       person: u, date, shiftType: st, held: heldView.get(u.id), facts: factsView.get(u.id),
-      shiftTypes: shiftById, policy: GENERATOR_POLICY,
+      shiftTypes: shiftById, policy, pace: paceOf.get(u.id),
     }).eligible;
 
   const give = (a: Assignment, u: User) => {
@@ -826,10 +879,11 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   // hold. Positive is below target, negative above.
   const overnightGap = (uid: string) => overnightTarget.get(uid) * countingShifts.get(uid) - overnights.get(uid);
   // `overnightTargetTier: false` leaves out the overnight target tier (the
-  // open-shift retry doesn't consider it).
-  const fillSlot = (slot: Slot, { overnightTargetTier = true } = {}) => {
+  // open-shift retry doesn't consider it). `policy` is the eligibility policy:
+  // the greedy pass's keeps everyone to their pace.
+  const fillSlot = (slot: Slot, { overnightTargetTier = true, policy = GENERATOR_POLICY } = {}) => {
     const st = shiftById[slot.shiftTypeId];
-    const candidates = employees.filter((u) => eligible(u, slot.date, st));
+    const candidates = employees.filter((u) => eligible(u, slot.date, st, policy));
     if (candidates.length === 0) {
       unfilled.push(slot);
       return;
@@ -951,7 +1005,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
         let best = 2; // no continuable run -> a new run starts today
         for (const u of employees) {
           const r = runLengthBefore(heldByDate.get(u.id), t.id, date);
-          if (r >= 1 && r < max && eligible(u, date, t)) {
+          if (r >= 1 && r < max && eligible(u, date, t, GREEDY_PASS_POLICY)) {
             best = Math.min(best, r < min ? 0 : 1);
             if (best === 0) break;
           }
@@ -966,12 +1020,13 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
         const ib = (typeIndex[b.shiftTypeId] + dayRot) % nTypes;
         return ia - ib;
       });
-      for (const slot of daySlots) fillSlot(slot);
+      for (const slot of daySlots) fillSlot(slot, { policy: GREEDY_PASS_POLICY });
     }
   };
 
-  // Phase 1: counting seats only. Repair, rescue chains and the open-shift
-  // retry below also see only counting seats.
+  // Phase 1: counting seats only, each person kept to their pace (in a block
+  // with more counting seats than required shifts). Repair, rescue chains and
+  // the open-shift retry below also see only counting seats, and ignore pacing.
   greedyPass(countingByDate);
 
   // A shift sits at a run boundary (first/last day) unless the donor works the

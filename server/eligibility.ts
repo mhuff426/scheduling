@@ -24,6 +24,10 @@ export interface EligibilityPolicy {
   // The generator's own limit (ADR 0012): no counting shift once the person
   // holds their required shifts. Admin reassign and trades have none.
   requiredShifts: 'block' | 'ignore';
+  // The generator's pacing limit (GLOSSARY.md "Pacing"): no counting shift
+  // that would put the person ahead of their pace. Only the greedy pass
+  // blocks on it (GREEDY_PASS_POLICY); left out, it is ignored.
+  pacing?: 'block' | 'ignore';
 }
 
 // The generator may schedule over an unaffordable must-off day (and honours it
@@ -35,6 +39,9 @@ export const GENERATOR_POLICY: EligibilityPolicy = {
   consecutiveNightLimit: 'block',
   requiredShifts: 'block',
 };
+// The generator's greedy pass also keeps everyone to their pace. Repair,
+// rescue chains and the open-shift retry use GENERATOR_POLICY, which doesn't.
+export const GREEDY_PASS_POLICY: EligibilityPolicy = { ...GENERATOR_POLICY, pacing: 'block' };
 // An admin may do anything the generator could have done: an unaffordable
 // must-off day is open to them, after confirming. An affordable one stays the
 // person's own. An admin overriding the generator may go past its limits,
@@ -74,6 +81,9 @@ export interface EligibilityInput {
   facts: DayFacts;
   shiftTypes: Record<string, ShiftType>;
   policy: EligibilityPolicy;
+  // The person's pace: the most counting shifts they may hold through `date`
+  // (GeneratorFigures.pacing). Left out, nothing is paced.
+  pace?: (date: string) => number;
   // How blocking reasons and warnings name the person: their name, unless the
   // caller words them otherwise (the agent pass sees people only by opaque
   // id, ADR 0007).
@@ -207,6 +217,15 @@ export function withinConsecutiveNightLimit(
 
 const blocked = (reason: string): Eligibility => ({ eligible: false, reason });
 
+// True when `st` on `date` continues a run of it the person holds that is
+// still shorter than its minimum run: pacing never cuts a run short.
+function continuesShortRun(held: Pick<HeldShifts, 'on'>, date: string, st: ShiftType): boolean {
+  const min = Math.max(1, Number(st.minRun) || 1);
+  let run = 0;
+  for (let cur = addDaysLocal(date, -1); run < min && held.on(cur)?.shiftTypeId === st.id; cur = addDaysLocal(cur, -1)) run++;
+  return run >= 1 && run < min;
+}
+
 export function checkEligibility(input: EligibilityInput): Eligibility {
   const { person, date, shiftType, held, facts, shiftTypes, policy } = input;
   // Messages name the person as the caller asked.
@@ -241,6 +260,9 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
     return blocked(`${name}'s ${rest.held.name} shift would start during that ${shiftType.name} standby shift.`);
   if (rest || !clearOfOutsideShifts(facts, date, shiftType))
     return blocked(`${name} would have less than 8 hours of rest around that shift.`);
+  if (policy.pacing === 'block' && input.pace && isCountingShiftType(shiftType) && held.countingShifts() >= input.pace(date)
+    && !continuesShortRun(held, date, shiftType))
+    return blocked(`${name} is ahead of their pace for this schedule.`);
   if (!withinConsecutiveNightLimit(person, held, shiftTypes, date, shiftType, facts)) {
     const r = limit(policy.consecutiveNightLimit, 'consecutive-night limit',
       `${name} would exceed their ${person.maxConsecutiveNights}-night limit on consecutive overnight shifts.`);

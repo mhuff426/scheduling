@@ -1,5 +1,6 @@
 // Smoke test: tsx server/scheduler.test.ts
 import assert from 'assert';
+import { addDaysLocal } from '../shared/blocks.js';
 import { buildSlots } from '../shared/slots.js';
 import {
   generateSchedule, chargeModel,
@@ -2404,6 +2405,111 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
       assert.ok(r.overnightShares.hi.target > r.overnightShares.n1.target, 'the summary reports the targets');
       assert.ok(r.overnightShares.lo.target < r.overnightShares.n1.target);
     }
+  }
+}
+
+// ---- pacing: open shifts are spread across the block (#159)
+{
+  const block = { startDate: '2026-06-01', endDate: '2026-06-30' };
+  const openDates = (r: { unfilled: { date: string }[] }) => r.unfilled.map((s) => s.date).sort();
+  // The block's dates in thirds, for checking open shifts aren't all in one.
+  const thirds = [['2026-06-01', '2026-06-10'], ['2026-06-11', '2026-06-20'], ['2026-06-21', '2026-06-30']];
+  const inEachThird = (dates: string[]) => thirds.every(([from, to]) => dates.some((d) => d >= from && d <= to));
+
+  // ---- more seats than required shifts: the open shifts aren't all left at the end
+  {
+    // 30 day seats, 3 people owing 6 each: 12 seats will be open. Filled day
+    // by day without pacing, everyone would have their 6 by June 18 and every
+    // seat from June 19 on would be open.
+    for (const cursor of [0, 1, 2]) {
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')], [day]), 6);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, block);
+      const open = openDates(r);
+      assert.strictEqual(open.length, 12, `cursor ${cursor}: ${open}`);
+      assert.ok(inEachThird(open), `cursor ${cursor}: open shifts spread across the block: ${open}`);
+      assert.deepStrictEqual(r.counts, { a: 6, b: 6, c: 6 }, `cursor ${cursor}: everyone still has their required shifts`);
+    }
+  }
+
+  // ---- pacing never cuts a run below its minimum
+  {
+    // Day shifts run in 3s. 30 seats, 2 people owing 10 each. Every run
+    // someone works is at least 3 days long, except where their required
+    // shifts run out.
+    const day3: ShiftType = { ...day, minRun: 3, maxRun: 3 };
+    for (const cursor of [0, 1]) {
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B')], [day3]), 10);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, block);
+      for (const uid of ['a', 'b']) {
+        const dates = r.assignments.filter((x) => x.userId === uid).map((x) => x.date).sort();
+        const runs: number[] = [];
+        dates.forEach((d, i) => {
+          if (i > 0 && addDaysLocal(dates[i - 1], 1) === d) runs[runs.length - 1]++;
+          else runs.push(1);
+        });
+        assert.ok(runs.slice(0, -1).every((n) => n >= 3), `cursor ${cursor}: ${uid}'s runs ${runs} (${dates})`);
+      }
+      assert.deepStrictEqual(r.counts, { a: 10, b: 10 }, `cursor ${cursor}`);
+    }
+  }
+
+  // ---- no more seats than required shifts: nothing is paced
+  {
+    // 8 day seats and 8 required shifts. B prefers June 1-4 off, so A works
+    // all four; paced, A would have to leave one of them to B.
+    const db = mkDb(
+      [mkUser('a', 'A', { requiredShifts: 4 }), mkUser('b', 'B', { requiredShifts: 4 })], [day],
+      ['2026-06-01', '2026-06-02', '2026-06-03', '2026-06-04'].map((date, i): TimeOff =>
+        ({ id: `p${i}`, userId: 'b', date, type: 'preferred' }))
+    );
+    const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-08' });
+    const holders = r.assignments.slice().sort((x, y) => x.date.localeCompare(y.date)).map((x) => x.userId).join('');
+    assert.strictEqual(holders, 'aaaabbbb');
+    assert.deepStrictEqual(r.unfilled, []);
+  }
+
+  // ---- repair and the retry ignore pacing: people still reach their required shifts
+  {
+    // Two weeks. Only A may work the daily General shift; A and B may both
+    // work the special shifts on Mondays, Tuesdays and Wednesdays. B owes 5
+    // of those 6 seats, and the greedy pass leaves B short. Repair moves a
+    // special shift to B and gives A an open General shift in its place, early
+    // in the block, where A's pace would have held A back.
+    const mkType = (id: string, extra: Partial<ShiftType>): ShiftType => ({
+      id, name: id, startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', ...extra,
+    });
+    const types = [
+      mkType('gen', { allowedRoles: ['r1'] }),
+      ...[1, 2, 3].map((dayOfWeek) => mkType(`x${dayOfWeek}`, { frequency: 'weekly', dayOfWeek, allowedRoles: ['r2'] })),
+    ];
+    for (const cursor of [0, 1, 2]) {
+      const db = mkDb([
+        mkUser('a', 'A', { roles: ['r1', 'r2'], requiredShifts: 10 }),
+        mkUser('b', 'B', { roles: ['r2'], requiredShifts: 5 }),
+      ], types);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, { startDate: '2026-06-01', endDate: '2026-06-14' });
+      assert.deepStrictEqual(r.counts, { a: 10, b: 5 }, `cursor ${cursor}`);
+      assert.deepStrictEqual(r.vacationCharges, []);
+    }
+  }
+
+  // ---- must-off days late in the block don't hold someone back early in it
+  {
+    // A owes 10 shifts and has must-off days for the second half of June, so
+    // A has 15 days to work them in. A is paced over those 15 days: A works
+    // the first half of June exactly as in a block that ends on June 15.
+    const mustOff = Array.from({ length: 15 }, (_, i): TimeOff =>
+      ({ id: `v${i}`, userId: 'a', date: `2026-06-${16 + i}`, type: 'vacation' }));
+    const a = () => mkUser('a', 'A', { requiredShifts: 10, vacationDays: 20 });
+    const whole = generateSchedule(mkDb([a()], [day], mustOff), block);
+    const half = generateSchedule(mkDb([a()], [day]), { startDate: '2026-06-01', endDate: '2026-06-15' });
+    const worked = (r: { assignments: Assignment[] }) => r.assignments.map((x) => x.date).sort();
+    assert.deepStrictEqual(worked(whole), worked(half));
+    assert.strictEqual(whole.counts.a, 10);
+    assert.deepStrictEqual(whole.vacationCharges, []);
   }
 }
 
