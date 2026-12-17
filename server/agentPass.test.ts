@@ -8,6 +8,7 @@ import {
 } from './agentPass.js';
 import { RUN_PENDING, addAgentRun } from './agentRuns.js';
 import { buildSchedule, makeRebuildDraft } from './schedules.js';
+import { recordOutsideShift } from './outsideShifts.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
 import { NO_ANTHROPIC_KEY } from '../shared/agentSettings.js';
@@ -31,6 +32,7 @@ function mkDb(): Db {
     roles: [], shiftTypes: [day], settings: { maxVacationPerDay: 2, cadence },
     timeOff: [], schedules: [], trades: [], notifications: [], awayTime: [], holidays: [],
     meta: { rotationCursor: 0 }, agentRuns: [],
+    outsideShiftTypes: [{ id: 'er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }], outsideShifts: [],
   };
 }
 
@@ -269,6 +271,33 @@ const withTrade = (db: Db, scheduleId: string) => db.trades.push({
   assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
   assert.strictEqual(refusalOf(saveGeneratorDraft(db, as(db, 'admin'), { id: run.id })), `stale: ${STALE_AGENT_RUN}`);
   assert.deepStrictEqual(db.schedules[0].assignments, old.assignments, 'the old schedule stays');
+}
+
+// ---- saving is refused when an outside shift recorded since the run started clashes with it ----
+{
+  const clash = (name: string, date: string) =>
+    `conflict: ${name}'s Day shift on ${date} clashes with an outside shift on ${date}. Run the build again to plan around it.`;
+  // The agent version: the agent handed Ben a shift on a day he then records an outside shift.
+  {
+    const db = mkDb();
+    const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
+    const moved = handOver(db, run, 'a', 'b');
+    value(recordOutsideShift(db, as(db, 'b'), { date: moved.date, outsideShiftTypeId: 'er' }));
+    const before = structuredClone(db);
+    assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })), clash('Ben', moved.date));
+    assert.deepStrictEqual(db, before, 'nothing saved; the preview stays to discard or run again');
+  }
+  // The generator draft, on a Rebuild: Ann records an outside shift on a day the draft gives her.
+  {
+    const db = mkDb();
+    const old = value(buildSchedule(db, as(db, 'admin'), { ...buildInput(db), people: people(db).filter((p) => p.userId !== 'a') }));
+    const run = value(startRebuildAgentPass(db, as(db, 'admin'), rebuildInput(db, old.id), withKey));
+    const anns = run.draft.schedule.assignments.find((a) => a.userId === 'a')!;
+    value(recordOutsideShift(db, as(db, 'a'), { date: anns.date, outsideShiftTypeId: 'er' }));
+    const before = structuredClone(db);
+    assert.strictEqual(refusalOf(saveGeneratorDraft(db, as(db, 'admin'), { id: run.id })), clash('Ann', anns.date));
+    assert.deepStrictEqual(db, before, 'the old schedule stays');
+  }
 }
 
 // ---- a run keeps the model and limits it was started with; they start from the app defaults ----

@@ -3,14 +3,16 @@
 // then save it (refused as stale when anything the build read has changed).
 import assert from 'assert';
 import { buildSchedule, makeBuildDraft, makeRebuildDraft, saveDraft } from './schedules.js';
+import { recordOutsideShift } from './outsideShifts.js';
 import type { CommandContext, Outcome } from './outcome.js';
 import { usualValues } from '../shared/settlement.js';
-import type { Db, Schedule, ShiftType, User } from '../shared/types.js';
+import type { Db, OutsideShiftType, Schedule, ShiftType, User } from '../shared/types.js';
 
 // Two-week blocks anchored on 2050-01-01: block 0 holds TODAY, block 1
 // (2050-01-15..28) hasn't started.
 const TODAY = '2050-01-03';
 const cadence = { anchorDate: '2050-01-01', lengthUnit: 'weeks' as const, lengthValue: 2 };
+const erNight: OutsideShiftType = { id: 'er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: [] };
 const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
 const mkUser = (id: string, name: string, extra: Record<string, any> = {}): User => ({
   id, name, roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 5, ...extra,
@@ -29,6 +31,8 @@ function mkDb(): Db {
     awayTime: [],
     holidays: [],
     meta: { rotationCursor: 0 },
+    outsideShiftTypes: [erNight],
+    outsideShifts: [],
   };
 }
 
@@ -153,6 +157,66 @@ const STALE = 'stale: This changed since the draft was made — run again';
     const reordered = JSON.parse(JSON.stringify(db, (_k, v) =>
       v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.entries(v).reverse()) : v));
     value(saveDraft(reordered, as(reordered, 'admin'), draft));
+  }
+}
+
+// ---- saving is refused when an outside shift recorded since the build clashes with it ----
+{
+  // An outside shift for whoever holds the draft's shift on `date`, recorded
+  // (by an admin, as the command allows: the draft isn't saved) after the build.
+  const recordFor = (db: Db, draft: { schedule: Schedule }, date: string, outsideDate = date) => {
+    const held = draft.schedule.assignments.find((a) => a.date === date)!;
+    value(recordOutsideShift(db, as(db, 'admin'), { userId: held.userId, date: outsideDate, outsideShiftTypeId: 'er' }));
+    return db.users.find((u) => u.id === held.userId)!.name;
+  };
+  const clash = (name: string, date: string, outsideDate = date) =>
+    `conflict: ${name}'s Day shift on ${date} clashes with an outside shift on ${outsideDate}. Run the build again to plan around it.`;
+
+  // A Build's draft: an outside shift the same day.
+  {
+    const db = mkDb();
+    const draft = value(makeBuildDraft(db, as(db, 'admin'), buildInput(db)));
+    const name = recordFor(db, draft, '2050-01-20');
+    const before = structuredClone(db);
+    assert.strictEqual(refusalOf(saveDraft(db, as(db, 'admin'), draft)), clash(name, '2050-01-20'));
+    assert.deepStrictEqual(db, before, 'nothing saved');
+  }
+
+  // A Build's draft: an outside night the day before leaves under 8 hours' rest.
+  {
+    const db = mkDb();
+    const draft = value(makeBuildDraft(db, as(db, 'admin'), buildInput(db)));
+    const name = recordFor(db, draft, '2050-01-20', '2050-01-19');
+    assert.strictEqual(refusalOf(saveDraft(db, as(db, 'admin'), draft)), clash(name, '2050-01-20', '2050-01-19'));
+  }
+
+  // A Rebuild's draft: Ben, left out of the old schedule, is on the new one,
+  // and records an outside shift on one of its dates after the rebuild ran.
+  {
+    const db = mkDb();
+    const old = value(buildSchedule(db, as(db, 'admin'), { ...buildInput(db), people: people(db).filter((p) => p.userId !== 'b') }));
+    const draft = value(makeRebuildDraft(db, as(db, 'admin'), rebuildInput(db, old)));
+    const bens = draft.schedule.assignments.find((a) => a.userId === 'b')!;
+    value(recordOutsideShift(db, as(db, 'b'), { date: bens.date, outsideShiftTypeId: 'er' }));
+    const before = structuredClone(db);
+    assert.strictEqual(refusalOf(saveDraft(db, as(db, 'admin'), draft)), clash('Ben', bens.date));
+    assert.deepStrictEqual(db, before, 'the old schedule stays');
+  }
+
+  // No clash: saving is as before. An evening elsewhere on a day off is 8+
+  // hours clear of day shifts either side.
+  {
+    const evening: OutsideShiftType = { id: 'eve', name: 'Evening', startTime: '18:00', endTime: '22:00', allowedRoles: [] };
+    const plain = mkDb();
+    const db = mkDb();
+    db.outsideShiftTypes!.push(evening);
+    const draft = value(makeBuildDraft(db, as(db, 'admin'), buildInput(db)));
+    const free = ['2050-01-15', '2050-01-16', '2050-01-17'].find((d) => !draft.schedule.assignments.some((a) => a.userId === 'a' && a.date === d))!;
+    value(recordOutsideShift(db, as(db, 'a'), { date: free, outsideShiftTypeId: 'eve' }));
+    const saved = value(saveDraft(db, as(db, 'admin'), draft));
+    const savedPlain = value(saveDraft(plain, as(plain, 'admin'), draft));
+    assert.deepStrictEqual(saved, savedPlain);
+    assert.deepStrictEqual({ ...db, outsideShiftTypes: [], outsideShifts: [] }, { ...plain, outsideShiftTypes: [], outsideShifts: [] });
   }
 }
 

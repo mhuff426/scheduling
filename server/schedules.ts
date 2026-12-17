@@ -23,9 +23,10 @@ import { blockHasStarted, discardsAnything, rebuildDiscards } from '../shared/re
 import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorDraft.js';
 import { agentRunFor, RUN_PENDING } from './agentRuns.js';
 import { dropScheduleLogs } from './agentRunLog.js';
+import { savedShiftClashing } from './outsideShifts.js';
 import type {
-  Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, PersonValues, RebuildScheduleRequest, Schedule,
-  SeatHolder,
+  Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, OutsideShift, PersonValues, RebuildScheduleRequest,
+  Schedule, SeatHolder,
 } from '../shared/types.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
 
@@ -222,7 +223,10 @@ export function makeRebuildDraft(db: Db, { actor, today }: CommandContext, input
  * cursor and settles the schedule (ADR 0004): for an unchanged generator
  * draft that gives back the charges it was built with. The schedule's counts
  * and warnings are the draft's own, so whoever changes its assignments
- * re-summarizes it. Build and Rebuild announce nothing.
+ * re-summarizes it. Refused too when any assignment clashes with an outside
+ * shift (see outsideShiftClash): one recorded after the build isn't in the
+ * fingerprint, so it gets its own refusal naming the person and date rather
+ * than "stale". Build and Rebuild announce nothing.
  */
 export function saveDraft(db: Db, { actor, today }: CommandContext, draft: GeneratorDraft): Outcome<Schedule> {
   const no = requireCan(actor, 'buildSchedules');
@@ -233,6 +237,8 @@ export function saveDraft(db: Db, { actor, today }: CommandContext, draft: Gener
   const cadence = cadenceToBuild(db);
   if (isRefused(cadence)) return cadence;
   if (!inWindow(cadence, today, schedule)) return outsideWindow();
+  const clash = outsideShiftClash(db, schedule, db.outsideShifts ?? []);
+  if (clash) return refuse('conflict', clash);
 
   if (draft.replaces) {
     const { id } = draft.replaces;
@@ -245,6 +251,30 @@ export function saveDraft(db: Db, { actor, today }: CommandContext, draft: Gener
   db.meta.rotationCursor = draft.nextRotationCursor;
   resettle(db, schedule);
   return ok(schedule);
+}
+
+/**
+ * Why `schedule` can't be saved alongside these outside shifts: the first
+ * assignment that clashes with one of its person's outside shifts (same date,
+ * or under 8 hours' rest: eligibility's clashes), naming the person and both
+ * dates. Null when none clashes. Outside shifts whose type is gone protect
+ * nothing. The guarantee (#142): no saved schedule ever clashes with an
+ * outside shift.
+ */
+export function outsideShiftClash(
+  db: Pick<Db, 'users' | 'shiftTypes' | 'outsideShiftTypes'>, schedule: Schedule, outsideShifts: OutsideShift[]
+): string | null {
+  const typeById = new Map((db.outsideShiftTypes ?? []).map((t) => [t.id, t]));
+  const only = { schedules: [schedule], shiftTypes: db.shiftTypes };
+  for (const o of outsideShifts) {
+    const type = typeById.get(o.outsideShiftTypeId);
+    if (!type) continue;
+    const held = savedShiftClashing(only, o.userId, { date: o.date, startTime: type.startTime, endTime: type.endTime });
+    if (!held) continue;
+    const name = db.users.find((u) => u.id === o.userId)?.name ?? o.userId;
+    return `${name}'s ${held.shiftType.name} shift on ${held.date} clashes with an outside shift on ${o.date}. Run the build again to plan around it.`;
+  }
+  return null;
 }
 
 // Is the block from startDate to endDate in the selectable window as of today?
