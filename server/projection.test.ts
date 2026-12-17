@@ -152,6 +152,20 @@ function outsideShiftsFixture(): Db {
   }
 }
 
+// ---- the schedule tab (#151): admins get everyone's outside shifts and their
+// types, to draw them on the schedule view; an employee gets none there, not
+// even their own (they see those on their preferences calendar) ----
+{
+  const a = project(outsideShiftsFixture(), 'u-admin', { kind: 'tab', tab: 'schedule' });
+  assert.ok('state' in a);
+  assert.deepStrictEqual(a.state.outsideShifts, outsideShiftsFixture().outsideShifts);
+  assert.deepStrictEqual(a.state.outsideShiftTypes, outsideShiftsFixture().outsideShiftTypes);
+  const e = project(outsideShiftsFixture(), 'u-emp', { kind: 'tab', tab: 'schedule' });
+  assert.ok('state' in e);
+  assert.deepStrictEqual(e.state.outsideShifts, []);
+  assert.deepStrictEqual(e.state.outsideShiftTypes, []);
+}
+
 // ---- the user list carries each user's registration ----
 {
   const r = project(fixture(), 'u-admin', { kind: 'users', registered: { 'u-admin': true } });

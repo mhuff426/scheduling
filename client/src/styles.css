@@ -295,6 +295,8 @@ select, input, textarea {
 .week-block.mine { outline: 2px solid var(--ink); }
 .week-block.open { background: var(--card); color: var(--danger-fg); border: 1px dashed var(--danger-fg); }
 .week-block.contractor { background: var(--contractor-bg); color: var(--contractor-fg); border: 1px solid var(--contractor-line); }
+/* An outside shift in the Week view: the same hatched style as its chip (#151). */
+.week-block.chip-outside { color: var(--ink); box-shadow: none; }
 
 .warnings {
   background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: var(--radius);

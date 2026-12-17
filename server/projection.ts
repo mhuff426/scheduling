@@ -30,9 +30,13 @@ export type TabName = keyof typeof TAB_KEYS;
 // Who may read each tab beyond the admins, and what a tab sends besides its
 // collections. A tab missing `employeesMayRead` is refused to employees, so a
 // new tab stays invisible to them until someone decides what they may see.
-type TabRule = { employeesMayRead?: true; extras?: (db: Db) => Partial<AppState> };
+// `adminKeys` are collections the tab sends only to viewers who see
+// everyone's records; everyone else gets them empty on that tab.
+type TabRule = { employeesMayRead?: true; adminKeys?: CollectionKey[]; extras?: (db: Db) => Partial<AppState> };
 const TAB_RULES: { [T in TabName]: TabRule } = {
-  schedule: { employeesMayRead: true },
+  // Outside shifts show on the schedule view for admins only (#151); a person
+  // sees their own on the preferences calendar.
+  schedule: { employeesMayRead: true, adminKeys: ['outsideShiftTypes', 'outsideShifts'] },
   preferences: { employeesMayRead: true, extras: (db) => ({ fullDays: fullDays(db) }) },
   trades: { employeesMayRead: true },
   admin: { extras: (db) => ({ fullDays: fullDays(db), preferenceStandings: preferenceStandings(db) }) },
@@ -199,6 +203,7 @@ export function project(db: Db, viewerId: string | null, request: ReadRequest): 
       const out = emptyState();
       const keys: readonly CollectionKey[] = TAB_KEYS[request.tab];
       for (const k of keys) (out as any)[k] = viewOf(k, ctx);
+      if (seesEveryonesRecords(viewer)) for (const k of rule.adminKeys ?? []) (out as any)[k] = viewOf(k, ctx);
       return { state: { ...out, ...rule.extras?.(db) } };
     }
 

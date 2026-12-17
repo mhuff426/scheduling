@@ -64,7 +64,9 @@ no passwords). Admins see the extra Admin tab.
 Calendar (Settings → Import & export) or Apple Calendar (File → Import). It shows only the
 shift types a schedule includes. Contractor shifts appear to everyone as tinted chips labelled
 with the contractor's name (or "Contractor"); they are never open shifts, never offered in trades,
-and never count toward anyone's required shifts or settlement.
+and never count toward anyone's required shifts or settlement. Admins also see each person's
+outside shifts there, in a grey hatched style labelled with the type name; coworkers never do.
+The `.ics` file includes your own outside shifts in the schedule's dates, at the type's times.
 
 ## Scheduling rules
 

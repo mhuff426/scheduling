@@ -25,7 +25,7 @@ import { createOutsideShiftType, editOutsideShiftType, deleteOutsideShiftType } 
 import { recordOutsideShift, removeOutsideShift } from './outsideShifts.js';
 import { createHoliday, editHoliday, deleteHoliday } from './holidays.js';
 import { createAwayTime, editAwayTime, deleteAwayTime } from './awayTime.js';
-import { buildIcs } from './ics.js';
+import { scheduleIcs } from './ics.js';
 import { requestMustOff, withdrawMustOff } from './mustOff.js';
 import { createPerson, editPerson, removePerson, createRole, renameRole, deleteRole } from './people.js';
 import { project, tradeSeenBy, type ReadRequest, type Refusal } from './projection.js';
@@ -664,13 +664,7 @@ app.get('/api/schedules/:id/ics', handle(async (req, res) => {
   const targetId = can(authed, 'seeEveryonesRecords') && req.query.userId ? req.query.userId as string : authed.id;
   const user = db.users.find((u) => u.id === targetId);
   if (!user) throw new HttpError(404, 'User not found.');
-  const mine = schedule.assignments.filter((a) => a.userId === user.id);
-  const ics = buildIcs({
-    user,
-    assignments: mine,
-    shiftTypes: db.shiftTypes,
-    scheduleId: schedule.id,
-  });
+  const ics = scheduleIcs(db, schedule, user);
   res.setHeader('Content-Type', 'text/calendar; charset=utf-8');
   res.setHeader(
     'Content-Disposition',
