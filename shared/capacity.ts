@@ -1,6 +1,7 @@
-// The capacity check on the build confirmation: whether a schedule has enough
-// counting seats left to fill for everyone's required shifts. A warning only;
-// the generator builds the schedule either way.
+// The capacity check on the build confirmation: how the counting seats left to
+// fill compare with everyone's required shifts. Fewer seats is a warning (some
+// people end up short); more is information (the rest are left open for
+// people to pick up, ADR 0012). The generator builds the schedule either way.
 
 import { isCountingShiftType, requiredShifts } from './settlement.js';
 import { schedulableDays } from './dayFacts.js';
@@ -17,7 +18,8 @@ export interface Capacity {
 // each included person's required shifts (lowered to their schedulable
 // days: no one can work more shifts than that, so
 // outside-shift days and away days leave seats for others), added up.
-// Included people are the keys of personValues.
+// Included people are the keys of personValues; only their required shifts
+// are read (there is no shift maximum, ADR 0012).
 export function scheduleCapacity(
   db: Pick<Db, 'shiftTypes' | 'holidays' | 'users'> & Parameters<typeof schedulableDays>[0],
   schedule: {
@@ -25,7 +27,7 @@ export function scheduleCapacity(
     endDate: string;
     shiftTypeIds: string[];
     contractorShifts?: Slot[];
-    personValues: Record<string, PersonValues>;
+    personValues: Record<string, Pick<PersonValues, 'requiredShifts'>>;
   }
 ): Capacity {
   const byId = new Map(db.shiftTypes.map((s) => [s.id, s]));
@@ -38,4 +40,10 @@ export function scheduleCapacity(
     return sum + (person ? Math.min(owed, schedulableDays(db, person, schedule, seatDates)) : owed);
   }, 0);
   return { seatsToFill, required };
+}
+
+// The counting seats no one owes: those beyond the required shifts, left as
+// open shifts for people to pick up. None when seats are fewer or equal.
+export function seatsLeftOpen({ seatsToFill, required }: Capacity): number {
+  return Math.max(0, seatsToFill - required);
 }

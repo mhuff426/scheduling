@@ -2,7 +2,7 @@
 // The capacity check on the build confirmation: counting seats left to fill
 // against the included people's required shifts.
 import assert from 'assert';
-import { scheduleCapacity } from './capacity.js';
+import { scheduleCapacity, seatsLeftOpen } from './capacity.js';
 import type { ContractorShift, Holiday, OutsideShift, OutsideShiftType, ShiftType, User } from './types.js';
 
 const st = (id: string, standby = false, staffRequired = 1): ShiftType => ({
@@ -18,7 +18,9 @@ const holidays: Holiday[] = [];
 const base = { shiftTypes, holidays, users: [] as User[], timeOff: [], awayTime: [], schedules: [] };
 // A Monday-to-Sunday week.
 const week = { startDate: '2026-06-01', endDate: '2026-06-07' };
-const pv = (requiredShifts: number | null, shiftMaximum: number | null = null) => ({ requiredShifts, shiftMaximum });
+// The capacity check reads only each person's required shifts: there is no
+// shift maximum (ADR 0012).
+const pv = (requiredShifts: number | null) => ({ requiredShifts });
 
 // ---- seats to fill: every counting seat of the included shift types; required: each included person's total
 {
@@ -49,14 +51,33 @@ const pv = (requiredShifts: number | null, shiftMaximum: number | null = null) =
   assert.deepStrictEqual(c, { seatsToFill: 6, required: 0 }, 'the closed day drops out; a workable holiday stays');
 }
 
-// ---- each person's required shifts count in full, never lowered to a
-// shift maximum (ADR 0012); Required none = 0
+// ---- each person's required shifts count in full; Required none = 0
 {
   const c = scheduleCapacity(base, {
     ...week, shiftTypeIds: ['day'],
-    personValues: { withMax: pv(6, 2), noMax: pv(4, null), zeroMax: pv(3, 0), none: pv(null, 5) },
+    personValues: { a: pv(6), b: pv(4), none: pv(null) },
   });
-  assert.strictEqual(c.required, 6 + 4 + 3 + 0);
+  assert.strictEqual(c.required, 6 + 4 + 0);
+}
+
+// ---- seats left open: counting seats beyond the required shifts, left for
+// people to pick up. Standby seats and contractor shifts never count.
+{
+  const contractorShifts: ContractorShift[] = [
+    { date: '2026-06-01', shiftTypeId: 'evening', label: null },
+    { date: '2026-06-02', shiftTypeId: 'evening', label: 'Dana' },
+    { date: '2026-06-03', shiftTypeId: 'standby', label: null },
+  ];
+  const c = scheduleCapacity(base, {
+    ...week, shiftTypeIds: ['day', 'evening', 'standby'], contractorShifts,
+    personValues: { a: pv(5), b: pv(6), c: pv(null) },
+  });
+  assert.deepStrictEqual(c, { seatsToFill: 19, required: 11 }, '7 Day + 14 Evening - 2 contractor shifts; 7 standby seats left out');
+  assert.strictEqual(seatsLeftOpen(c), 8, '19 seats, 11 required shifts: 8 left open');
+  // Fewer seats than required shifts, or exactly enough: none left open.
+  assert.strictEqual(seatsLeftOpen({ seatsToFill: 28, required: 30 }), 0);
+  assert.strictEqual(seatsLeftOpen({ seatsToFill: 28, required: 28 }), 0);
+  assert.strictEqual(seatsLeftOpen({ seatsToFill: 223, required: 176 }), 47);
 }
 
 // ---- schedulable days: no one can work more shifts than they have
