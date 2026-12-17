@@ -6,7 +6,8 @@ import { newId } from './db.js';
 import { ok, refuse, requireCan, type CommandContext, type Outcome } from './outcome.js';
 import { isDate } from '../shared/blocks.js';
 import { hasRequiredRole } from '../shared/roles.js';
-import { clashes, type Occurrence } from './eligibility.js';
+import { clashes } from './eligibility.js';
+import { occurrenceOf, type Occurrence } from '../shared/dayFacts.js';
 import type { Db, OutsideShift, Schedule, ShiftType, User } from '../shared/types.js';
 
 // The list, created on data predating it (normalizeDb fills it in on load).
@@ -32,7 +33,7 @@ export function savedShiftClashing(
     for (const a of s.assignments) {
       if (a.userId !== userId) continue;
       const st = byId.get(a.shiftTypeId);
-      if (st && clashes(outside, { date: a.date, startTime: st.startTime, endTime: st.endTime }))
+      if (st && clashes(outside, occurrenceOf(a.date, st)))
         return { date: a.date, shiftType: st };
     }
   return null;
@@ -51,7 +52,7 @@ export function firstOutsideShiftClash(
   for (const o of outsideShifts) {
     const type = typeById.get(o.outsideShiftTypeId);
     if (!type) continue;
-    const clashingShift = savedShiftClashing(only, o.userId, { date: o.date, startTime: type.startTime, endTime: type.endTime });
+    const clashingShift = savedShiftClashing(only, o.userId, occurrenceOf(o.date, type));
     if (!clashingShift) continue;
     const name = db.users.find((u) => u.id === o.userId)?.name ?? o.userId;
     return { name, ...clashingShift, outsideDate: o.date };
@@ -83,8 +84,7 @@ export function outsideShiftProblem(
     return refuse('conflict', 'There is a day-off request on that day. Remove the request first.');
   // No saved schedule may ever clash with an outside shift.
   const schedules = db.schedules.filter((s) => s.id !== opts.except);
-  const held = savedShiftClashing({ schedules, shiftTypes: db.shiftTypes }, person.id,
-    { date, startTime: type.startTime, endTime: type.endTime });
+  const held = savedShiftClashing({ schedules, shiftTypes: db.shiftTypes }, person.id, occurrenceOf(date, type));
   if (held)
     return refuse('conflict',
       `That clashes with ${opts.whose} ${held.shiftType.name} shift on ${held.date}: an outside shift needs the day to itself and 8 hours of rest either side.`);

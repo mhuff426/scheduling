@@ -4,7 +4,7 @@
 
 import { addDaysLocal } from '../shared/blocks.js';
 import {
-  dbDayFacts, isBeforeStart, type DayFacts, type FactsSchedule, type Occurrence, type OutsideShiftFacts, type Timed,
+  dbDayFacts, isBeforeStart, occurrenceOf, type DayFacts, type FactsSchedule, type Occurrence, type OutsideShiftFacts, type Timed,
 } from '../shared/dayFacts.js';
 import { hasRequiredRole } from '../shared/roles.js';
 import {
@@ -145,7 +145,7 @@ export function restOk(heldAssignments: Iterable<Assignment>, shiftById: Record<
   for (const a of heldAssignments) {
     const held = shiftById[a.shiftTypeId];
     if (!held) continue;
-    if (tooLittleRest({ date, startTime: st.startTime, endTime: st.endTime }, { date: a.date, startTime: held.startTime, endTime: held.endTime }))
+    if (tooLittleRest(occurrenceOf(date, st), occurrenceOf(a.date, held)))
       return false;
   }
   return true;
@@ -155,7 +155,7 @@ export function restOk(heldAssignments: Iterable<Assignment>, shiftById: Record<
 function clearOfOutsideShifts(facts: Pick<DayFacts, 'outsideShiftsNear'>, date: string, st: Timed): boolean {
   const near = facts.outsideShiftsNear(date);
   if (!near.length) return true;
-  const ours = { date, startTime: st.startTime, endTime: st.endTime };
+  const ours = occurrenceOf(date, st);
   return !near.some((outside) => clashes(ours, outside));
 }
 

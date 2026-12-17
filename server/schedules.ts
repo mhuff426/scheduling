@@ -24,6 +24,7 @@ import { draftFingerprint, STALE_DRAFT, type GeneratorDraft } from './generatorD
 import { agentRunFor, RUN_PENDING } from './agentRuns.js';
 import { dropScheduleLogs } from './agentRunLog.js';
 import { outsideShiftProblem, savedShiftClashing } from './outsideShifts.js';
+import { occurrenceOf } from '../shared/dayFacts.js';
 import type {
   Assignment, BuildPerson, BuildScheduleRequest, Cadence, ContractorShift, Db, OutsideShift, PersonValues, RebuildScheduleRequest,
   Schedule, SeatHolder,
@@ -279,7 +280,7 @@ export function outsideShiftClash(
   for (const o of outsideShifts) {
     const type = typeById.get(o.outsideShiftTypeId);
     if (!type) continue;
-    const held = savedShiftClashing(only, o.userId, { date: o.date, startTime: type.startTime, endTime: type.endTime });
+    const held = savedShiftClashing(only, o.userId, occurrenceOf(o.date, type));
     if (!held) continue;
     const name = db.users.find((u) => u.id === o.userId)?.name ?? o.userId;
     return `${name}'s ${held.shiftType.name} shift on ${held.date} clashes with an outside shift on ${o.date}. Run the build again to plan around it.`;

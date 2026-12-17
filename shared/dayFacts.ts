@@ -16,6 +16,9 @@ export type Timed = Pick<ShiftType, 'startTime' | 'endTime'>;
 // type's times on a date.
 export type Occurrence = Timed & { date: string };
 
+// `timed`'s times on `date`.
+export const occurrenceOf = (date: string, { startTime, endTime }: Timed): Occurrence => ({ date, startTime, endTime });
+
 export interface DayFacts {
   mustOff(date: string): { affordable: boolean } | null;
   isAway(date: string): boolean;
@@ -96,7 +99,7 @@ export function outsideShiftFactsOf(
   const mine: Occurrence[] = [];
   for (const o of db.outsideShifts ?? []) {
     const t = o.userId === userId ? types.get(o.outsideShiftTypeId) : undefined;
-    if (t) mine.push({ date: o.date, startTime: t.startTime, endTime: t.endTime });
+    if (t) mine.push(occurrenceOf(o.date, t));
   }
   return outsideShiftFacts(mine);
 }
