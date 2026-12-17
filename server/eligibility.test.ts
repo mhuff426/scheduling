@@ -1,7 +1,7 @@
 // Smoke test: tsx server/eligibility.test.ts
 import assert from 'assert';
 import {
-  checkEligibility, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY, scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings,
+  checkEligibility, restOk, GENERATOR_POLICY, ADMIN_REASSIGN_POLICY, TRADE_POLICY, scheduleHeldShifts, indexedHeldShifts, scheduleEligibility, needsConfirmation, parseConfirmedWarnings,
 } from './eligibility.js';
 import { outsideShiftFacts } from '../shared/dayFacts.js';
 import type { EligibilityPolicy, HeldShifts } from './eligibility.js';
@@ -27,10 +27,11 @@ const POLICIES: [string, EligibilityPolicy][] = [
 function check({
   person = mkUser(), date = '2099-01-10', shiftType = day, assignments = [] as Assignment[],
   facts = noFacts, policy = TRADE_POLICY as EligibilityPolicy, held = undefined as HeldShifts | undefined,
+  types = shiftTypes,
 } = {}) {
   return checkEligibility({
-    person, date, shiftType, shiftTypes, facts, policy,
-    held: held ?? scheduleHeldShifts(assignments, person.id, shiftTypes),
+    person, date, shiftType, shiftTypes: types, facts, policy,
+    held: held ?? scheduleHeldShifts(assignments, person.id, types),
   });
 }
 
@@ -119,76 +120,86 @@ for (const [name, policy] of POLICIES) {
   const backup: ShiftType = { ...day, id: 'backup', name: 'Backup', startTime: '00:00', endTime: '23:59', standby: true };
   const accNight: ShiftType = { ...day, id: 'accNight', name: 'Acc Night', startTime: '19:00', endTime: '07:00' };
   const accDay: ShiftType = { ...day, id: 'accDay', name: 'Acc Day', startTime: '07:00', endTime: '19:00' };
-  // A standby shift that runs overnight, so a shift the next date can start during it.
   const accShort: ShiftType = { ...day, id: 'accShort', name: 'ACC Short', startTime: '10:00', endTime: '22:00' };
+  // A standby shift that runs overnight, so a shift the next date can start during it.
   const onCall: ShiftType = { ...day, id: 'onCall', name: 'On Call', startTime: '18:00', endTime: '08:00', standby: true };
-  Object.assign(shiftTypes, { backup, accNight, accDay, accShort, onCall });
+  // Kept to this block: later cases see only the shared shift types.
+  const types: Record<string, ShiftType> = { ...shiftTypes, backup, accNight, accDay, accShort, onCall };
   for (const [name, policy] of POLICIES) {
     // On Call on the 1st runs to 08:00 on the 2nd: an Acc Day at 07:00 starts during it.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-02', shiftType: accDay, assignments: [A('b', '2099-03-01', 'onCall')] }),
+      check({ types, policy, date: '2099-03-02', shiftType: accDay, assignments: [A('b', '2099-03-01', 'onCall')] }),
       { eligible: false, reason: 'That shift would start while Ben is on their On Call standby shift.' }, `${name}: starts during standby`
     );
     // The other way round: On Call on the 1st would contain the start of a held Acc Day.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-01', shiftType: onCall, assignments: [A('b', '2099-03-02', 'accDay')] }),
+      check({ types, policy, date: '2099-03-01', shiftType: onCall, assignments: [A('b', '2099-03-02', 'accDay')] }),
       { eligible: false, reason: "Ben's Acc Day shift would start during that On Call standby shift." }, `${name}: standby contains a held start`
     );
     // The night started before standby, so it may run into it, whichever is held.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-01', 'accNight')] }),
+      check({ types, policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-01', 'accNight')] }),
       { eligible: true, warnings: [] }, `${name}: Backup after an Acc Night`
     );
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-01', shiftType: accNight, assignments: [A('b', '2099-03-02', 'backup')] }),
+      check({ types, policy, date: '2099-03-01', shiftType: accNight, assignments: [A('b', '2099-03-02', 'backup')] }),
       { eligible: true, warnings: [] }, `${name}: Acc Night before a Backup`
     );
     // A day shift may start the morning after standby, with no rest between.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-03', shiftType: accDay, assignments: [A('b', '2099-03-02', 'backup')] }),
+      check({ types, policy, date: '2099-03-03', shiftType: accDay, assignments: [A('b', '2099-03-02', 'backup')] }),
       { eligible: true, warnings: [] }, `${name}: Acc Day after a Backup`
     );
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-03', 'accDay')] }),
+      check({ types, policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-03', 'accDay')] }),
       { eligible: true, warnings: [] }, `${name}: Backup before an Acc Day`
     );
     // ACC Short ends 22:00 the day before, two hours before Backup starts.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-01', shiftType: accShort, assignments: [A('b', '2099-03-02', 'backup')] }),
+      check({ types, policy, date: '2099-03-01', shiftType: accShort, assignments: [A('b', '2099-03-02', 'backup')] }),
       { eligible: true, warnings: [] }, `${name}: ACC Short before a Backup`
     );
     // One shift a day still applies to standby.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-02', shiftType: accNight, assignments: [A('b', '2099-03-02', 'backup')] }),
+      check({ types, policy, date: '2099-03-02', shiftType: accNight, assignments: [A('b', '2099-03-02', 'backup')] }),
       { eligible: false, reason: 'Ben already works a shift that day.' }, `${name}: Acc Night the same day as a Backup`
     );
     // On Call on the 1st ends at 08:00 on the 2nd: a Day starting then is allowed,
     // whichever is held.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-02', assignments: [A('b', '2099-03-01', 'onCall')] }),
+      check({ types, policy, date: '2099-03-02', assignments: [A('b', '2099-03-01', 'onCall')] }),
       { eligible: true, warnings: [] }, `${name}: starts exactly when standby ends`
     );
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-01', shiftType: onCall, assignments: [A('b', '2099-03-02', 'day')] }),
+      check({ types, policy, date: '2099-03-01', shiftType: onCall, assignments: [A('b', '2099-03-02', 'day')] }),
       { eligible: true, warnings: [] }, `${name}: standby ends exactly when a held shift starts`
     );
-    // A shift starting exactly when standby begins falls on the standby's own date.
+    // A shift starting exactly when standby begins falls on the standby's own
+    // date, so one shift a day blocks it before the standby rule is reached:
+    // a shift on another date can't start at that instant. (The rule's own
+    // boundary is checked directly below.)
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-01', shiftType: { ...accDay, startTime: '18:00', endTime: '23:00' }, assignments: [A('b', '2099-03-01', 'onCall')] }),
+      check({ types, policy, date: '2099-03-01', shiftType: { ...accDay, startTime: '18:00', endTime: '23:00' }, assignments: [A('b', '2099-03-01', 'onCall')] }),
       { eligible: false, reason: 'Ben already works a shift that day.' }, `${name}: starts exactly when standby begins`
     );
     // Two standby shifts: Backup on the 2nd would start during On Call on the 1st.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-01', 'onCall')] }),
+      check({ types, policy, date: '2099-03-02', shiftType: backup, assignments: [A('b', '2099-03-01', 'onCall')] }),
       { eligible: false, reason: 'That shift would start while Ben is on their On Call standby shift.' }, `${name}: standby during standby`
     );
     // Two counting shifts still need 8 hours: Acc Night on the 1st ends 07:00
     // on the 2nd, just as an Acc Day would start.
     assert.deepStrictEqual(
-      check({ policy, date: '2099-03-02', shiftType: accDay, assignments: [A('b', '2099-03-01', 'accNight')] }),
+      check({ types, policy, date: '2099-03-02', shiftType: accDay, assignments: [A('b', '2099-03-01', 'accNight')] }),
       { eligible: false, reason: 'Ben would have less than 8 hours of rest around that shift.' }, `${name}: counting shifts still need rest`
     );
   }
+  // The standby rule's own boundary, past one shift a day: standby's start
+  // counts as during it. A shift starting at 18:00, as On Call does, starts
+  // during it; one starting a minute earlier only runs into it.
+  const held = [A('b', '2099-03-01', 'onCall')];
+  assert.strictEqual(restOk(held, types, '2099-03-01', { ...accDay, startTime: '18:00', endTime: '23:00' }), false, 'starts exactly when standby begins');
+  assert.strictEqual(restOk(held, types, '2099-03-01', { ...accDay, startTime: '17:59', endTime: '23:00' }), true, 'starts a minute before standby');
 }
 
 // ---- outside shifts are hard rules under every policy: no other shift that
