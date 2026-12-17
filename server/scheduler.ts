@@ -22,7 +22,7 @@ import type {
   User,
 } from '../shared/types.js';
 import {
-  checkEligibility, dbDayFacts, GENERATOR_POLICY, indexedHeldShifts, isAway, isOvernight, isSchedulableDay,
+  checkEligibility, GENERATOR_POLICY, indexedHeldShifts, isAway, isOvernight, isSchedulableDay, outsideShiftFactsOf, schedulableDays,
   unaffordableMustOffDays,
 } from './eligibility.js';
 import type { DayFacts, HeldShifts } from './eligibility.js';
@@ -425,18 +425,14 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft): ScheduleSumm
     // days are counted the way the generator's look-ahead counts them, with
     // affordability recomputed live (without this schedule's own charges).
     if (charge > 0) {
-      const facts = dbDayFacts(db, u, schedule);
-      let schedulableDays = 0;
-      for (const d of eachDate(schedule.startDate, schedule.endDate)) {
-        if (isSchedulableDay(u, d, facts, shiftDates.has(d))) schedulableDays++;
-      }
-      const unavoidable = clamp(required - schedulableDays, 0, charge);
+      const schedulable = schedulableDays(db, u, schedule, shiftDates);
+      const unavoidable = clamp(required - schedulable, 0, charge);
       const unresolved = charge - unavoidable;
       if (unavoidable > 0 || unresolved > 0) {
         const parts: string[] = [];
         if (unavoidable > 0) {
           parts.push(
-            `${unavoidable} unavoidable (only ${schedulableDays} schedulable day${schedulableDays === 1 ? '' : 's'} for ${required} required)`
+            `${unavoidable} unavoidable (only ${schedulable} schedulable day${schedulable === 1 ? '' : 's'} for ${required} required)`
           );
         }
         if (unresolved > 0) {
@@ -674,6 +670,7 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
         return mustOffKeys.has(key) ? { affordable: !unaffordable.has(key) } : null;
       },
       isAway: (date: string) => isAway(db, u.id, date),
+      ...outsideShiftFactsOf(db, u.id),
     }])
   );
   const eligible = (u: User, date: string, st: ShiftType) =>
@@ -792,21 +789,23 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   };
 
   // 1 when assigning `st` on `date` would cut into the recovery days owed for
-  // the user's most recent stretch of consecutive worked days; 0 otherwise.
-  // Continuing the same shift type with no gap is a run continuation, governed
-  // by the run caps — not a return from rest.
+  // the user's most recent stretch of consecutive worked days (outside shifts
+  // included); 0 otherwise. Continuing the same shift type with no gap is a
+  // run continuation, governed by the run caps — not a return from rest.
   const recoveryPenalty = (u: User, date: string, st: ShiftType) => {
     const byDate = heldByDate.get(u.id);
+    const facts = factsView.get(u.id);
+    const worked = (d: string) => byDate.has(d) || !!facts.outsideShift(d);
     let gap = 0;
     let cursor = prevDay(date);
-    while (cursor >= startDate && !byDate.has(cursor)) {
+    while (cursor >= startDate && !worked(cursor)) {
       gap++;
       cursor = prevDay(cursor);
     }
-    if (!byDate.has(cursor)) return 0; // hasn't worked yet this block
-    if (gap === 0 && byDate.get(cursor).shiftTypeId === st.id) return 0;
+    if (cursor < startDate) return 0; // hasn't worked yet this block
+    if (gap === 0 && byDate.get(cursor)?.shiftTypeId === st.id) return 0;
     let streak = 0;
-    while (cursor >= startDate && byDate.has(cursor)) {
+    while (cursor >= startDate && worked(cursor)) {
       streak++;
       cursor = prevDay(cursor);
     }

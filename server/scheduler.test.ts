@@ -642,6 +642,21 @@ assert.strictEqual(recoveryNeed(9), 2);
   );
 }
 
+// ---- outside-shift days are worked days for recovery days: after a 5-day
+// stretch of ER shifts, A owes 2 days off, so B (continuing her run) takes
+// days 6 and 7 although A has worked nothing here and B has worked 5 ----
+{
+  const W: ShiftType = { id: 'w', name: 'W', startTime: '08:00', endTime: '16:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888' };
+  const db = mkDb([mkUser('a', 'A', { requiredShifts: null }), mkUser('b', 'B', { requiredShifts: null })], [W]);
+  // An early ER shift, 05:00-07:00, leaves rest for the next day's W.
+  db.outsideShiftTypes = [{ id: 'ost-er', name: 'ER', startTime: '05:00', endTime: '07:00', allowedRoles: [] }];
+  db.outsideShifts = [1, 2, 3, 4, 5].map((n) => ({ id: `os${n}`, userId: 'a', date: `2026-09-0${n}`, outsideShiftTypeId: 'ost-er' }));
+  const r = generateSchedule(db, { startDate: '2026-09-01', endDate: '2026-09-08' });
+  const who = (date: string) => r.assignments.find((x) => x.date === date)?.userId;
+  assert.deepStrictEqual([1, 2, 3, 4, 5].map((n) => who(`2026-09-0${n}`)), ['b', 'b', 'b', 'b', 'b'], 'A is never on an outside-shift day');
+  assert.deepStrictEqual([who('2026-09-06'), who('2026-09-07')], ['b', 'b'], 'A rests 2 days after her ER stretch');
+}
+
 // ---- chaining a different shift type right after a run is discouraged
 {
   const G: ShiftType = { id: 'g', name: 'G', startTime: '09:00', endTime: '17:00', frequency: 'daily', dayOfWeek: null, staffRequired: 1, standby: false, color: '#888888', minRun: 3, maxRun: 3 };

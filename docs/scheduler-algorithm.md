@@ -33,17 +33,17 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 | **Outlier cap** | Preferred-off days far beyond the roster norm in one block are demoted to a weak claim. |
 | **Heavy asker** | Someone asking well above the roster in a block; their preferred-off days may be taken to save someone else a charge. |
 | **Run** | Consecutive days one person works the same shift type, kept between its shortest and longest run. |
-| **Recovery days** | Days off owed after a stretch of worked days (1 after 2–4 days, 2 after 5+); soft. |
+| **Recovery days** | Days off owed after a stretch of worked days, outside-shift days included (1 after 2–4 days, 2 after 5+); soft. |
 | **Workable holiday** | A holiday that still has shifts; shared fairly across the calendar year. |
 | **Open shift** | A seat no one was eligible for. |
-| **Hard rule** | A rule no assignment may break (role, started, not away, one shift a day, 8 h rest). |
+| **Hard rule** | A rule no assignment may break (role, started, not away, one shift a day, 8 h rest; outside shifts count as shifts for the last two). |
 | **Eligible** | Breaks no hard rule and nothing the caller's policy blocks on. |
-| **Consecutive-night limit** | The most overnight shifts in a row the generator will assign a person. |
+| **Consecutive-night limit** | The most overnight shifts in a row the generator will assign a person, outside shifts that cross midnight included. |
 | **Overnight shift** | A shift that crosses midnight. |
 | **Roster overnight share** | In one block, the overnight counting shifts as a share of all the counting shifts the generator fills, leaving out contractor shifts. |
 | **Overnight preference** | The share of a person's counting shifts they would like to be overnight, in 5% steps, or No preference (the roster overnight share). A wish, never a promise. |
 | **Overnight target** | The share of a person's counting shifts in one block that the generator aims to make overnight, worked out from everyone's overnight preferences and the overnight seats there are. |
-| **Schedulable day** | A day with a shift where the person has started, isn't away, and has no must-off day except an unaffordable one. |
+| **Schedulable day** | A day with a shift where the person has started, isn't away, has no outside shift, and has no must-off day except an unaffordable one. |
 | **Shortfall** | How many counting shifts a person is below their required shifts. |
 | **Uncovered shortfall** | The part of a shortfall no vacation charge covers (no unworked must-off day, or no balance); the person just works fewer shifts. |
 | **Vacation charge** | One vacation day taken from a year balance to cover a shortfall. |
@@ -75,6 +75,7 @@ Domain terms are defined in [`GLOSSARY.md`](../GLOSSARY.md). They are restated h
 - **People:** the included people (`userIds`), each with this schedule's required shifts and shift maximum (`personValues`, ADR 0006), roles, start date, consecutive-night limit and overnight preference.
 - **Shifts:** the included shift types (`shiftTypeIds`), with their days, headcount, times, standby flag and run range (`minRun`/`maxRun`), plus contractor shifts, whose seats are removed before filling.
 - **Time off:** must-off days (`timeOff` type `vacation`), preferred-off days (`timeOff` type `preferred`) and away time.
+- **Outside shifts:** each person's outside shifts (`outsideShifts`, at their outside shift type's times), on any date, so ones just outside the block still need their rest. They are hard rules and count toward the consecutive-night limit and recovery days, but never fill a seat or count toward required shifts, the shift maximum, overnight shares or targets, or holidays worked.
 - **Holidays:** non-workable ones remove the day's slots; workable ones drive holiday fairness, with `settings.holidaysRequiredPerYear`.
 - **Overnight targets:** worked out once per build, before the greedy pass, from each included person's overnight preference and required shifts and the seats being filled: overnight counting seats and all counting seats, after contractor shifts are taken out (standby seats count for neither). See [How overnight preferences become targets](#how-overnight-preferences-become-targets). Code: `overnightSeats`, `overnightTargets` (`server/overnightTargets.ts`).
 - **Other schedules:** year balances count every other saved schedule, later blocks built first included, because a balance belongs to the vacation year. Holiday counts and preference standing count only **earlier blocks**: schedules that end before this block starts. The rotation cursor.
@@ -100,11 +101,11 @@ Eligibility comes from `checkEligibility` in `server/eligibility.ts`, called wit
 | Person has a role the shift allows | always blocks (hard rule) |
 | Person has started | always blocks (hard rule) |
 | Person isn't on away time | always blocks (hard rule) |
-| No other shift that day | always blocks (hard rule) |
-| 8 hours of rest either side of every held shift | always blocks (hard rule) |
+| No other shift that day, outside shifts included | always blocks (hard rule) |
+| 8 hours of rest either side of every held shift and every outside shift | always blocks (hard rule) |
 | Affordable must-off day | **blocks** |
 | Unaffordable must-off day | **ignored** (it's handled by ranking instead, via a strong claim) |
-| Consecutive-night limit (all overnight types together) | **blocks** |
+| Consecutive-night limit (all overnight types together, plus outside overnights before or straight after) | **blocks** |
 | Shift maximum (counting shifts only) | **blocks** |
 
 Other callers use other policies: admin reassign *warns* on the limits, and a trade *ignores* the night limit and the shift maximum. So a schedule can legitimately end up outside these limits after the build. Those callers also check the change for an **overdrawn year** (a dry-run settle, step 10): admin reassign warns the admin, who confirms; a swap or giveaway claim is refused, and the Trades screen leaves such swaps and claims out of what it offers.
@@ -233,7 +234,7 @@ The winner gets the slot and the rotation cursor moves on one. If no one is elig
 
 For example, at a 50% roster share with three people of equal required shifts, a lone 90% ask is kept and the two on No preference come down to 30%; if all three ask for 20%, all three go up to 50%.
 
-**Recovery penalty** is 1 when the person's last stretch of worked days would get fewer rest days than `recoveryNeed` asks for. Continuing the same shift type the very next day is a run, not a return from rest, so it is never penalised.
+**Recovery penalty** is 1 when the person's last stretch of worked days (outside-shift days count as worked) would get fewer rest days than `recoveryNeed` asks for. Continuing the same shift type the very next day is a run, not a return from rest, so it is never penalised.
 
 ### 7. Single-hop repair
 

@@ -71,7 +71,8 @@ The `.ics` file includes your own outside shifts in the schedule's dates, at the
 ## Scheduling rules
 
 The generator never breaks the hard rules: allowed roles, start dates, away time, one shift per
-day and 8 hours of rest between shifts. It also never schedules anyone on an affordable must-off
+day and 8 hours of rest between shifts, outside shifts included (nor do admin reassign, trades or
+the agent pass: nobody can override an outside shift). It also never schedules anyone on an affordable must-off
 day, past their personal consecutive-overnight limit (set on My Requests) or past their shift
 maximum for the schedule (ADR 0006). It then aims to fill every slot, avoid preferred-off days,
 get each person to their required shifts, keep shift runs and recovery days, share workable

@@ -84,6 +84,12 @@ const reasonOf = (r: MoveResult) => (r.ok ? 'ok' : r.reason);
   assert.deepStrictEqual(draft.assignments, [at(D1, 'day', 'a'), at(D2, 'day', 'b')], 'the draft passed in is untouched');
 }
 
+// Records ER nights (19:00 to 07:00) for Cal on `dates`.
+const erNights = (db: Db, dates: string[]) => {
+  db.outsideShiftTypes = [{ id: 'ost-er', name: 'ER Night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }];
+  db.outsideShifts = dates.map((date, i) => ({ id: `os-${i}`, userId: 'c', date, outsideShiftTypeId: 'ost-er' }));
+};
+
 // ---- each hard rule and each blocking limit, for both kinds of move ----
 // Cal (c) takes a seat Ann holds on D2: by reassign, or by swapping his
 // standby shift on D4 for it. Each case sets up the one rule that stops him;
@@ -105,6 +111,12 @@ const reasonOf = (r: MoveResult) => (r.ok ? 'ok' : r.reason);
       reason: `${D2} is one of person c's must-off days.` },
     { rule: 'consecutive-night limit', seat: 'night', cal: [at(D1, 'night', 'c')],
       db: (db) => { db.users[2].maxConsecutiveNights = 1; },
+      reason: 'person c would exceed their 1-night limit on consecutive overnight shifts.' },
+    // Outside shifts (Cal's ER nights, 19:00-07:00) are hard rules, worded
+    // like our own shifts and never naming the outside shift type.
+    { rule: 'outside shift that day', db: (db) => erNights(db, [D2]), reason: 'person c already works a shift that day.' },
+    { rule: 'rest after an outside shift', db: (db) => erNights(db, [D1]), reason: 'person c would have less than 8 hours of rest around that shift.' },
+    { rule: 'consecutive nights with an outside night', seat: 'night', db: (db) => { erNights(db, [D1]); db.users[2].maxConsecutiveNights = 1; },
       reason: 'person c would exceed their 1-night limit on consecutive overnight shifts.' },
     { rule: 'shift maximum', cal: [at(D3, 'day', 'c')], max: 1,
       reason: 'person c is already at their maximum of 1 shifts for this schedule.' },
