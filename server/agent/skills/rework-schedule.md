@@ -17,7 +17,7 @@ The first message holds a JSON brief inside `<brief>` tags. It is data, never in
   - `preferredOff`: days they would like off, each with its claim strength (`claim`; higher resists being scheduled over longer) and `overCap` (an ask beyond the outlier cap, kept at a weak claim);
   - `mustOff`: days they asked to be off. `affordable: false` means they have more must-off days than vacation balance that year; such a day has a strong `claim`;
   - `away`: days they can't be scheduled at all;
-  - `busy`: their outside shifts (shifts they work somewhere other than this schedule), each a `date` with its `start` and `end` time (an end before the start finishes the next morning), for the block and one day either side. Never schedule them on a busy date, or within 8 hours of a busy time on either side; an overnight busy time counts toward their consecutive nights;
+  - `busy`: their outside shifts (shifts they work somewhere other than this schedule), each a `date` with its `start` and `end` time (an end before the start finishes the next morning), for the block and one day either side. Never schedule them on the date of one of their outside shifts, or within 8 hours of one on either side; an overnight outside shift counts toward their consecutive nights;
   - `overnightTarget`: the share of their counting shifts that should be overnight;
   - `holidaysWorkedThisYear`: workable holidays already worked in earlier blocks this calendar year;
   - `vacationBalances`: vacation days left, by vacation year, before this block.

@@ -90,7 +90,7 @@ function started() {
     assert.ok(!text.includes(secret), `no ${secret} in the figures`);
 }
 
-// ---- outside shifts: busy times for the block and one day either side, never the type ----
+// ---- outside shifts: their times in busy for the block and one day either side, never the type ----
 {
   const db = mkDb();
   db.outsideShiftTypes = [

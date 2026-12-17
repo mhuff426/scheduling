@@ -93,7 +93,7 @@ for (const type of ['vacation', 'preferred'] as const) {
   const db = mkDb();
   db.timeOff.push({ id: 't1', userId: 'ann', date: '2050-01-05', type });
   assert.deepEqual(refusal(recordOutsideShift(db, as(db, 'ann'), { date: '2050-01-05', outsideShiftTypeId: 'ost-er' })),
-    { reason: 'conflict', message: 'There is a day-off request on that day. Remove the request first.' });
+    { reason: 'conflict', message: 'There is a must-off or preferred-off request on that day. Remove the request first.' });
   value(recordOutsideShift(db, as(db, 'ann'), { date: '2050-01-06', outsideShiftTypeId: 'ost-er' }));
 }
 

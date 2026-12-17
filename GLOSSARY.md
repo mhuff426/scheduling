@@ -149,6 +149,10 @@ _Avoid_: External shift, outside cover, other-unit shift
 A kind of outside shift an admin defines, with its times and roles, that people pick from when they record an outside shift. It is not a shift type: no schedule is made of it.
 _Avoid_: External shift type
 
+**Held outside shift**:
+An outside shift recorded during a rebuild that clashes only with the schedule being rebuilt. The rebuild plans around it and saves it with the rebuilt schedule; cancelling the rebuild drops it.
+_Avoid_: Pending outside shift, draft outside shift
+
 ## Preferences
 
 **Overnight preference**:

@@ -101,7 +101,7 @@ export function outsideShiftProblem(
   // A date never holds both an outside shift and a must-off or preferred-off
   // request (requestMustOff refuses the reverse). Away time may overlap.
   if (db.timeOff.some((t) => t.userId === person.id && t.date === date))
-    return refuse('conflict', 'There is a day-off request on that day. Remove the request first.');
+    return refuse('conflict', 'There is a must-off or preferred-off request on that day. Remove the request first.');
   // No saved schedule may ever clash with an outside shift.
   const outside = occurrenceOf(date, type);
   const others = db.schedules.filter((s) => s.id !== opts.rebuilding);

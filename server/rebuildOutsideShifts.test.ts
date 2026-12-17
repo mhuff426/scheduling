@@ -139,7 +139,7 @@ const withKey: SchedulingAgent = { run: async () => {} };
   const old = build(db, 1);
   const date = dateOf(old, 'a');
   const er = { userId: 'a', date, outsideShiftTypeId: 'er' };
-  // Refused up front as a record would be: a held one per date, and a day-off request.
+  // Refused up front as a record would be: a held one per date, and a must-off or preferred-off request.
   assert.strictEqual(refusalOf(rebuildSchedule(db, as(db, 'admin'), rebuildInput(db, old, [er, er]))),
     'conflict: There is already an outside shift on that day. Remove it first.');
   assert.strictEqual(refusalOf(rebuildSchedule(db, as(db, 'admin'), rebuildInput(db, old, [{ ...er, outsideShiftTypeId: 'gone' }]))),
