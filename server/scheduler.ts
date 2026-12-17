@@ -534,14 +534,11 @@ export interface GeneratorFigures {
   pacing: Record<string, Record<string, number>> | null;
 }
 
-// Pacing's allowance for a run: the longest finite maximum run among the
-// counting shift types, or, if none has one, the longest minimum run; at
-// least 1.
-function pacingBuffer(countingTypes: ShiftType[]): number {
-  const bounds = countingTypes.map(runBounds);
-  const maxRuns = bounds.map((b) => b.max).filter(Number.isFinite);
-  return Math.max(1, ...(maxRuns.length ? maxRuns : bounds.map((b) => b.min)));
-}
+// How many counting shifts ahead of their pace someone may get. Kept at 1
+// so open shifts spread evenly across the block; a run still shorter than
+// its minimum is never cut by pacing (see the eligibility check), so runs
+// need no extra allowance here.
+const PACING_BUFFER = 1;
 
 // Each person's pace through the block: through date d they may hold
 // ceil(required × share) + buffer counting shifts, where the share is their
@@ -639,7 +636,7 @@ export function generatorFigures(
   const countingTypes = includedShiftTypes(db, { shiftTypeIds }).filter(isCountingShiftType);
   const seatDates = new Set(seats.map((s) => s.date));
   const pacing = seatsLeftOpen(capacity) > 0
-    ? pacingFor(people, required, pacingBuffer(countingTypes), [...eachDate(startDate, endDate)], (u) => {
+    ? pacingFor(people, required, PACING_BUFFER, [...eachDate(startDate, endDate)], (u) => {
       const facts = generatorDayFacts(db, u.id, unaffordable);
       return (d) => isSchedulableDay(u, d, facts, seatDates.has(d));
     })

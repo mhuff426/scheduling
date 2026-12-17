@@ -2433,6 +2433,26 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
     }
   }
 
+  // ---- a long maximum run doesn't let people get far ahead of their pace
+  {
+    // As above, but day shifts may run up to 5 days. People are kept within
+    // one shift of their pace whatever the run limits, so the 12 open shifts
+    // aren't piled into the end of the block: at least a third of them fall
+    // before its last third. (Let people run 5 ahead and all 12 fall from
+    // June 19 on.)
+    const day5: ShiftType = { ...day, maxRun: 5 };
+    for (const cursor of [0, 1, 2]) {
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C')], [day5]), 6);
+      db.meta.rotationCursor = cursor;
+      const r = generateSchedule(db, block);
+      const open = openDates(r);
+      assert.strictEqual(open.length, 12, `cursor ${cursor}: ${open}`);
+      const early = open.filter((d) => d < '2026-06-21').length;
+      assert.ok(early >= 4, `cursor ${cursor}: at least a third of the open shifts fall before the last third: ${open}`);
+      assert.deepStrictEqual(r.counts, { a: 6, b: 6, c: 6 }, `cursor ${cursor}`);
+    }
+  }
+
   // ---- pacing reads required shifts as the capacity check does: lowered to schedulable days
   {
     // 30 day seats. A, B and C owe 6 each; D owes 12 but is away until June

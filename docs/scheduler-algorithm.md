@@ -249,8 +249,7 @@ Each person's pace is worked out once per build, in `generatorFigures().pacing`:
 ```
 pace(d) = ceil(required shifts × share(d)) + buffer
 share(d) = their schedulable days up to and including d ÷ their schedulable days in the whole block
-buffer   = the longest finite maximum run among the included counting shift types;
-           if none has one, the longest minimum run; at least 1
+buffer   = 1
 ```
 
 The share is measured against the person's own schedulable days, so someone with must-off days late in the block isn't held back early in it: they are paced over the days they can work. Someone with no schedulable days isn't paced.
@@ -329,7 +328,7 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 | `rescueBudget` | 1,200 | `generateSchedule` | Total `tryRescue` calls across the whole rescue phase. |
 | Rescue rounds | `people + 1` | `generateSchedule` | Most rescue rounds. |
 | `REST_MINUTES` | 480 (8 h) | eligibility.ts | Minimum rest either side of a shift; waived next to a standby shift. |
-| Pacing buffer | longest finite max run of the counting types, else longest min run, at least 1 | `pacingBuffer` | How far ahead of their pace someone may get. A bigger buffer lets people get further ahead, so more open shifts are left near the end. |
+| Pacing buffer | 1 | `PACING_BUFFER` | How far ahead of their pace someone may get. A bigger buffer lets people get further ahead, so more open shifts are left near the end. Runs need no allowance here: pacing never cuts a run below its minimum. |
 
 ---
 
@@ -342,7 +341,7 @@ The same function runs after admin reassigns, once the reassign has re-settled t
 - **Standby is filled last.** Every counting seat in the block, repair and the open-shift retry included, is filled before any standby seat (step 9b). So a standby run, whatever its minimum, never holds someone on a day a counting seat needed them, and a standby seat is left open rather than a counting seat. When people are scarce, this can leave more standby seats open than filling both kinds day by day did.
 - **Standby slots go to people who don't need counting shifts.** On a standby slot, people at or above their required shifts go first, so people who still need counting shifts don't lose a day to standby. Among people on the same side of their required shifts, whoever has the most slack goes first, since they can best afford to lose the day. Standby duty rotates by who has held that standby type least.
 - **More seats than required shifts leaves open shifts.** The generator gives no one more than their required shifts (ADR 0012), so when a block's counting seats outnumber everyone's required shifts added up, the rest are left as open shifts for people to pick up, even if someone could have worked them. [Pacing](#pacing) spreads them across the block.
-- **Pacing still leaves more open shifts near the end.** Seats being plentiful, everyone tends to run a buffer ahead of their pace, so they reach their required shifts about buffer ÷ required shifts of the way before the block ends, and the open shifts thicken towards it. In the Jan–Mar 2027 block (buffer 4), the 47 open counting shifts went from all on or after Mar 9 to 10 in February, 8 in early March and 29 from Mar 16 on.
+- **Pacing still leaves somewhat more open shifts near the end.** Seats being plentiful, everyone tends to run up to the buffer (plus rounding) ahead of their pace, so they reach their required shifts a little before the block ends. The buffer is 1 to keep this small. In the Jan–Mar 2027 block, the 47 open counting shifts went from all on or after Mar 9 to about 5, 3, 8, 9, 8 and 14 in each half-month. A buffer sized to the longest maximum run (4 there) left 29 of them from Mar 16 on.
 - **Rescue chains may take a heavy asker's preferred-off day, or a demoted one,** to save someone else a charge. They never take a protected day.
 - **Holiday fairness is counted by calendar year of the block's start.** A block that crosses New Year counts its January holidays toward the start year.
 - **Asking for fewer overnight shifts is met only as far as others take them.** When overnight seats are scarce, asks above the roster share are kept and everyone else comes down; when they are plentiful, everyone goes up by the same points, low askers included. So a low ask lowers someone's target only when others ask for more, and even then the generator only steers toward the target (tier 14, below claims, required shifts, runs and recovery days): overnight shifts nobody else can take still go to the low asker.
