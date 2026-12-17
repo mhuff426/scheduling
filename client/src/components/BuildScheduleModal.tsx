@@ -330,6 +330,10 @@ function PeopleStep({ draft, update, db, block }: StepProps) {
   return (
     <fieldset className="build-fieldset">
       <legend>Who can be scheduled in this block</legend>
+      <p className="muted small">
+        The generator gives each person no more than their Required shifts. A blank Required means none: the
+        generator gives that person no counting shifts (they can still pick up open shifts).
+      </p>
       <div className="build-people">
         {db.users.map((u) => (
           <div key={u.id} className={`build-person ${draft.people[u.id]?.included ? '' : 'excluded'}`}>
@@ -354,9 +358,9 @@ function PeopleStep({ draft, update, db, block }: StepProps) {
 
 const usualLabel = (user: User) => usualText(user) || 'none';
 
-// A person's Required for this schedule (blank = none), marked "changed" with
-// a reset when it differs from their usual value. Disabled while the person
-// is unchecked.
+// A person's Required for this schedule (blank = none: the generator gives
+// them no counting shifts), marked "changed" with a reset when it differs
+// from their usual value. Disabled while the person is unchecked.
 function RequiredInput({ user, row, onChange }: {
   user: User; row: PersonDraft; onChange: (text: string) => void;
 }) {
