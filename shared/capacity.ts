@@ -25,7 +25,7 @@ export function scheduleCapacity(
   schedule: {
     startDate: string;
     endDate: string;
-    shiftTypeIds: string[];
+    shiftTypeIds?: string[] | null; // left out, every shift type (scheduleSlots)
     contractorShifts?: Slot[];
     personValues: Record<string, Pick<PersonValues, 'requiredShifts'>>;
   }

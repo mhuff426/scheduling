@@ -14,6 +14,7 @@ import { isOvernight, restOk, withinConsecutiveNightLimit } from './eligibility.
 import { hasRequiredRole } from '../shared/roles.js';
 import { isAway, isBeforeStart } from '../shared/dayFacts.js';
 import { settleSchedule, yearBalance } from '../shared/settlement.js';
+import { scheduleCapacity, seatsLeftOpen } from '../shared/capacity.js';
 import type { Assignment, Db, ScheduleDraft, ShiftType, TimeOff, User, VacationCharge } from '../shared/types.js';
 
 // Vacation days charged per person, from a schedule's dated charges.
@@ -2429,6 +2430,27 @@ const mkNoSlackDb = (aDay1: 'must-off' | 'away') => {
       assert.strictEqual(open.length, 12, `cursor ${cursor}: ${open}`);
       assert.ok(inEachThird(open), `cursor ${cursor}: open shifts spread across the block: ${open}`);
       assert.deepStrictEqual(r.counts, { a: 6, b: 6, c: 6 }, `cursor ${cursor}: everyone still has their required shifts`);
+    }
+  }
+
+  // ---- pacing reads required shifts as the capacity check does: lowered to schedulable days
+  {
+    // 30 day seats. A, B and C owe 6 each; D owes 12 but is away until June
+    // 25, so D can work only 5 (June 26-30). Required shifts add up to 30,
+    // but the capacity check counts 23: 7 seats are left open, so the block
+    // is paced. Unpaced, A, B and C would have their 6 by June 18 and every
+    // open shift would fall in June 19-25.
+    for (const cursor of [0, 1, 2]) {
+      const db = allMin(mkDb([mkUser('a', 'A'), mkUser('b', 'B'), mkUser('c', 'C'), mkUser('d', 'D', { requiredShifts: 12 })], [day]), 6);
+      db.awayTime = [{ id: 'aw', userId: 'd', start: '2026-06-01', end: '2026-06-25' }];
+      db.meta.rotationCursor = cursor;
+      const capacity = scheduleCapacity(db, { ...block, shiftTypeIds: ['day'], personValues: Object.fromEntries(db.users.map((u) => [u.id, { requiredShifts: u.requiredShifts ?? null }])) });
+      assert.strictEqual(seatsLeftOpen(capacity), 7);
+      const r = generateSchedule(db, block);
+      const open = openDates(r);
+      assert.strictEqual(open.length, 7, `cursor ${cursor}: ${open}`);
+      assert.ok(open.some((d) => d <= '2026-06-10'), `cursor ${cursor}: paced, some open shifts fall early in the block: ${open}`);
+      assert.deepStrictEqual(r.counts, { a: 6, b: 6, c: 6, d: 5 }, `cursor ${cursor}`);
     }
   }
 

@@ -242,7 +242,7 @@ For example, at a 50% roster share with three people of equal required shifts, a
 
 #### Pacing
 
-Filled day by day with no brake, a block with more counting seats than required shifts would have everyone reach their required shifts well before its end, and every open shift would land after that date. Pacing spreads them instead. It applies only when the counting seats (after contractor shifts) outnumber the included people's required shifts added up; otherwise every seat may be needed and nothing is paced.
+Filled day by day with no brake, a block with more counting seats than required shifts would have everyone reach their required shifts well before its end, and every open shift would land after that date. Pacing spreads them instead. It applies only when the counting seats (after contractor shifts) outnumber the included people's required shifts added up, each lowered to the person's schedulable days: the same figures as the build confirmation's capacity check (`scheduleCapacity`), so pacing is on exactly when that check says seats will be left open. Otherwise every seat may be needed and nothing is paced.
 
 Each person's pace is worked out once per build, in `generatorFigures().pacing`: for each date *d* of the block, the most counting shifts they may hold through *d*:
 

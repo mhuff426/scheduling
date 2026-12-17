@@ -11,6 +11,7 @@
 // assumed to run in (or be configured for) that location's timezone.
 
 import { addDaysLocal } from '../shared/blocks.js';
+import { scheduleCapacity, seatsLeftOpen } from '../shared/capacity.js';
 import { holidayDatesInRange } from '../shared/holidays.js';
 import { contractorShiftsOf, includedShiftTypes, scheduleSlots, withoutContractorShifts } from '../shared/slots.js';
 import {
@@ -527,7 +528,7 @@ export interface GeneratorFigures {
   holidaysRequired: number;
   // Pacing (GLOSSARY.md "Pacing"): per person, the most counting shifts they
   // may hold through each date of the block, keyed by date. Null when the
-  // block has no more counting seats than required shifts: nothing is paced.
+  // capacity check leaves no seat open (shared/capacity.ts): nothing is paced.
   pacing: Record<string, Record<string, number>> | null;
 }
 
@@ -625,13 +626,17 @@ export function generatorFigures(
   // more (ADR 0012). Must-off days don't lower it.
   const required: Record<string, number> = Object.fromEntries(people.map((u) => [u.id, requiredShifts(u)]));
 
-  // Pacing applies only when the counting seats outnumber the required shifts
-  // added up: otherwise every seat may be needed and nothing is held back.
-  const countingSeats = seats.filter((s) => isCountingShiftType(shiftById[s.shiftTypeId])).length;
-  const totalRequired = Object.values(required).reduce((a, b) => a + b, 0);
+  // Pacing applies only when the capacity check leaves seats open (the
+  // build confirmation's figures: required shifts lowered to each person's
+  // schedulable days): otherwise every seat may be needed and nothing is
+  // held back.
+  const capacity = scheduleCapacity(db, {
+    startDate, endDate, shiftTypeIds, contractorShifts,
+    personValues: Object.fromEntries(people.map((u) => [u.id, { requiredShifts: required[u.id] }])),
+  });
   const countingTypes = includedShiftTypes(db, { shiftTypeIds }).filter(isCountingShiftType);
   const seatDates = new Set(seats.map((s) => s.date));
-  const pacing = countingSeats > totalRequired
+  const pacing = seatsLeftOpen(capacity) > 0
     ? pacingFor(people, required, pacingBuffer(countingTypes), [...eachDate(startDate, endDate)], (u) => {
       const facts = generatorDayFacts(db, u.id, unaffordable);
       return (d) => isSchedulableDay(u, d, facts, seatDates.has(d));
