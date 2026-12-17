@@ -144,3 +144,80 @@ test('overnight preference: Target % with an empty box says it saves once a perc
   await expect(pct).toBeDisabled();
   await expect(hint).toHaveCount(0);
 });
+
+// The "Add type" dropdown replaces the Must-off / Preferred-off tabs. The
+// selection stays put between clicks; a click on a filled date removes whatever
+// is there, whatever the dropdown shows.
+test('add type: the dropdown adds the selected type, keeps its selection, and a click on a filled date removes it', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.user-switch select').selectOption('u-bea');
+  await expect(page.locator('.user-switch select')).toHaveValue('u-bea');
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await page.locator('.cal-nav button').last().click(); // next month: every date is in the future
+
+  const addType = page.getByRole('combobox', { name: 'Add type' });
+  const cell = (day: number) =>
+    page.locator('.cal-cell').filter({ has: page.locator('.cal-day', { hasText: new RegExp(`^${day}$`) }) });
+  const mustOff = (day: number) => cell(day).locator('.chip', { hasText: 'Must off' });
+  const preferOff = (day: number) => cell(day).locator('.chip', { hasText: 'Prefer off' });
+  const settled = async () => {
+    await expect(page.locator('body[data-saving]')).toHaveCount(0);
+    await expect(page.locator('.banner.error')).toHaveCount(0);
+  };
+
+  // The dropdown replaces the tabs and defaults to Must-off day.
+  await expect(page.getByRole('button', { name: /Must have off/ })).toHaveCount(0);
+  await expect(page.getByRole('button', { name: /Prefer off/ })).toHaveCount(0);
+  await expect(addType.locator('option')).toHaveText(['Must-off day', 'Preferred-off day']);
+  await expect(addType.locator('option:checked')).toHaveText('Must-off day');
+
+  // Several dates in a row with the same selection.
+  await cell(10).click();
+  await expect(mustOff(10)).toBeVisible();
+  await settled();
+  await cell(11).click();
+  await expect(mustOff(11)).toBeVisible();
+  await settled();
+
+  await addType.selectOption({ label: 'Preferred-off day' });
+  await cell(12).click();
+  await expect(preferOff(12)).toBeVisible();
+  await settled();
+  await cell(13).click();
+  await expect(preferOff(13)).toBeVisible();
+  await settled();
+  await expect(addType.locator('option:checked')).toHaveText('Preferred-off day');
+
+  // A filled date is removed whatever the dropdown shows.
+  await cell(10).click();
+  await expect(mustOff(10)).toHaveCount(0);
+  await expect(preferOff(10)).toHaveCount(0);
+  await settled();
+  await addType.selectOption({ label: 'Must-off day' });
+  await cell(12).click();
+  await expect(preferOff(12)).toHaveCount(0);
+  await expect(mustOff(12)).toHaveCount(0);
+  await settled();
+
+  await page.reload();
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await page.locator('.cal-nav button').last().click();
+  await expect(mustOff(11)).toBeVisible();
+  await expect(preferOff(13)).toBeVisible();
+  await expect(cell(10).locator('.chip')).toHaveCount(0);
+  await expect(cell(12).locator('.chip')).toHaveCount(0);
+});
+
+test('add type: past dates take nothing, whatever the dropdown shows', async ({ page }) => {
+  await page.goto('/');
+  await page.locator('.user-switch select').selectOption('u-bea');
+  await expect(page.locator('.user-switch select')).toHaveValue('u-bea');
+  await page.locator('.tab', { hasText: 'Preferences' }).click();
+  await page.locator('.cal-nav button').first().click(); // last month: every date is past
+
+  await page.getByRole('combobox', { name: 'Add type' }).selectOption({ label: 'Preferred-off day' });
+  const cell = page.locator('.cal-cell').filter({ has: page.locator('.cal-day', { hasText: /^15$/ }) });
+  await cell.click();
+  await expect(page.locator('body[data-saving]')).toHaveCount(0);
+  await expect(cell.locator('.chip', { hasText: /Must off|Prefer off/ })).toHaveCount(0);
+});

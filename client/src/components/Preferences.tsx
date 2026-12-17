@@ -14,13 +14,21 @@ import {
 import { holidayDatesInRange } from '../../../shared/holidays.js';
 import type { AppState, User, Holiday } from '../../../shared/types.js';
 import type { Act } from '../App';
+import AddTypeSelect, { type AddTypeOption } from './AddTypeSelect';
 
 interface Props { db: AppState; currentUser: User; act: Act; }
+
+type AddType = 'vacation' | 'preferred';
+const ADD_TYPES: AddTypeOption<AddType>[] = [
+  { value: 'vacation', label: 'Must-off day' },
+  { value: 'preferred', label: 'Preferred-off day' },
+];
 
 export default function Preferences({ db, currentUser, act }: Props) {
   const now = new Date();
   const [cursor, setCursor] = useState(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
-  const [mode, setMode] = useState('vacation');
+  // The "Add type" selection: kept between clicks so several dates can be marked in a row.
+  const [mode, setMode] = useState<AddType>('vacation');
   // The overnight preference: null is No preference. Choosing Target % only
   // enables the input; the percentage is saved when it's entered.
   const savedOvernight = currentUser.overnightPreference ?? null;
@@ -234,17 +242,10 @@ export default function Preferences({ db, currentUser, act }: Props) {
       </div>
 
       <div className="toolbar">
-        <div className="seg">
-          <button className={mode === 'vacation' ? 'active' : ''} onClick={() => setMode('vacation')}>
-            🚫 Must have off (free up front)
-          </button>
-          <button className={mode === 'preferred' ? 'active' : ''} onClick={() => setMode('preferred')}>
-            🤞 Prefer off (not guaranteed)
-          </button>
-        </div>
+        <AddTypeSelect options={ADD_TYPES} value={mode} onChange={setMode} />
         <span className="muted small">
-          Click a day to add a {mode === 'vacation' ? 'must-have-off' : 'preferred-off'} request; click an
-          existing one to remove it. Must-have-off days don't use vacation up front — vacation is only
+          Click an empty day to add the selected type; click a filled day to remove whatever is on it.
+          Preferred-off days are not guaranteed. Must-have-off days don't use vacation up front — vacation is only
           charged after a schedule if those days keep you under your required shifts. Ask for more
           must-offs than you have vacation days left and they all become "strongly prefer off" instead.
           Max {db.settings.maxVacationPerDay} people may have the same day off.
