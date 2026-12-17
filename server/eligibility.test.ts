@@ -12,8 +12,10 @@ const day: ShiftType = { id: 'day', name: 'Day', startTime: '08:00', endTime: '1
 const mgr: ShiftType = { ...day, id: 'mgr', name: 'Manager', allowedRoles: ['role-mgr'] };
 const shiftTypes: Record<string, ShiftType> = { day, mgr };
 
+// Ben owes enough shifts that the generator's required-shifts limit only
+// comes into play where a case sets it.
 const mkUser = (extra: Partial<User> = {}): User => ({
-  id: 'b', name: 'Ben', roles: ['role-employee'], vacationDays: 10, color: '#888', ...extra,
+  id: 'b', name: 'Ben', roles: ['role-employee'], vacationDays: 10, color: '#888', requiredShifts: 20, ...extra,
 });
 const A = (userId: string, date: string, shiftTypeId: string): Assignment => ({ userId, date, shiftTypeId });
 const noFacts: DayFacts = { mustOff: () => null, isAway: () => false, ...outsideShiftFacts([]) };
@@ -291,33 +293,47 @@ for (const [name, policy] of POLICIES) {
   assert.strictEqual(check({ policy: GENERATOR_POLICY, person, date: '2099-01-10', shiftType: { ...day, startTime: '10:00', endTime: '11:00' }, facts: outsideOn(['2099-01-08']) }).eligible, true, 'not an overnight');
 }
 
-// ---- shift maximum: the generator blocks, admin is warned, trades ignore it ----
+// ---- required shifts: the generator blocks a counting shift once someone
+// holds their required shifts (ADR 0012); admin reassign and trades don't ----
 {
-  const person = mkUser({ maxShiftsOverride: 2 });
+  const person = mkUser({ requiredShifts: 2 });
   const standby: ShiftType = { ...day, id: 'standby', name: 'Standby', standby: true };
   shiftTypes.standby = standby;
   const two = [A('b', '2099-01-05', 'day'), A('b', '2099-01-06', 'day'), A('b', '2099-01-07', 'standby')];
-  const atMax = { eligible: false, reason: 'Ben is already at their maximum of 2 shifts for this schedule.' };
-  assert.deepStrictEqual(check({ policy: GENERATOR_POLICY, person, assignments: two }), atMax, 'generator');
   assert.deepStrictEqual(
-    check({ policy: ADMIN_REASSIGN_POLICY, person, assignments: two }),
-    { eligible: true, warnings: [{ kind: 'shift maximum', message: atMax.reason }] }, 'admin'
+    check({ policy: GENERATOR_POLICY, person, assignments: two }),
+    { eligible: false, reason: 'Ben already has their 2 required shifts for this schedule.' }, 'generator'
   );
+  assert.deepStrictEqual(check({ policy: ADMIN_REASSIGN_POLICY, person, assignments: two }), { eligible: true, warnings: [] }, 'admin');
   assert.deepStrictEqual(check({ policy: TRADE_POLICY, person, assignments: two }), { eligible: true, warnings: [] }, 'trade');
+  // No required shifts: the generator gives them no counting shift at all.
+  assert.deepStrictEqual(
+    check({ policy: GENERATOR_POLICY, person: mkUser({ requiredShifts: null }) }),
+    { eligible: false, reason: 'Ben already has their 0 required shifts for this schedule.' }, 'generator: none required'
+  );
   for (const [name, policy] of POLICIES) {
     assert.strictEqual(check({ policy, person, assignments: two, shiftType: standby }).eligible, true, `${name}: standby never counts`);
-    assert.strictEqual(check({ policy, person, assignments: two.slice(1) }).eligible, true, `${name}: under the maximum`);
+    assert.strictEqual(check({ policy, person, assignments: two.slice(1) }).eligible, true, `${name}: below required shifts`);
     const held = scheduleHeldShifts(two, 'b', shiftTypes, [two[0]]);
     assert.strictEqual(check({ policy, person, held }).eligible, true, `${name}: the shift given up doesn't count`);
   }
 }
 
+// ---- the generator no longer reads a shift maximum: it is the person's
+// required shifts that stop it, never a maximum below them ----
+{
+  const person = mkUser({ requiredShifts: 5, maxShiftsOverride: 2 });
+  const two = [A('b', '2099-01-05', 'day'), A('b', '2099-01-06', 'day')];
+  assert.deepStrictEqual(check({ policy: GENERATOR_POLICY, person, assignments: two }), { eligible: true, warnings: [] });
+}
+
 // ---- when several rules break, the blocking reason is the first, in a fixed
-// order: role, must-off, started, away, one shift a day, rest, nights, maximum ----
+// order: role, must-off, started, away, one shift a day, rest, nights,
+// required shifts ----
 {
   const facts: DayFacts = { ...noFacts, mustOff: () => ({ affordable: true }), isAway: () => true };
   const everything = {
-    person: mkUser({ roles: [], startDate: '2099-02-01', maxConsecutiveNights: 1, maxShiftsOverride: 1 }),
+    person: mkUser({ roles: [], startDate: '2099-02-01', maxConsecutiveNights: 1, requiredShifts: 1 }),
     shiftType: { ...night, allowedRoles: ['role-mgr'] }, facts,
     assignments: [A('b', '2099-01-09', 'night'), A('b', '2099-01-10', 'eve')],
   };
@@ -336,7 +352,7 @@ for (const [name, policy] of POLICIES) {
     const r = check({ ...everything, policy: GENERATOR_POLICY });
     reasons.push(r.eligible ? 'eligible' : r.reason);
     // Admin reassign blocks on the same hard rules and must-off day; it only
-    // warns on the last two (nights, maximum).
+    // warns on nights and has no required-shifts limit.
     if (i < 6) assert.deepStrictEqual(check({ ...everything, policy: ADMIN_REASSIGN_POLICY }), r, 'admin and generator agree on hard rules');
   }
   assert.deepStrictEqual(reasons, [
@@ -347,14 +363,14 @@ for (const [name, policy] of POLICIES) {
     'Ben already works a shift that day.',
     'Ben would have less than 8 hours of rest around that shift.',
     'Ben would exceed their 1-night limit on consecutive overnight shifts.',
-    'Ben is already at their maximum of 1 shifts for this schedule.',
+    'Ben already has their 1 required shift for this schedule.',
   ]);
 }
 
 // ---- a limit set to warn makes the person eligible, listing every warning ----
 {
   const warnAll: EligibilityPolicy = {
-    affordableMustOff: 'warn', unaffordableMustOff: 'warn', consecutiveNightLimit: 'warn', shiftMaximum: 'warn',
+    affordableMustOff: 'warn', unaffordableMustOff: 'warn', consecutiveNightLimit: 'warn', shiftMaximum: 'warn', requiredShifts: 'ignore',
   };
   const r = check({
     policy: warnAll, person: mkUser({ maxConsecutiveNights: 1, maxShiftsOverride: 1 }), shiftType: night,

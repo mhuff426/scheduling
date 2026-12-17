@@ -94,6 +94,9 @@ assert.deepStrictEqual(STEPS.map((s) => s.title), ['Block and shift types', 'Peo
       { id: 'b', outside: 1, required: '2', short: false },
     ]
   );
+  // A Max below her Required no longer lowers what she owes (ADR 0012).
+  draft.people.a.max = '3';
+  assert.strictEqual(outsideShiftSummary(draft, db, week)[0].short, true);
   // Lowered to 4, Ann can work every shift she owes.
   draft.people.a.required = '4';
   assert.strictEqual(outsideShiftSummary(draft, db, week)[0].short, false);

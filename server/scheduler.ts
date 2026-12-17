@@ -403,10 +403,8 @@ export function summarizeSchedule(db: Db, schedule: ScheduleDraft): ScheduleSumm
     return [u.id, overnightShare(held, schedule.overnightShares?.[u.id]?.target ?? targets[u.id])];
   }));
   for (const u of includedUsers(db, schedule).map((p) => personOnSchedule(schedule, p))) {
-    // A shift maximum below someone's required shifts lowers their required
-    // shifts — the cap is a hard rule, so don't warn about shifts they aren't
-    // allowed to work. Vacation days charged for this schedule cover
-    // shortfall; warn only on the uncovered shortfall.
+    // Vacation days charged for this schedule cover shortfall; warn only on
+    // the uncovered shortfall.
     const required = requiredShifts(u);
     const charge = vacationCharged(schedule, u.id);
     const residual = shortfall(db, schedule, u) - charge;
@@ -500,7 +498,7 @@ export interface GeneratorFigures {
   people: User[];
   // The seats the generator fills: the block's slots less contractor shifts.
   seats: Slot[];
-  // Required shifts, already capped at the shift maximum.
+  // Required shifts: the requirement set on the schedule (ADR 0012).
   required: Record<string, number>;
   // Must-off days in the block, per person.
   mustOffDates: Record<string, string[]>;
@@ -532,9 +530,9 @@ export interface GeneratorFigures {
 export function generatorFigures(
   db: Db, { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts = [] }: GeneratorBlock
 ): GeneratorFigures {
-  // Each person as this schedule sees them: required shifts and shift maximum
-  // are the schedule's, so every read (what they need, eligibility, charges)
-  // uses them.
+  // Each person as this schedule sees them: their required shifts are the
+  // schedule's, so every read (what they need, eligibility, charges) uses
+  // them.
   const people = includedUsers(db, { userIds }).map((u) => personOnSchedule({ personValues }, u));
   const shiftById = Object.fromEntries(db.shiftTypes.map((s) => [s.id, s]));
   // Contractor shifts are left alone: the generator fills only the other seats.
@@ -578,8 +576,8 @@ export function generatorFigures(
 
   // Required shifts are the one measure of "needs shifts": the generator works
   // to give everyone theirs, and settlement charges vacation only for a shortfall
-  // that's left at the end. Already capped at the shift maximum (the cap is
-  // hard, the requirement is a goal); must-off days never lower it.
+  // that's left at the end. It is also the generator's limit: no one is given
+  // more (ADR 0012). Neither a shift maximum nor must-off days lower it.
   const required: Record<string, number> = Object.fromEntries(people.map((u) => [u.id, requiredShifts(u)]));
 
   // Holiday fairness (soft): only WORKABLE holidays are schedulable/counted,
@@ -606,8 +604,8 @@ export function generatorFigures(
   };
 }
 
-// `personValues` are the schedule's required shifts and shift maximum per
-// person (ADR 0006); left out, everyone's usual values are used.
+// `personValues` are the schedule's required shifts per person (ADR 0006);
+// left out, everyone's usual values are used.
 export function generateSchedule(db: Db, block: GeneratorBlock) {
   const { startDate, endDate, userIds, shiftTypeIds, personValues, contractorShifts = [] } = block;
   const figures = generatorFigures(db, block);
@@ -987,10 +985,11 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
     return !(sameType(prevDay(a.date)) && sameType(nextDay(a.date)));
   };
 
-  // Repair pass: pull shifts from users above their required shifts and hand
-  // them to users below theirs, when the receiver can legally take the shift.
-  // A donor is never left below required: that would only move a shortfall
-  // (and maybe a vacation charge) from one person to another.
+  // Repair pass: hand a shift to someone below their required shifts from a
+  // donor who can take an open shift in its place, when the receiver can
+  // legally take the shift. A donor is never left below required: that would
+  // only move a shortfall (and maybe a vacation charge) from one person to
+  // another.
   // Prefer takeovers that avoid the receiver's preferred-off days and that pull
   // from a run boundary rather than splitting a run mid-stream.
   //
@@ -1005,6 +1004,10 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   //    from a donor whose day isn't a protected (modest-asker) preference,
   //    recursively finding THAT donor a replacement so nobody is left below
   //    their own required shifts without one.
+  // No one is given more than their required shifts (ADR 0012), so a donor
+  // is at their required shifts, not above: they hand the shift over only
+  // when they can take an open shift in its place, and so stay whole. Tried
+  // for the first few donatable shifts only, like a rescue chain's fan-out.
   const trySingleHop = (u: User) => {
     const donatable = assignments
       .filter(
@@ -1012,7 +1015,6 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
           a.userId !== u.id &&
           // Moving a standby shift can't raise anyone's count.
           isCountingShiftType(shiftById[a.shiftTypeId]) &&
-          countingShifts.get(a.userId) > required.get(a.userId) &&
           eligible(u, a.date, shiftById[a.shiftTypeId])
       )
       .sort((a, b) => {
@@ -1027,11 +1029,23 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
         if (boundA !== boundB) return boundA - boundB;
         return countingShifts.get(b.userId) - countingShifts.get(a.userId);
       });
-    if (donatable.length === 0) return false;
-    const a = donatable[0];
-    take(a);
-    give(a, u);
-    return true;
+    for (const a of donatable.slice(0, 8)) {
+      const donor = employeeById.get(a.userId);
+      take(a);
+      give(a, u);
+      // The donor's replacement: an open shift they may take now.
+      const i = unfilled.findIndex((sl) => eligible(donor, sl.date, shiftById[sl.shiftTypeId]));
+      if (i !== -1) {
+        const sl = unfilled.splice(i, 1)[0];
+        const na: Assignment = { date: sl.date, shiftTypeId: sl.shiftTypeId, userId: '' };
+        give(na, donor);
+        assignments.push(na);
+        return true;
+      }
+      take(a);
+      give(a, donor);
+    }
+    return false;
   };
 
   // A donor's day is protected — never taken as part of someone else's rescue
@@ -1205,8 +1219,8 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
 
   // Retry open shifts: repair can free someone for a seat no one was eligible
   // for in the greedy pass. Each open shift goes through fillSlot again, so it
-  // is ranked by the greedy comparator and may go to someone at or above their
-  // required shifts, up to their shift maximum (eligibility blocks beyond it).
+  // is ranked by the greedy comparator and goes only to someone below their
+  // required shifts (eligibility blocks anyone who has them, ADR 0012).
   // A slot still with no one eligible goes back to `unfilled`. Repair doesn't
   // run again: giving out an open shift never leaves anyone further below
   // their required shifts.

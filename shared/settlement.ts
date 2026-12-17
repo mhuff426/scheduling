@@ -34,11 +34,11 @@ export function shiftMaximum(user: Pick<User, 'maxShiftsOverride'>): number {
   return Number.isFinite(o) && o > 0 ? o : Infinity;
 }
 
-// Counting shifts a person owes in one schedule: their personal requirement,
-// lowered to their shift maximum when that is smaller. Never reduced by
-// must-off days — vacation charges cover that gap instead.
-export function requiredShifts(user: Pick<User, 'requiredShifts' | 'maxShiftsOverride'>): number {
-  return Math.min(Number(user.requiredShifts) || 0, shiftMaximum(user));
+// Counting shifts a person owes in one schedule: the requirement set for
+// them, never lowered to a shift maximum (ADR 0012) and never reduced by
+// must-off days — vacation charges cover that gap instead. None is 0.
+export function requiredShifts(user: Pick<User, 'requiredShifts'>): number {
+  return Number(user.requiredShifts) || 0;
 }
 
 type SettledPerson = Pick<User, 'id' | 'requiredShifts' | 'maxShiftsOverride'>;

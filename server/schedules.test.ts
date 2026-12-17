@@ -60,7 +60,7 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
 
 // ---- build: happy path ----
 {
-  const db = mkDb();
+  const db = mkDb({ users: [admin, mkUser('a', 'Ann', { requiredShifts: 7 }), mkUser('b', 'Ben', { requiredShifts: 7 })] });
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db)));
   assert.strictEqual(schedule.startDate, '2050-01-01');
   assert.strictEqual(schedule.endDate, '2050-01-14');
@@ -152,24 +152,24 @@ const fullBuild = (db: Db, extra: Partial<BuildInput> = {}): BuildInput => ({
 {
   const db = mkDb();
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
-    people: [{ userId: 'a', requiredShifts: 0, shiftMaximum: 0 }],
+    people: [{ userId: 'a', requiredShifts: 14, shiftMaximum: 0 }],
   })));
-  assert.deepStrictEqual(schedule.personValues, { a: { requiredShifts: 0, shiftMaximum: null } });
+  assert.deepStrictEqual(schedule.personValues, { a: { requiredShifts: 14, shiftMaximum: null } });
   assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'a').length, 14, 'Ann works every Day');
 }
 
 // ---- build: the generator uses the schedule's values, not the person's usual ones ----
-// Ann usually has no maximum and Ben usually owes nothing; this schedule caps
-// Ann at 3 and asks 10 of Ben.
+// Ann usually owes 14 and Ben usually owes nothing; this schedule asks 4 of
+// Ann and 10 of Ben.
 {
   const db = mkDb({ users: [admin, mkUser('a', 'Ann', { requiredShifts: 14 }), mkUser('b', 'Ben')] });
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
-    people: [{ userId: 'a', requiredShifts: 14, shiftMaximum: 3 }, { userId: 'b', requiredShifts: 10, shiftMaximum: null }],
+    people: [{ userId: 'a', requiredShifts: 4, shiftMaximum: null }, { userId: 'b', requiredShifts: 10, shiftMaximum: null }],
   })));
   const held = (uid: string) => schedule.assignments.filter((x) => x.userId === uid).length;
-  assert.strictEqual(held('a'), 3, 'Ann stops at this schedule\'s maximum');
-  assert.ok(held('b') >= 10, `Ben gets this schedule's requirement (got ${held('b')})`);
-  assert.ok(!schedule.warnings!.some((w) => w.startsWith('Ann has')), 'Ann\'s requirement is lowered to her maximum');
+  assert.strictEqual(held('a'), 4, 'Ann stops at this schedule\'s requirement');
+  assert.strictEqual(held('b'), 10, 'Ben gets this schedule\'s requirement');
+  assert.ok(!schedule.warnings!.some((w) => w.includes('required shifts')), 'no one is short');
 }
 
 // ---- the selectable window is the current block and the next 4 ----
@@ -512,7 +512,7 @@ const vacation = (id: string, date: string) => ({ id, userId: 'bea', date, type:
 {
   const db = mkDb({ users: [admin, mkUser('a', 'Ann', { requiredShifts: 5 }), mkUser('b', 'Ben')] });
   const schedule = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, {
-    people: [{ userId: 'a', requiredShifts: 5, shiftMaximum: 5 }, { userId: 'b', requiredShifts: 0, shiftMaximum: null }],
+    people: [{ userId: 'a', requiredShifts: 5, shiftMaximum: 5 }, { userId: 'b', requiredShifts: 9, shiftMaximum: null }],
   })));
   const ann = db.users[1];
   ann.requiredShifts = 14;
@@ -1110,7 +1110,7 @@ function withHistory(db: Db, schedule: Schedule) {
   assert.deepStrictEqual(schedule.personValues, { b: { requiredShifts: 3, shiftMaximum: 5 } });
   assert.deepStrictEqual(schedule.contractorShifts, [{ date: '2050-01-16', shiftTypeId: 'night', label: 'Dana' }]);
   assert.ok(schedule.assignments.every((x) => x.userId === 'b' && x.shiftTypeId === 'night'));
-  assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'b').length, 5, "Ben stops at the new maximum");
+  assert.strictEqual(schedule.assignments.filter((x) => x.userId === 'b').length, 3, "Ben stops at the new requirement, whatever the maximum");
   assert.strictEqual(schedule.assignments.length + schedule.unfilled.length, 13, 'every Night but the contracted one');
   assert.deepStrictEqual(db.schedules.find((s) => s.id === other.id), other, 'other schedules untouched');
   // A second rebuild from the old version is stale.
@@ -1180,7 +1180,7 @@ function withHistory(db: Db, schedule: Schedule) {
 {
   // Ann asks for 90% overnight, Ben has No preference; a Day and a Night
   // every day (a 50% roster overnight share).
-  const db = mkDb({ users: [admin, mkUser('a', 'Ann', { overnightPreference: 90 }), mkUser('b', 'Ben')], shiftTypes: [day, night] });
+  const db = mkDb({ users: [admin, mkUser('a', 'Ann', { overnightPreference: 90, requiredShifts: 14 }), mkUser('b', 'Ben', { requiredShifts: 14 })], shiftTypes: [day, night] });
   const people = [usual(db, 'a'), usual(db, 'b')];
   const first = value(buildSchedule(db, as(db, 'admin'), fullBuild(db, { people })));
   const annTarget = first.overnightShares!.a.target;

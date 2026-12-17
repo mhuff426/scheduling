@@ -45,15 +45,19 @@ const refusalOf = (o: Outcome<unknown>) => (o.ok ? 'ok' : `${o.refusal.reason}: 
 const people = (db: Db) => db.users.map((u) => ({ userId: u.id, ...usualValues(u) }));
 const buildInput = (db: Db) => ({ blockIndex: 1, shiftTypeIds: ['day'], people: people(db) });
 
-// The run's agent version after the agent handed one of `from`'s shifts to
-// `to` (as the runner records it), and the run finished.
+// The run's agent version after the agent swapped one of `from`'s shifts for
+// one of `to`'s (as the runner records it), and the run finished. A swap, as
+// no one holds more than their required shifts (ADR 0012): handing a shift
+// over outright would leave `from` short. Returns `to`'s new shift.
 function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
-  const moving = run.assignments.find((a) => a.userId === from)!;
-  const assignments = run.assignments.map((a) => (a === moving ? { ...a, userId: to } : a));
-  const move = { kind: 'reassign' as const, date: moving.date, shiftTypeId: 'day', from: { kind: 'person' as const, userId: from }, to: { kind: 'person' as const, userId: to } };
+  const first = run.assignments.find((a) => a.userId === from)!;
+  const second = run.assignments.find((a) => a.userId === to)!;
+  const assignments = run.assignments.map((a) =>
+    a === first ? { ...a, userId: to } : a === second ? { ...a, userId: from } : a);
+  const move = { kind: 'swap' as const, first, second };
   assert.ok(recordAgentProgress(db, run.id, { assignments, unfilled: run.unfilled, moves: [{ move, reason: 'because' }], rejected: [] }));
   assert.ok(recordAgentProgress(db, run.id, { status: 'finished' }));
-  return { ...moving, userId: to };
+  return { ...first, userId: to };
 }
 
 // ---- starting a run makes the draft and saves, settles, announces nothing ----
@@ -120,7 +124,7 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   const saved = value(saveAgentVersion(db, as(db, 'admin'), { id: run.id }));
   assert.deepStrictEqual(db.schedules, [saved]);
   assert.ok(saved.assignments.some((a) => a.date === moved.date && a.userId === 'b'));
-  assert.strictEqual(saved.assignments.filter((a) => a.userId === 'b').length, run.draft.schedule.assignments.filter((a) => a.userId === 'b').length + 1);
+  assert.strictEqual(saved.assignments.filter((a) => a.userId === 'b').length, run.draft.schedule.assignments.filter((a) => a.userId === 'b').length);
   assert.strictEqual(saved.counts!.b, saved.assignments.filter((a) => a.userId === 'b').length, 're-summarized');
   assert.strictEqual(db.meta.rotationCursor, run.draft.nextRotationCursor);
   assert.deepStrictEqual(db.agentRuns, [], 'the preview is gone once saved');
@@ -143,11 +147,13 @@ function handOver(db: Db, run: AgentRun, from: string, to: string): Assignment {
   const run = value(startAgentPass(db, as(db, 'admin'), buildInput(db), withKey));
   assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })),
     'invalid: The agent pass is still running — wait for it to finish, or save the generator draft.');
-  // Opening a seat breaks the "no added open shift" limit.
+  // Opening a seat breaks the "no added open shift" limit, and leaves its
+  // holder (Ada, at her required shifts) short.
   const [first, ...rest] = run.assignments;
+  assert.strictEqual(first.userId, 'admin');
   recordAgentProgress(db, run.id, { assignments: rest, unfilled: [...run.unfilled, { date: first.date, shiftTypeId: 'day' }], status: 'finished' });
   const preview = agentRunPreview(db, db.agentRuns![0]);
-  assert.deepStrictEqual(preview.brokenLimits, [`It adds an open shift: Day on ${first.date}.`]);
+  assert.deepStrictEqual(preview.brokenLimits, [`It adds an open shift: Day on ${first.date}.`, "It raises Ada's uncovered shortfall from 0 to 1."]);
   assert.strictEqual(preview.canSaveAgentVersion, false);
   assert.strictEqual(preview.agentVersion.openShifts, preview.draft.openShifts + 1);
   assert.strictEqual(refusalOf(saveAgentVersion(db, as(db, 'admin'), { id: run.id })),

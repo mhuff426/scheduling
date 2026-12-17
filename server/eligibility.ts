@@ -8,7 +8,7 @@ import {
 } from '../shared/dayFacts.js';
 import { hasRequiredRole } from '../shared/roles.js';
 import {
-  isCountingShiftType, personOnSchedule, settleSchedule, shiftMaximum, type Settlement,
+  isCountingShiftType, personOnSchedule, requiredShifts, settleSchedule, shiftMaximum, type Settlement,
 } from '../shared/settlement.js';
 import type { Assignment, Db, Schedule, ShiftType, Slot, User } from '../shared/types.js';
 import type { EligibilityWarning } from '../shared/confirmation.js';
@@ -22,15 +22,20 @@ export interface EligibilityPolicy {
   unaffordableMustOff: LimitAction;
   consecutiveNightLimit: LimitAction;
   shiftMaximum: LimitAction;
+  // The generator's own limit (ADR 0012): no counting shift once the person
+  // holds their required shifts. Admin reassign and trades have none.
+  requiredShifts: 'block' | 'ignore';
 }
 
 // The generator may schedule over an unaffordable must-off day (and honours it
-// where coverage allows, through its own ranking).
+// where coverage allows, through its own ranking). It gives no one more than
+// their required shifts; a shift maximum doesn't stop it (ADR 0012).
 export const GENERATOR_POLICY: EligibilityPolicy = {
   affordableMustOff: 'block',
   unaffordableMustOff: 'ignore',
   consecutiveNightLimit: 'block',
-  shiftMaximum: 'block',
+  shiftMaximum: 'ignore',
+  requiredShifts: 'block',
 };
 // An admin may do anything the generator could have done: an unaffordable
 // must-off day is open to them, after confirming. An affordable one stays the
@@ -41,6 +46,7 @@ export const ADMIN_REASSIGN_POLICY: EligibilityPolicy = {
   unaffordableMustOff: 'warn',
   consecutiveNightLimit: 'warn',
   shiftMaximum: 'warn',
+  requiredShifts: 'ignore',
 };
 // In a trade the person taking the shift decides: their own must-off day only
 // warns them (they confirm), and the generator's limits don't apply. Picked-up
@@ -50,6 +56,7 @@ export const TRADE_POLICY: EligibilityPolicy = {
   unaffordableMustOff: 'warn',
   consecutiveNightLimit: 'ignore',
   shiftMaximum: 'ignore',
+  requiredShifts: 'ignore',
 };
 
 // What a person holds, as the check sees it. Adapters decide where it comes
@@ -243,7 +250,10 @@ export function checkEligibility(input: EligibilityInput): Eligibility {
       `${name} would exceed their ${person.maxConsecutiveNights}-night limit on consecutive overnight shifts.`);
     if (r) return r;
   }
-  // Only counting shifts count toward the shift maximum.
+  // Only counting shifts count toward required shifts and the shift maximum.
+  const required = requiredShifts(person);
+  if (policy.requiredShifts === 'block' && isCountingShiftType(shiftType) && held.countingShifts() >= required)
+    return blocked(`${name} already has their ${required} required shift${required === 1 ? '' : 's'} for this schedule.`);
   const max = shiftMaximum(person);
   if (isCountingShiftType(shiftType) && held.countingShifts() + 1 > max) {
     const r = limit(policy.shiftMaximum, 'shift maximum',

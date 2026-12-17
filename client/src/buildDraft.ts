@@ -259,7 +259,7 @@ export function outsideShiftSummary(draft: BuildDraft, saved: AppState, block: D
   const seatDates = new Set(seats.map((s) => s.date));
   return db.users.filter((u) => draft.people[u.id]?.included).map((user) => {
     const row = draft.people[user.id];
-    const owed = requiredShifts({ requiredShifts: parseValue(row.required) ?? null, maxShiftsOverride: parseValue(row.max) ?? null });
+    const owed = requiredShifts({ requiredShifts: parseValue(row.required) ?? null });
     const schedulable = schedulableDays(db, user, block, seatDates);
     return {
       user,

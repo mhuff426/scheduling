@@ -49,13 +49,14 @@ const pv = (requiredShifts: number | null, shiftMaximum: number | null = null) =
   assert.deepStrictEqual(c, { seatsToFill: 6, required: 0 }, 'the closed day drops out; a workable holiday stays');
 }
 
-// ---- each person's required shifts are lowered to their maximum; none / Max 0 = no maximum; Required none = 0
+// ---- each person's required shifts count in full, never lowered to a
+// shift maximum (ADR 0012); Required none = 0
 {
   const c = scheduleCapacity(base, {
     ...week, shiftTypeIds: ['day'],
-    personValues: { capped: pv(6, 2), uncapped: pv(4, null), zeroMax: pv(3, 0), none: pv(null, 5) },
+    personValues: { withMax: pv(6, 2), noMax: pv(4, null), zeroMax: pv(3, 0), none: pv(null, 5) },
   });
-  assert.strictEqual(c.required, 2 + 4 + 3 + 0);
+  assert.strictEqual(c.required, 6 + 4 + 3 + 0);
 }
 
 // ---- schedulable days: no one can work more shifts than they have
