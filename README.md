@@ -27,7 +27,9 @@ no passwords). Admins see the extra Admin tab.
 **Admin tab**
 - **Shift Types** — name, start/end time, frequency (every 24 hours or weekly on a chosen
   weekday), and headcount per occurrence. Overnight shifts (end ≤ start) roll to the next day.
-- **Roster** — add employees and set each person's vacation days per year (editable inline).
+- **Roster** — add employees and set each person's vacation days per year and usual Required
+  shifts per block (editable inline; a blank Required means none, so the generator gives them no
+  counting shifts).
 - **Settings** — the maximum number of people who may take vacation on the same day.
 - **Generate Schedule** — **Build schedule** opens a four-step modal (Back/Next keep what you
   entered; closing it discards everything; nothing is saved until Run):
@@ -37,9 +39,10 @@ no passwords). Admins see the extra Admin tab.
   2. **People** — who is included (everyone to start; unchecked rows are muted). Each row shows the
      person's away time overlapping the block (memo as a tooltip; flagged "Away entire block") and
      their **Required** shifts for this schedule, starting from their usual value in the Roster.
-     Blank = no requirement. A changed value is marked "changed (usual: N)" with a reset; it
-     applies to this schedule only. The generator gives no one more than their required shifts
-     (ADR 0012); any seat beyond them is left open for people to pick up.
+     Blank = none: the generator gives that person no counting shifts (they can still pick up
+     open shifts). A changed value is marked "changed (usual: N)" with a reset; it applies to this
+     schedule only. The generator gives no one more than their required shifts (ADR 0012); any
+     seat beyond them is left open for people to pick up.
   3. **Contractor shifts** — a calendar of the block listing every seat; mark the seats contractors
      cover (each with an optional name, shown as "Contractor" when blank). The generator leaves
      them alone.
@@ -112,7 +115,7 @@ future:
   (admins see any employee's count via the person selector there).
 
 Every trade execution re-checks the safety rules for the receiving person — vacation conflicts,
-one shift per day, 8h rest, personal night caps — but deliberately not required shifts: a trade may
+one shift per day, 8h rest, the consecutive-night limit — but deliberately not required shifts: a trade may
 take someone past them.
 Trades that go stale (a shift changed hands via admin reassignment first) expire safely with a
 notification. Core logic lives in `server/trades.js`; tests in `server/trades.test.js`.
