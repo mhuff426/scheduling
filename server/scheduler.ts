@@ -619,11 +619,19 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   // Slots are processed one day at a time; the order *within* each day is
   // decided per-day, by run urgency, just before that day is filled (see the
   // greedy pass). A static order would let types at the top of the list poach
-  // the run-holders of types further down.
+  // the run-holders of types further down. Counting and standby seats are kept
+  // apart: every counting seat in the block is filled (repair and the open-shift
+  // retry included) before any standby seat, so a standby shift never takes a
+  // day someone could have worked a counting shift.
   const slotsByDate = gmap<Slot[]>();
+  const countingByDate = gmap<Slot[]>();
+  const standbyByDate = gmap<Slot[]>();
   for (const slot of slots) {
-    if (!slotsByDate.has(slot.date)) slotsByDate.set(slot.date, []);
-    slotsByDate.get(slot.date).push(slot);
+    const phase = isCountingShiftType(shiftById[slot.shiftTypeId]) ? countingByDate : standbyByDate;
+    for (const m of [slotsByDate, phase]) {
+      if (!m.has(slot.date)) m.set(slot.date, []);
+      m.get(slot.date).push(slot);
+    }
   }
   const typeIndex: Record<string, number> = Object.fromEntries(shiftTypes.map((s, i) => [s.id, i]));
   const overnightTarget = gmap<number>(Object.entries(figures.overnightTargets));
@@ -929,35 +937,44 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   // minimum go first, then active runs inside the band, then new-run starts,
   // then ungrouped types. A run continuation therefore always claims its
   // holder before any other type can poach them. Ties within a class rotate
-  // daily so list position never decides who goes first long-term.
+  // daily so list position never decides who goes first long-term. Each phase
+  // ranks only its own types: counting types in phase 1, standby in phase 2.
   const nTypes = Math.max(1, shiftTypes.length);
   const dayIndexOf = (date: string) =>
     Math.round((new Date(date + 'T00:00:00').getTime() - new Date(startDate + 'T00:00:00').getTime()) / 86400000);
-  for (const [date, daySlots] of slotsByDate) {
-    const urgency: Record<string, number> = {};
-    for (const t of shiftTypes) {
-      if (!isGrouped(t)) { urgency[t.id] = 3; continue; }
-      const { min, max } = runBounds(t);
-      let best = 2; // no continuable run -> a new run starts today
-      for (const u of employees) {
-        const r = runLengthBefore(heldByDate.get(u.id), t.id, date);
-        if (r >= 1 && r < max && eligible(u, date, t)) {
-          best = Math.min(best, r < min ? 0 : 1);
-          if (best === 0) break;
+  const greedyPass = (byDate: Get<Slot[]>) => {
+    for (const [date, daySlots] of byDate) {
+      const urgency: Record<string, number> = {};
+      const dayTypes = new Set(daySlots.map((s) => s.shiftTypeId));
+      for (const t of shiftTypes) {
+        if (!dayTypes.has(t.id)) continue;
+        if (!isGrouped(t)) { urgency[t.id] = 3; continue; }
+        const { min, max } = runBounds(t);
+        let best = 2; // no continuable run -> a new run starts today
+        for (const u of employees) {
+          const r = runLengthBefore(heldByDate.get(u.id), t.id, date);
+          if (r >= 1 && r < max && eligible(u, date, t)) {
+            best = Math.min(best, r < min ? 0 : 1);
+            if (best === 0) break;
+          }
         }
+        urgency[t.id] = best;
       }
-      urgency[t.id] = best;
+      const dayRot = dayIndexOf(date);
+      daySlots.sort((a, b) => {
+        if (urgency[a.shiftTypeId] !== urgency[b.shiftTypeId])
+          return urgency[a.shiftTypeId] - urgency[b.shiftTypeId];
+        const ia = (typeIndex[a.shiftTypeId] + dayRot) % nTypes;
+        const ib = (typeIndex[b.shiftTypeId] + dayRot) % nTypes;
+        return ia - ib;
+      });
+      for (const slot of daySlots) fillSlot(slot);
     }
-    const dayRot = dayIndexOf(date);
-    daySlots.sort((a, b) => {
-      if (urgency[a.shiftTypeId] !== urgency[b.shiftTypeId])
-        return urgency[a.shiftTypeId] - urgency[b.shiftTypeId];
-      const ia = (typeIndex[a.shiftTypeId] + dayRot) % nTypes;
-      const ib = (typeIndex[b.shiftTypeId] + dayRot) % nTypes;
-      return ia - ib;
-    });
-    for (const slot of daySlots) fillSlot(slot);
-  }
+  };
+
+  // Phase 1: counting seats only. Repair, rescue chains and the open-shift
+  // retry below also see only counting seats.
+  greedyPass(countingByDate);
 
   // A shift sits at a run boundary (first/last day) unless the donor works the
   // same type on both neighboring days. Pulling from a boundary disturbs a run
@@ -1194,6 +1211,14 @@ export function generateSchedule(db: Db, block: GeneratorBlock) {
   // run again: giving out an open shift never leaves anyone further below
   // their required shifts.
   for (const slot of unfilled.splice(0)) fillSlot(slot, { overnightTargetTier: false });
+
+  // Phase 2: standby seats, day by day in the gaps phase 1 left, ranked by the
+  // same comparator; then one retry of any still open. Repair never moves
+  // standby shifts, so it doesn't run again.
+  const openCounting = unfilled.splice(0);
+  greedyPass(standbyByDate);
+  for (const slot of unfilled.splice(0)) fillSlot(slot, { overnightTargetTier: false });
+  unfilled.unshift(...openCounting);
 
   // Settle vacation through the shared settlement (settleSchedule, the one
   // settlement path): shortfall against the person's required shifts is
