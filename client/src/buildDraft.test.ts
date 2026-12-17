@@ -3,7 +3,7 @@
 // offered, and dropped with a notice from a Rebuild's pre-fill or an open
 // draft when the type is retired.
 import assert from 'assert';
-import { STEPS, newDraft, outsideShiftSummary, rebuildDraft, stepProblem, withoutRetired } from './buildDraft.js';
+import { STEPS, newDraft, outsideShiftSummary, outsideShiftsWithHeld, rebuildDraft, rebuildRequest, stepProblem, withoutRetired } from './buildDraft.js';
 import type { AppState, Schedule, ShiftType, User } from '../../shared/types.js';
 
 const st = (id: string, name: string, extra: Partial<ShiftType> = {}): ShiftType => ({
@@ -97,6 +97,24 @@ assert.deepStrictEqual(STEPS.map((s) => s.title), ['Block and shift types', 'Peo
   // Lowered to 4, Ann can work every shift she owes.
   draft.people.a.required = '4';
   assert.strictEqual(outsideShiftSummary(draft, db, week)[0].short, false);
+}
+
+// A Rebuild's held outside shifts (#149) are shown with the saved ones,
+// marked held, count on the step's lines, and go with the Run request.
+{
+  const db: AppState = {
+    ...mkDb([st('day', 'Day')]),
+    outsideShiftTypes: [{ id: 'er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: [] }],
+    outsideShifts: [{ id: 'o1', userId: 'a', date: '2099-01-02', outsideShiftTypeId: 'er' }],
+  };
+  const week = { startDate: '2099-01-01', endDate: '2099-01-07' };
+  const { draft } = rebuildDraft(db, { ...schedule, shiftTypeIds: ['day'], contractorShifts: [] });
+  const held = { userId: 'a', date: '2099-01-03', outsideShiftTypeId: 'er' };
+  draft.heldOutsideShifts = [held];
+  assert.deepStrictEqual(outsideShiftsWithHeld(draft, db).map((o) => [o.date, !!o.held]), [['2099-01-02', false], ['2099-01-03', true]]);
+  assert.strictEqual(outsideShiftSummary(draft, db, week)[0].outsideShifts, 2);
+  assert.deepStrictEqual(rebuildRequest(draft, db, 1, false).heldOutsideShifts, [held]);
+  assert.deepStrictEqual(rebuildRequest({ ...draft, heldOutsideShifts: undefined }, db, 1, false).heldOutsideShifts, []);
 }
 
 console.log('buildDraft tests passed');

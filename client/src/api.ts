@@ -49,8 +49,11 @@ export const api = {
     request('PUT', '/api/settings', s).then((r) => { noteVersion('settings', 'settings', r.version); return r; }),
   addTimeOff: (t: any) => request('POST', '/api/timeoff', t),
   deleteTimeOff: (id: string) => request('DELETE', `/api/timeoff/${id}`),
-  // Outside shifts: userId only when an admin records one for someone else.
-  addOutsideShift: (o: { userId?: string; date: string; outsideShiftTypeId: string }) => request('POST', '/api/outside-shifts', o),
+  // Outside shifts: userId only when an admin records one for someone else;
+  // rebuildingScheduleId in a Rebuild, where a clash with only that schedule
+  // comes back held (not saved).
+  addOutsideShift: (o: { userId?: string; date: string; outsideShiftTypeId: string; rebuildingScheduleId?: string }) =>
+    request('POST', '/api/outside-shifts', o),
   deleteOutsideShift: (id: string) => request('DELETE', `/api/outside-shifts/${id}`),
   addRole: (r: any) => request('POST', '/api/roles', r),
   updateRole: (id: string, r: any) =>

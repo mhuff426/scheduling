@@ -38,17 +38,15 @@ export function savedShiftClashing(
   return null;
 }
 
-// Records an outside shift for the actor, or (with manage others' time off)
-// for the person named. Refused on a past date, for a type the person's roles
-// don't allow, on a date that already has an outside shift or a must-off or
-// preferred-off request, or when it clashes with a shift the person holds in
-// a saved schedule (the reason names that shift).
-export function recordOutsideShift(
-  db: Db, { actor, today }: CommandContext, input: { userId?: unknown; date?: unknown; outsideShiftTypeId?: unknown }
-): Outcome<OutsideShift> {
-  const who = personFor(db, actor, input.userId, 'You can only record your own outside shifts.');
-  if (!who.ok) return who;
-  const person = who.value;
+// Why `person` can't have an outside shift of type `outsideShiftTypeId` on
+// `date` (as of `today`), or null. `also` are outside shifts not saved yet
+// (held in a rebuild) that count as recorded; `except` is the schedule a
+// rebuild replaces, whose shifts don't count as held. `whose` words the
+// clash reason ("your" or "Ann's").
+export function outsideShiftProblem(
+  db: Db, today: string, person: User, input: { date?: unknown; outsideShiftTypeId?: unknown },
+  opts: { whose: string; also?: OutsideShift[]; except?: string },
+): Outcome<never> | null {
   const { date } = input;
   if (!isDate(date)) return refuse('invalid', 'Invalid date.');
   if (date < today) return refuse('invalid', "Outside shifts can't be recorded on past dates.");
@@ -56,20 +54,55 @@ export function recordOutsideShift(
   if (!type) return refuse('not_found', 'Outside shift type not found.');
   // Only on record: a person who later loses the role keeps what's recorded.
   if (!hasRequiredRole(person, type)) return refuse('invalid', `${person.name}'s roles don't allow ${type.name}.`);
-  if (list(db).some((o) => o.userId === person.id && o.date === date))
+  if ([...list(db), ...(opts.also ?? [])].some((o) => o.userId === person.id && o.date === date))
     return refuse('conflict', 'There is already an outside shift on that day. Remove it first.');
   // A date never holds both an outside shift and a must-off or preferred-off
   // request (requestMustOff refuses the reverse). Away time may overlap.
   if (db.timeOff.some((t) => t.userId === person.id && t.date === date))
     return refuse('conflict', 'There is a day-off request on that day. Remove the request first.');
   // No saved schedule may ever clash with an outside shift.
-  const held = savedShiftClashing(db, person.id, { date, startTime: type.startTime, endTime: type.endTime });
-  if (held) {
-    const whose = person.id === actor.id ? 'your' : `${person.name}'s`;
+  const schedules = db.schedules.filter((s) => s.id !== opts.except);
+  const held = savedShiftClashing({ schedules, shiftTypes: db.shiftTypes }, person.id,
+    { date, startTime: type.startTime, endTime: type.endTime });
+  if (held)
     return refuse('conflict',
-      `That clashes with ${whose} ${held.shiftType.name} shift on ${held.date}: an outside shift needs the day to itself and 8 hours of rest either side.`);
+      `That clashes with ${opts.whose} ${held.shiftType.name} shift on ${held.date}: an outside shift needs the day to itself and 8 hours of rest either side.`);
+  return null;
+}
+
+// Records an outside shift for the actor, or (with manage others' time off)
+// for the person named. Refused on a past date, for a type the person's roles
+// don't allow, on a date that already has an outside shift or a must-off or
+// preferred-off request, or when it clashes with a shift the person holds in
+// a saved schedule (the reason names that shift).
+//
+// While rebuilding schedule `rebuildingScheduleId` (which takes build
+// schedules), one that clashes only with that schedule is held instead
+// (#149): returned with `held: true` and not saved. The rebuild carries it
+// and saves it with the rebuilt schedule; cancelling the rebuild drops it.
+export function recordOutsideShift(
+  db: Db, { actor, today }: CommandContext,
+  input: { userId?: unknown; date?: unknown; outsideShiftTypeId?: unknown; rebuildingScheduleId?: unknown },
+): Outcome<OutsideShift & { held?: true }> {
+  const who = personFor(db, actor, input.userId, 'You can only record your own outside shifts.');
+  if (!who.ok) return who;
+  const person = who.value;
+  const whose = person.id === actor.id ? 'your' : `${person.name}'s`;
+  let rebuilding: string | undefined;
+  if (input.rebuildingScheduleId !== undefined && input.rebuildingScheduleId !== null) {
+    const no = requireCan(actor, 'buildSchedules');
+    if (no) return no;
+    if (!db.schedules.some((s) => s.id === input.rebuildingScheduleId)) return refuse('not_found', 'Schedule not found.');
+    rebuilding = input.rebuildingScheduleId as string;
   }
-  const entry: OutsideShift = { id: newId('os'), userId: person.id, date, outsideShiftTypeId: type.id, version: 1 };
+  const problem = outsideShiftProblem(db, today, person, input, { whose, except: rebuilding });
+  if (problem) return problem;
+  const entry: OutsideShift = {
+    id: newId('os'), userId: person.id, date: input.date as string, outsideShiftTypeId: input.outsideShiftTypeId as string, version: 1,
+  };
+  // Clashes only with the schedule being rebuilt: held, not saved.
+  if (rebuilding && outsideShiftProblem(db, today, person, input, { whose }))
+    return ok({ ...entry, held: true as const });
   list(db).push(entry);
   return ok(entry);
 }

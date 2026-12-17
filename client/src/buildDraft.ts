@@ -9,7 +9,7 @@ import { countFromText, keptMaximum, requiredShifts, schedulePersonValues, usual
 import { retiredAmong, retiredLeftOut, shiftTypesInUse } from '../../shared/shiftTypeLifecycle.js';
 import { contractorSeats, contractorShiftsOf, scheduleSlots, withoutContractorShifts } from '../../shared/slots.js';
 import type {
-  AppState, BuildScheduleRequest, PersonValues, RebuildScheduleRequest, Schedule, ShiftType, Slot, User,
+  AppState, BuildScheduleRequest, HeldOutsideShift, OutsideShift, PersonValues, RebuildScheduleRequest, Schedule, ShiftType, Slot, User,
 } from '../../shared/types.js';
 
 // One person's row in step 2: whether they're included, and their Required
@@ -67,6 +67,10 @@ export interface BuildDraft {
   shiftTypeIds: string[]; // the included shift types
   people: Record<string, PersonDraft>; // keyed by user id, one row per person
   contractorShifts: ContractorDraft[];
+  // A Rebuild's held outside shifts (#149): recorded in the Outside shifts
+  // step but clashing only with the schedule being rebuilt, so kept here
+  // until Run saves them with the rebuilt schedule. Cancel drops them.
+  heldOutsideShifts?: HeldOutsideShift[];
 }
 
 export type StepId = 'block' | 'people' | 'outside' | 'contractors' | 'confirm';
@@ -235,8 +239,21 @@ export interface OutsideShiftLine {
   short: boolean; // fewer schedulable days than shifts owed: they can't be given them all
 }
 
+// A held outside shift as the step shows it: an id of its own (never sent).
+export type ShownOutsideShift = OutsideShift & { held?: true };
+
+// The saved outside shifts, then the draft's held ones marked held.
+export function outsideShiftsWithHeld(draft: BuildDraft, db: Pick<AppState, 'outsideShifts'>): ShownOutsideShift[] {
+  return [
+    ...(db.outsideShifts ?? []),
+    ...(draft.heldOutsideShifts ?? []).map((h) => ({ ...h, id: `held:${h.userId}:${h.date}`, held: true as const })),
+  ];
+}
+
 // The Outside shifts step's lines: the included people in roster order.
-export function outsideShiftSummary(draft: BuildDraft, db: AppState, block: DateRange): OutsideShiftLine[] {
+// Held outside shifts count as recorded.
+export function outsideShiftSummary(draft: BuildDraft, saved: AppState, block: DateRange): OutsideShiftLine[] {
+  const db = { ...saved, outsideShifts: outsideShiftsWithHeld(draft, saved) };
   const seats = withoutContractorShifts(
     scheduleSlots(db, { ...block, shiftTypeIds: draft.shiftTypeIds }), draft.contractorShifts);
   const seatDates = new Set(seats.map((s) => s.date));
@@ -274,12 +291,12 @@ export function stepProblem(step: StepId, draft: BuildDraft, db: Pick<AppState, 
 }
 
 // A Rebuild's Run request: the draft's choices, the version it pre-filled
-// from, and whether the admin ticked "I understand".
+// from, whether the admin ticked "I understand", and the held outside shifts.
 export function rebuildRequest(
   draft: BuildDraft, db: Pick<AppState, 'shiftTypes' | 'users'>, expectedVersion: number, acknowledgedDiscards: boolean
 ): RebuildScheduleRequest {
   const { blockIndex: _, ...choices } = buildRequest(draft, db);
-  return { ...choices, expectedVersion, acknowledgedDiscards };
+  return { ...choices, expectedVersion, acknowledgedDiscards, heldOutsideShifts: draft.heldOutsideShifts ?? [] };
 }
 
 // The Run request for a draft whose steps all pass.

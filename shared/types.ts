@@ -304,7 +304,13 @@ export interface BuildScheduleRequest {
 export interface RebuildScheduleRequest extends Omit<BuildScheduleRequest, 'blockIndex'> {
   expectedVersion: number;
   acknowledgedDiscards: boolean;
+  // Outside shifts recorded in the modal that clash only with the schedule
+  // being rebuilt (#149): held until the rebuild is saved, dropped on cancel.
+  heldOutsideShifts?: HeldOutsideShift[];
 }
+
+// An outside shift held in a rebuild, as the modal keeps and sends it.
+export type HeldOutsideShift = Pick<OutsideShift, 'userId' | 'date' | 'outsideShiftTypeId'>;
 
 export interface Schedule extends ScheduleDraft {
   id: string;
@@ -397,6 +403,9 @@ export interface GeneratorDraft {
   // A fingerprint of everything the build read (see draftFingerprint): saving
   // is refused when the data no longer matches it.
   fingerprint: string;
+  // A Rebuild's held outside shifts (#149): the generator and the agent's
+  // moves plan around them, and saving stores them with the schedule.
+  heldOutsideShifts?: OutsideShift[];
 }
 
 // A move on an unsaved draft (server/draftMoves.ts).

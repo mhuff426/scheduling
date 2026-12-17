@@ -593,7 +593,9 @@ const OUTSIDE_TYPES = [
   { id: 'ost-er', name: 'ER night', startTime: '19:00', endTime: '07:00', allowedRoles: ['role-er'] },
   { id: 'ost-float', name: 'Float', startTime: '07:00', endTime: '15:00', allowedRoles: [] },
 ];
+// `extra` overrides the seed; its schedules are added to the saved one.
 async function resetWithOutsideShifts(request, extra: Record<string, unknown> = {}) {
+  const { schedules: more = [], ...rest } = extra as { schedules?: unknown[] };
   const cadence = { anchorDate: TODAY, lengthUnit: 'weeks', lengthValue: 2 };
   const night = { ...SEED.shiftTypes[0], id: 's-night', name: 'Night', startTime: '22:00', endTime: '06:00', retired: true };
   const saved = {
@@ -609,8 +611,8 @@ async function resetWithOutsideShifts(request, extra: Record<string, unknown> = 
       users: SEED.users.map((u) => (u.id === 'u-bea' ? { ...u, roles: [...u.roles, 'role-er'] } : u)),
       shiftTypes: [...SEED.shiftTypes, night],
       outsideShiftTypes: OUTSIDE_TYPES,
-      schedules: [saved],
-      ...extra,
+      ...rest,
+      schedules: [saved, ...more],
     },
   });
   expect(res.ok(), await res.text()).toBeTruthy();
@@ -717,4 +719,80 @@ test('step 3 flags people whose schedulable days fall below their required shift
   await button(page, 'Next').click();
   await expect(line('Bea')).toContainText('Required 12');
   await expect(flag('Bea')).toHaveCount(0);
+});
+
+// In a Rebuild (#149), an outside shift that clashes only with the schedule
+// being rebuilt is held: shown as pending, not saved. Cancel drops it and
+// leaves the old schedule as it was; Run builds around it and saves it with
+// the rebuilt schedule. One clashing with a different saved schedule is
+// still refused.
+test('a rebuild holds an outside shift that clashes only with it, drops it on cancel, saves it on Run', async ({ page, request }) => {
+  const upcoming = {
+    id: 'sch-up', startDate: plusDays(14), endDate: plusDays(27), createdAt: '2020-01-01T00:00:00Z', version: 1,
+    userIds: ['u-admin', 'u-bea', 'u-cy'], shiftTypeIds: ['s-day'],
+    assignments: [{ userId: 'u-bea', date: plusDays(18), shiftTypeId: 's-day' }], unfilled: [],
+  };
+  // Block 0's schedule (Bea's Night ending on block 1's first day) stays saved.
+  await resetWithOutsideShifts(request, { schedules: [upcoming] });
+
+  const dialog = page.getByRole('dialog', { name: 'Rebuild schedule' });
+  const next = () => dialog.getByRole('button', { name: 'Next', exact: true }).click();
+  const addType = () => dialog.getByRole('combobox', { name: 'Add type' });
+  const cell = (date: string) => dialog.locator(`.cal-cell[data-date="${date}"]`);
+  const settled = () => expect(page.locator('body[data-saving]')).toHaveCount(0);
+  const saved = async () => (await (await request.get('/api/state')).json()).outsideShifts
+    .map((o) => [o.userId, o.date, o.outsideShiftTypeId]);
+  async function openRebuild() {
+    await generateCard(page).locator('.rebuild-list li').getByRole('button', { name: 'Rebuild' }).click();
+    await expect(dialog).toBeVisible();
+    await next();
+    await next();
+    await expect(dialog.locator('.build-steps li[aria-current="step"]')).toHaveText('3. Outside shifts');
+    await dialog.getByRole('combobox', { name: 'Person' }).selectOption({ label: 'Bea' });
+  }
+
+  await page.goto('/');
+  await expect(page.locator('.user-switch select')).toBeVisible();
+  await page.locator('.tab', { hasText: 'Admin' }).click();
+  await openRebuild();
+
+  // Bea works Day on the 18th in the schedule being rebuilt: an ER night that
+  // day is held, shown as pending, and not saved.
+  await addType().selectOption({ label: 'ER night' });
+  await cell(plusDays(18)).click();
+  await settled();
+  await expect(cell(plusDays(18)).locator('.chip-outside')).toHaveText(/Bea · ER night · pending/);
+  await expect(dialog.getByRole('alert')).toHaveCount(0);
+  await expect(dialog.locator('.outside-line', { hasText: 'Bea' })).toContainText('1 outside shift');
+  expect(await saved()).toEqual([]);
+
+  // A clash with a different saved schedule (block 0's Night) is still refused.
+  await addType().selectOption({ label: 'Float' });
+  await cell(plusDays(14)).click();
+  await expect(dialog.getByRole('alert')).toContainText("clashes with Bea's Night shift");
+  await expect(cell(plusDays(14)).locator('.chip-outside')).toHaveCount(0);
+
+  // Cancel drops the held one; the old schedule is untouched.
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await saved()).toEqual([]);
+  const after = (await (await request.get('/api/state')).json()).schedules.find((s) => s.id === 'sch-up');
+  expect([after.version, after.assignments]).toEqual([1, upcoming.assignments]);
+  await openRebuild();
+  await expect(cell(plusDays(18)).locator('.chip-outside')).toHaveCount(0);
+
+  // Held again, then Run: the rebuilt schedule plans around it and saves it.
+  await addType().selectOption({ label: 'ER night' });
+  await cell(plusDays(18)).click();
+  await settled();
+  await expect(cell(plusDays(18)).locator('.chip-outside')).toHaveText(/pending/);
+  await next();
+  await next();
+  await dialog.getByRole('button', { name: 'Run', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  expect(await saved()).toEqual([['u-bea', plusDays(18), 'ost-er']]);
+  const rebuilt = (await (await request.get('/api/state')).json()).schedules.find((s) => s.id === 'sch-up');
+  expect(rebuilt.version).toBe(2);
+  // Not on the ER night's day, nor the morning after it ends at 7am.
+  expect(rebuilt.assignments.filter((a) => a.userId === 'u-bea' && [plusDays(18), plusDays(19)].includes(a.date))).toEqual([]);
 });
