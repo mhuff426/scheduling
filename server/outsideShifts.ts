@@ -60,6 +60,21 @@ export function firstOutsideShiftClash(
   return null;
 }
 
+/**
+ * Why `schedule` can't be saved alongside these outside shifts: the first
+ * assignment that clashes with one of its person's outside shifts (same date,
+ * or under 8 hours' rest: eligibility's clashes), naming the person and both
+ * dates. Null when none clashes.
+ */
+export function outsideShiftClash(
+  db: Pick<Db, 'users' | 'shiftTypes' | 'outsideShiftTypes'>, schedule: Schedule, outsideShifts: OutsideShift[]
+): string | null {
+  const clash = firstOutsideShiftClash(db, [schedule], outsideShifts);
+  return clash
+    ? `${clash.name}'s ${clash.shiftType.name} shift on ${clash.date} clashes with an outside shift on ${clash.outsideDate}. Run the build again to plan around it.`
+    : null;
+}
+
 // Why `person` can't have an outside shift of type `outsideShiftTypeId` on
 // `date` (as of `today`), or null. `also` are outside shifts not saved yet
 // (held in a rebuild) that count as recorded; `except` is the schedule a
