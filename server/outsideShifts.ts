@@ -7,7 +7,7 @@ import { ok, refuse, requireCan, type CommandContext, type Outcome } from './out
 import { isDate } from '../shared/blocks.js';
 import { hasRequiredRole } from '../shared/roles.js';
 import { clashes, type Occurrence } from './eligibility.js';
-import type { Db, OutsideShift, User } from '../shared/types.js';
+import type { Db, OutsideShift, Schedule, ShiftType, User } from '../shared/types.js';
 
 // The list, created on data predating it (normalizeDb fills it in on load).
 const list = (db: Db) => (db.outsideShifts ??= []);
@@ -35,6 +35,27 @@ export function savedShiftClashing(
       if (st && clashes(outside, { date: a.date, startTime: st.startTime, endTime: st.endTime }))
         return { date: a.date, shiftType: st };
     }
+  return null;
+}
+
+// The first of `outsideShifts` that a shift held in `schedules` clashes with:
+// whose it is (their name), that shift's date and type, and the outside
+// shift's date. Null when none clashes. Outside shifts whose type is gone
+// protect nothing. The guarantee (#142): no saved schedule ever clashes with
+// an outside shift.
+export function firstOutsideShiftClash(
+  db: Pick<Db, 'users' | 'shiftTypes' | 'outsideShiftTypes'>, schedules: Schedule[], outsideShifts: OutsideShift[],
+): { name: string; date: string; shiftType: ShiftType; outsideDate: string } | null {
+  const typeById = new Map((db.outsideShiftTypes ?? []).map((t) => [t.id, t]));
+  const only = { schedules, shiftTypes: db.shiftTypes };
+  for (const o of outsideShifts) {
+    const type = typeById.get(o.outsideShiftTypeId);
+    if (!type) continue;
+    const clashingShift = savedShiftClashing(only, o.userId, { date: o.date, startTime: type.startTime, endTime: type.endTime });
+    if (!clashingShift) continue;
+    const name = db.users.find((u) => u.id === o.userId)?.name ?? o.userId;
+    return { name, ...clashingShift, outsideDate: o.date };
+  }
   return null;
 }
 

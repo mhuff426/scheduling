@@ -337,6 +337,31 @@ const savedSchedule = (assignments: Schedule['assignments'], unfilled: Schedule[
   assert.equal(db.shiftTypes[0].version, 2);
 }
 
+// ---- edit: new times never make a saved shift clash with an outside shift ----
+{
+  // emp holds Day (08:00–16:00) on 2026-06-02 and works an outside 14:00–22:00
+  // the evening before: 10 hours of rest. Starting Day at 05:00 leaves 7.
+  const mkClashDb = () => {
+    const db = mkDb();
+    db.schedules.push(savedSchedule([{ date: '2026-06-02', shiftTypeId: 'day', userId: 'emp' }]));
+    db.outsideShiftTypes = [{ id: 'ost-late', name: 'Late 4W', startTime: '14:00', endTime: '22:00', allowedRoles: [], version: 1 }];
+    db.outsideShifts = [{ id: 'os-1', userId: 'emp', date: '2026-06-01', outsideShiftTypeId: 'ost-late', version: 1 }];
+    return db;
+  };
+  const db = mkClashDb();
+  const res = refusal(editShiftType(db, as(db, 'admin'), { name: 'Day', startTime: '05:00', endTime: '13:00', id: 'day' }));
+  assert.equal(res.reason, 'conflict');
+  assert.match(res.message, /emp/, 'the refusal names the person');
+  assert.match(res.message, /2026-06-02/, 'the refusal names the shift date');
+  assert.match(res.message, /2026-06-01/, 'the refusal names the outside shift date');
+  assert.equal(db.shiftTypes[0].startTime, '08:00', 'a refused edit leaves the times alone');
+
+  // Times that still leave 8 hours of rest (9 here) go through.
+  const db2 = mkClashDb();
+  const st = value(editShiftType(db2, as(db2, 'admin'), { name: 'Day', startTime: '07:00', endTime: '15:00', id: 'day' }));
+  assert.equal(st.startTime, '07:00');
+}
+
 // ---- through the adapter: a refused edit leaves the data unchanged ----
 {
   let db = mkDb();
